@@ -3,6 +3,40 @@ import { buildConverterSaveAs, resolveConverterPayloadProvider, readMediaConfigF
 import { materializeWorkFields } from '../work-fields.js';
 import { setStatusMessage } from '../status.js';
 
+function showConversionPreview(output) {
+    const container = document.getElementById('edit-conversion-result');
+    const encoded = output?.bodyBase64;
+    if (!container || typeof encoded !== 'string' || !encoded) {
+        throw new Error('The converter did not return an inline preview.');
+    }
+    const binary = atob(encoded);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    const mime = String(output?.mimeType || '').toLowerCase();
+    let preview;
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(mime)) {
+        preview = document.createElement('img');
+        preview.alt = String(output?.name || 'Converted image preview');
+        const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        preview.onload = () => URL.revokeObjectURL(url);
+        preview.onerror = () => URL.revokeObjectURL(url);
+        preview.src = url;
+        preview.style.maxWidth = '100%';
+    } else if (mime === 'text/html') {
+        preview = document.createElement('iframe');
+        preview.setAttribute('sandbox', '');
+        preview.title = 'Converted HTML preview';
+        const policy = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+        preview.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${policy}">` + new TextDecoder().decode(bytes);
+    } else if (mime.startsWith('text/') || mime === 'application/json') {
+        preview = document.createElement('pre');
+        preview.textContent = new TextDecoder().decode(bytes);
+    } else {
+        throw new Error('Preview is unavailable for this output type.');
+    }
+    container.replaceChildren(preview);
+    container.hidden = false;
+}
+
 function activeWorkTitle(config, fallbackPath = '') {
     const title = String(config?.title || config?.name || config?.folderName || '').trim();
     if (title) {
@@ -202,7 +236,7 @@ export function createPanelActions({
             }
             return data;
         },
-        onApplyRemotePresentation: async ({ offer }) => {
+        onApplyRemotePresentation: async ({ offer, trustRemoteScript = false }) => {
             const selection = getSelection();
             const targetPath = getEditTargetPath(selection);
             const sourceUrl = String(offer?.remote?.url || '').trim();
@@ -214,6 +248,7 @@ export function createPanelActions({
                 url: sourceUrl,
                 action: 'copy',
                 confirmReplace: offer?.localPresentation?.hasPresentation === true,
+                trustRemoteScript,
             });
             if (!result || result.ok === false || result.error) {
                 throw new Error(result?.error || 'Copying complete work presentation failed.');
@@ -238,7 +273,7 @@ export function createPanelActions({
                 setStatusMessage(statusEl, 'Choose a converter first.');
                 return;
             }
-            if (convertAllOfType) {
+            if (convertAllOfType && converter.saveMode !== 'temporary-preview-only') {
                 const folderPath = sourcePath.split('/').slice(0, -1).join('/');
                 const typeLabel = String(mimeType || 'matching type').trim();
                 setStatusMessage(statusEl, `Converting all ${typeLabel} files...`);
@@ -293,12 +328,22 @@ export function createPanelActions({
                     mode: converter.saveMode || 'new-hidden-work',
                 },
             };
+            // Presentation contributes draft/options, not a replacement owner.
+            const selectedReference = converter.workIdentity !== undefined && converter.workIdentity !== null
+                ? JSON.parse(JSON.stringify({
+                    id: converter.id,
+                    workIdentity: converter.workIdentity,
+                    node: converter.node ?? 'local',
+                    ...(Object.prototype.hasOwnProperty.call(converter, 'providerConverterId')
+                        ? { providerConverterId: converter.providerConverterId } : {}),
+                }))
+                : null;
             const payloadProvider = resolveConverterPayloadProvider();
             if (typeof payloadProvider === 'function') {
                 const extraPayload = await Promise.resolve(payloadProvider({
                     sourcePath,
                     sourceName,
-                    converter: { ...converter },
+                    converter: selectedReference ? JSON.parse(JSON.stringify(converter)) : { ...converter },
                     target: { ...payload.target },
                 }));
                 if (extraPayload && typeof extraPayload === 'object') {
@@ -316,11 +361,24 @@ export function createPanelActions({
                     }
                 }
             }
+            if (selectedReference) {
+                payload.converter = { ...payload.converter, ...selectedReference };
+                if (!Object.prototype.hasOwnProperty.call(selectedReference, 'providerConverterId')) {
+                    delete payload.converter.providerConverterId;
+                }
+                payload.source.path = sourcePath;
+                payload.target.mode = converter.saveMode || 'new-hidden-work';
+            }
             const converted = await requestMcpRoute('convert', payload);
             if (!converted || converted.error || converted.ok === false) {
                 throw new Error(converted?.error || 'Conversion failed.');
             }
             const saveMode = converter.saveMode || 'new-hidden-work';
+            if (saveMode === 'temporary-preview-only') {
+                showConversionPreview(converted.output);
+                setStatusMessage(statusEl, 'Conversion preview ready.', true);
+                return;
+            }
             if (saveMode !== 'temporary-preview-only') {
                 const saved = await requestMcpRoute('save-converted-work', {
                     sourcePath,

@@ -1,3 +1,4 @@
+import { readConverterSelection } from '../converter-selection.js';
 export function buildConverterSaveAs(sourceName, format) {
     const normalizedFormat = String(format || '').trim().toLowerCase();
     if (!normalizedFormat || normalizedFormat === 'source') {
@@ -29,6 +30,21 @@ export function resolveConverterPayloadProvider() {
     return null;
 }
 
+function setNestedWorkConfigValue(work, path, value) {
+    const parts = String(path || '').split('.').map((part) => part.trim()).filter(Boolean);
+    if (!parts.length) {
+        return;
+    }
+    let target = work;
+    for (const part of parts.slice(0, -1)) {
+        target[part] = target[part] && typeof target[part] === 'object' && !Array.isArray(target[part])
+            ? { ...target[part] }
+            : {};
+        target = target[part];
+    }
+    target[parts[parts.length - 1]] = value;
+}
+
 export function readMediaConfigFromElements(elements, form, currentWork = {}) {
     const nextWork = { ...(currentWork && typeof currentWork === 'object' ? currentWork : {}) };
     const normalizeSourceUrl = (value) => {
@@ -58,102 +74,52 @@ export function readMediaConfigFromElements(elements, form, currentWork = {}) {
             return;
         }
         const key = String(field.dataset.workConfigKey || '').trim();
-        if (!key) {
+        const path = String(field.dataset.workConfigPath || '').trim();
+        if (!key && !path) {
             return;
         }
+        const assign = (value) => path ? setNestedWorkConfigValue(nextWork, path, value) : (nextWork[key] = value);
         const kind = String(field.dataset.workConfigKind || 'text').trim();
         const isNullable = field.dataset.workConfigNullable === 'true';
         if (field instanceof HTMLInputElement && field.type === 'checkbox') {
-            nextWork[key] = !!field.checked;
+            assign(!!field.checked);
             return;
         }
         const rawValue = field.value;
         if (kind === 'number') {
-            nextWork[key] = rawValue === '' ? null : Number(rawValue);
+            assign(rawValue === '' ? null : Number(rawValue));
+            return;
+        }
+        if (kind === 'list') {
+            assign(String(rawValue || '').split(/[\n,]+/).map((item) => item.trim()).filter(Boolean));
             return;
         }
         if (kind === 'json') {
             const trimmed = String(rawValue || '').trim();
             if (trimmed === '') {
-                nextWork[key] = null;
+                assign(null);
                 return;
             }
             try {
-                nextWork[key] = JSON.parse(trimmed);
+                assign(JSON.parse(trimmed));
             } catch {
-                nextWork[key] = trimmed;
+                assign(trimmed);
             }
             return;
         }
         const trimmed = String(rawValue || '').trim();
         if (isNullable && trimmed === '') {
-            nextWork[key] = null;
+            assign(null);
             return;
         }
-        nextWork[key] = rawValue;
+        assign(rawValue);
     });
-    const converterSelect = elements.converter_id;
-    const selectedOption = converterSelect?.selectedOptions && converterSelect.selectedOptions[0]
-        ? converterSelect.selectedOptions[0]
-        : null;
-    const converterId = String(converterSelect?.value || '').trim();
-    const converterName = String(selectedOption?.dataset?.converterName || '').trim();
-    const converterType = String(selectedOption?.dataset?.converterType || 'converter').trim() || 'converter';
-    const converterEngine = String(selectedOption?.dataset?.converterEngine || '').trim();
-    const converterPath = String(selectedOption?.dataset?.converterPath || '').trim();
-    const converterViewerHref = String(selectedOption?.dataset?.converterViewerHref || '').trim();
-    const converterUrl = String(selectedOption?.dataset?.converterUrl || '').trim();
-    const converterLabel = String(selectedOption?.dataset?.converterLabel || '').trim();
-    const converterDescription = String(selectedOption?.dataset?.converterDescription || '').trim();
-    const parseConverterData = (key, fallback) => {
-        try {
-            const value = JSON.parse(selectedOption?.dataset?.[key] || '');
-            return value && typeof value === 'object' ? value : fallback;
-        } catch {
-            return fallback;
-        }
-    };
-    const converterNode = parseConverterData('converterNode', null);
-    const converterAccepts = parseConverterData('converterAccepts', []);
-    const converterOutputs = parseConverterData('converterOutputs', []);
-    const converterDefaults = parseConverterData('converterDefaults', {});
-    const converterUi = parseConverterData('converterUi', {});
-    const converterSourceUrl = normalizeSourceUrl(elements.converter_source_url?.value || '');
-    const existingConverter = nextWork.converter && typeof nextWork.converter === 'object' ? nextWork.converter : {};
-    if (converterId) {
-        const nextConverter = {
-            ...existingConverter,
-            type: converterType,
-            name: converterName || String(existingConverter.name || converterId.split('/').pop() || 'converter'),
-            enabled: true,
-            id: converterId,
-            path: converterPath,
-            viewerHref: converterViewerHref,
-            url: converterUrl,
-            label: converterLabel,
-            description: converterDescription,
-            accepts: Array.isArray(converterAccepts) ? converterAccepts : [],
-            outputs: Array.isArray(converterOutputs) ? converterOutputs : [],
-            formats: String(selectedOption?.dataset?.converterFormats || '').split(',').map((item) => item.trim()).filter(Boolean),
-            defaults: converterDefaults,
-            ui: converterUi,
-            sourceUrl: converterSourceUrl || String(existingConverter.sourceUrl || '').trim(),
-            node: converterEngine === 'remote-node'
-                ? (converterNode || (existingConverter.node && typeof existingConverter.node === 'object' ? existingConverter.node : { id: '', baseUrl: '', mcpUrl: '', endpoint: '', converterId: '' }))
-                : 'local',
-            quality: String(elements.converter_quality?.value || 'default').trim() || 'default',
-            format: String(elements.converter_format?.value || '').trim() || 'source',
-            saveMode: String(elements.converter_save_mode?.value || 'new-hidden-work').trim() || 'new-hidden-work',
-            hiddenByDefault: true,
-        };
-        if (converterSourceUrl) {
-            nextConverter.sourceUrl = converterSourceUrl;
-        } else {
-            delete nextConverter.sourceUrl;
-        }
-        nextWork.converter = nextConverter;
-    } else if (Object.prototype.hasOwnProperty.call(nextWork, 'converter')) {
-        delete nextWork.converter;
-    }
+    const converter = readConverterSelection(elements, nextWork.converter || {});
+    if (converter) {
+        const sourceUrl = normalizeSourceUrl(elements.converter_source_url?.value || '');
+        if (sourceUrl) converter.sourceUrl = sourceUrl;
+        else delete converter.sourceUrl;
+        nextWork.converter = converter;
+    } else delete nextWork.converter;
     return nextWork;
 }

@@ -10,7 +10,8 @@ import { renderPromptSummary } from './render/summary.js';
 import { createStreamState } from './stream.js';
 import { getLayoutPresetValue, getSelectionOrFallback } from '../selection.js';
 import { setStatusMessage } from '../status.js';
-import { updatePromptEditorFields, focusPromptTemplateField, syncWorkFieldEditors } from './editor-fields.js';
+import { updatePromptEditorFields, focusPromptTemplateField, focusPromptScriptField, syncWorkFieldEditors } from './editor-fields.js';
+import { separatePromptGeneratedScript } from './layout-payload.js';
 
 export function createPromptRuntime({
     root,
@@ -342,6 +343,7 @@ export function createPromptRuntime({
         const restoredWork = snapshot.workSnapshot && typeof snapshot.workSnapshot === 'object'
             ? snapshot.workSnapshot
             : {};
+        const promptScript = separatePromptGeneratedScript(isLayoutTarget, typeof snapshot.js === 'string' ? snapshot.js : null);
 
         updateFields({
             templateText,
@@ -350,7 +352,7 @@ export function createPromptRuntime({
             nextWork: restoredWork,
             isLayoutTarget,
             nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
-            nextJs: typeof snapshot.js === 'string' ? snapshot.js : null,
+            nextJs: promptScript.editorScript,
         });
         renderContext();
         const selection = currentSelection({ path: state.activePath, previewPath: state.activePath, previewIsFile: false, isLayout: isLayoutTarget });
@@ -361,7 +363,7 @@ export function createPromptRuntime({
             drawerForm: nextDrawerForm,
             templateText,
             nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
-            nextJs: typeof snapshot.js === 'string' ? snapshot.js : null,
+            nextJs: promptScript.saveScript,
             layoutPreset: isLayoutTarget ? forceLayoutPromptToCustom() : getLayoutPreset(),
         });
         const savePayload = {
@@ -375,10 +377,15 @@ export function createPromptRuntime({
             savePayload.description = snapshot.description.trim();
         }
         await saveConfig(savePayload, statusEl);
-        renderSummary(`Restored ${isLayoutTarget ? 'layout' : 'template'} from assistant stage.`);
+        renderSummary(`Restored ${isLayoutTarget ? 'layout' : 'template'} from assistant stage.${promptScript.requiresReview ? ' · JavaScript pending review' : ''}`);
         reloadViewer();
-        focusField(isLayoutTarget);
-        setPromptStatus('Restored template from assistant stage.', true);
+        if (promptScript.requiresReview) {
+            focusPromptScriptField();
+            setPromptStatus('Restored layout. AI JavaScript is shown for review but was not saved or activated. Use Save Layout after reviewing it.', true);
+        } else {
+            focusField(isLayoutTarget);
+            setPromptStatus('Restored template from assistant stage.', true);
+        }
         return true;
     };
 
@@ -416,6 +423,7 @@ export function createPromptRuntime({
         forceLayoutPromptToCustom,
         updatePromptEditorFields,
         focusPromptTemplateField,
+        focusPromptScriptField,
         syncWorkFieldEditors,
         setActivePath: (path) => { state.activePath = path; },
     };

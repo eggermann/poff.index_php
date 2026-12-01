@@ -10,10 +10,12 @@ test('single-file MCP recipe includes the config save helpers and dispatches rem
   for (const file of ['edit-config/payload.php', 'edit-config/apply.php', 'remote-presentation.php']) {
     expect(modules).toContain(`'/mcp/routes/${file}'`);
   }
-  const dispatch = builder.match(/case 'remote-work-presentation':([\s\S]*?)\n\s*case /);
+  const dispatcher = fs.readFileSync(path.join(ROOT, 'src/mcp/dispatcher.php'), 'utf8');
+  expect(modules).toContain("'/mcp/dispatcher.php'");
+  const dispatch = dispatcher.match(/case 'remote-work-presentation':([\s\S]*?)\n\s*case /);
   expect(dispatch).not.toBeNull();
-  expect(dispatch[1]).toContain('mcpJsonResponse(handleRemoteWorkPresentation(');
-  expect(dispatch[1]).toContain("'rootDir' => $baseDir");
+  expect(dispatch[1]).toContain('return handleRemoteWorkPresentation(');
+  expect(dispatch[1]).toContain("'rootDir' => $rootDir");
   expect(dispatch[1]).toContain("'input' => mcpReadRequestData()");
 });
 
@@ -72,7 +74,7 @@ test('build owns distribution copies while watcher only links the build output',
   });
 
   const buildSource = fs.readFileSync(path.join(ROOT, 'build', 'build.php'), 'utf8');
-  const watcherSource = fs.readFileSync(path.join(ROOT, 'scripts', 'watch-build.js'), 'utf8');
+  const watcherSource = fs.readFileSync(path.join(ROOT, 'scripts', 'build', 'watch-build.js'), 'utf8');
   expect(buildSource).toContain("$config['standaloneCopyTargets']");
   expect(watcherSource).toContain('ensureSymlink(freshConfig.outputDir, freshConfig)');
   expect(watcherSource).not.toContain('ensureStandaloneCopies');

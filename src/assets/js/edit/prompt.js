@@ -109,6 +109,7 @@ export function bindPromptWindow({
         forceLayoutPromptToCustom,
         updatePromptEditorFields,
         focusPromptTemplateField,
+        focusPromptScriptField,
         syncWorkFieldEditors,
     } = runtime;
 
@@ -147,6 +148,7 @@ export function bindPromptWindow({
         updatePromptEditorFields,
         syncWorkFieldEditors,
         focusPromptTemplateField,
+        focusPromptScriptField: runtime.focusPromptScriptField,
         reloadViewer,
         state,
         stream,

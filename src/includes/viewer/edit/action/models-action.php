@@ -47,10 +47,8 @@ function cmsHandleEditModelsAction(array $ctx): void
                 'models' => $geminiFallbackModels,
             ]);
         }
-        $modelsUrl = sprintf(
-            'https://generativelanguage.googleapis.com/v1beta/models?key=%s',
-            rawurlencode($apiKey)
-        );
+        $modelsUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
+        $headers[] = 'x-goog-api-key: ' . $apiKey;
     } else {
         $modelsUrl = preg_replace('#/v1/(chat/completions|responses)$#i', '/v1/models', $endpoint);
         if (!is_string($modelsUrl) || trim($modelsUrl) === '') {

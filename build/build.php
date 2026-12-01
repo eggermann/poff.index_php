@@ -9,6 +9,7 @@ require_once __DIR__ . '/ComponentReader.php';
 require_once __DIR__ . '/FileCopier.php';
 require_once __DIR__ . '/PoffConfigBuilder.php';
 require_once __DIR__ . '/BuildMetadata.php';
+require_once __DIR__ . '/NodeAccessPolicy.php';
 
 // Extract configuration
 $sourceDir = $config['sourceDir'];
@@ -37,7 +38,8 @@ if (!is_dir($outputDir)) {
 try {
     $buildContent = "<?php\n";
     $stripPhp = static function (string $content): string {
-        $content = str_replace(['<?php', '?>'], '', $content);
+        $content = preg_replace('/^\s*<\?php\s*/', '', $content, 1) ?? $content;
+        $content = preg_replace('/\?>\s*$/', '', $content, 1) ?? $content;
         $content = preg_replace('/^\s*declare\s*\(\s*strict_types\s*=\s*1\s*\)\s*;\s*/m', '', $content) ?? $content;
         return preg_replace('/^\s*@?require_once[^\n]*\n/m', '', $content);
     };
@@ -123,8 +125,27 @@ PHP
         return str_replace(['<?php', '?>'], '', $content);
     });
 
+    // Shared Converter guards precede both source-derived class and edit dispatch.
+    $appendSourceParts($buildContent, [
+        '/includes/worktypes/templates/converter/image-policy.php',
+        '/includes/worktypes/templates/converter/peer-auth.php',
+        '/includes/worktypes/templates/converter/text-operation.php',
+        '/includes/worktypes/templates/converter/image-operation.php',
+    ], $stripPhp);
     // Add converter registry before edit-mode config references it.
-    $appendSourceParts($buildContent, ['/includes/Converter.php'], $stripPhp);
+    $appendSourceParts($buildContent, [
+        '/includes/Converter/Discovery.php',
+        '/includes/Converter/Installation.php',
+        '/includes/Converter/Identity.php',
+        '/includes/Converter/Execution.php',
+        '/includes/Converter/Trust.php',
+        '/includes/Converter/Persistence.php',
+        '/includes/Converter/Remote.php',
+        '/includes/Converter/Engines/Image.php',
+        '/includes/Converter/Engines/Text.php',
+        '/includes/Converter/Definition.php',
+        '/includes/Converter.php',
+    ], $stripPhp);
 
     // Add Worktype helper as a standalone class without runtime require_once dependencies.
     $appendSourceParts($buildContent, [
@@ -256,10 +277,12 @@ PHP
     ]);
     $poffConfigContent = $stripPhp($poffConfigContent);
     $nodeIdentityContent = $stripPhp($readSourceFile('/includes/NodeIdentity.php'));
+    $credentialHelpers = $stripPhp($readSourceFile('/includes/Credentials.php'));
     $authHelpers = $stripPhp($readSourceFile('/includes/auth.php'));
     $navRenderHelpers = $stripPhp($readSourceFile('/includes/nav-render.php'));
     foreach ([
         $editModeHelpers,
+        $credentialHelpers,
         $authHelpers,
         $projectRootHelpers,
         $promptTemplateSanitize,
@@ -273,6 +296,7 @@ PHP
 
     // Inline viewer helpers so the built output stays single-file (no require_once).
     $viewerSharedParts = [
+        '/includes/node-access-policy.php',
         '/includes/Core/RemoteNodeAddresses.php',
         '/includes/viewer/utils/core.php',
         '/includes/viewer/utils/targets.php',
@@ -354,17 +378,16 @@ PHP
         '/mcp/routes/create-converter.php',
         '/mcp/routes/converter-prompt.php',
         '/mcp/routes/style.php',
+        '/mcp/dispatcher.php',
     ];
     $appendSourceParts($buildContent, $mcpParts, $stripRequires);
 
     // Add initialization code
     $buildContent .= <<<'PHP'
-// Initialize path variables
+// Initialize path variables. Only local operator code may override the Node root.
 $baseDirOverride = '';
 if (defined('POFF_BASE_DIR') && is_string(POFF_BASE_DIR)) {
     $baseDirOverride = trim(POFF_BASE_DIR);
-} elseif (isset($_GET['base']) && is_string($_GET['base'])) {
-    $baseDirOverride = trim($_GET['base']);
 }
 $resolvedBaseDir = $baseDirOverride !== '' ? realpath($baseDirOverride) : false;
 $baseDir = ($resolvedBaseDir !== false && is_dir($resolvedBaseDir)) ? $resolvedBaseDir : (realpath(__DIR__) ?: __DIR__);
@@ -411,117 +434,21 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
 
     try {
         $route = mcpQueryString('route', 'info') ?? 'info';
-        $prompt = mcpQueryString('prompt', '') ?? '';
-        $targetFile = mcpRouteFile();
-        $stylePrompt = mcpRouteStyle();
         $mcpUrl = rtrim((string) ($_SERVER['SCRIPT_NAME'] ?? '/index.php'), '/') . '#mcp';
 
         header('Content-Type: application/json');
 
-        switch ($route) {
-            case 'workprompt':
-                mcpJsonResponse(handleWorkPrompt(mcpWorkPromptArgs($baseDir, $targetFile, $stylePrompt)));
-            case 'create':
-                mcpJsonResponse(handleCreate(mcpCreateArgs($baseDir, [
-                    'dest' => mcpRouteDest(),
-                    'path' => mcpQueryString('path', null),
-                    'url' => mcpQueryString('url', null),
-                    'poffDir' => mcpPoffDirOverride(),
-                ])));
-            case 'edit-config':
-                mcpJsonResponse(handleEditConfig([
-                    'rootDir' => $baseDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'prompt-template':
-                mcpJsonResponse(handlePromptTemplate([
-                    'rootDir' => $baseDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'export-content':
-                mcpJsonResponse(handleExportContent([
-                    'rootDir' => $baseDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'reconnect-node':
-                mcpJsonResponse(handleReconnectNode($baseDir, mcpReadRequestData(), $_SERVER['REQUEST_METHOD'] ?? 'GET'));
-            case 'import-remote':
-                $remoteInput = mcpReadRequestData();
-                mcpJsonResponse(handleImportRemote([
-                    'rootDir' => $baseDir,
-                    'path' => (string) ($remoteInput['path'] ?? mcpRoutePath()),
-                    'url' => (string) ($remoteInput['url'] ?? (mcpQueryString('url', '') ?? '')),
-                    'sourceId' => (string) ($remoteInput['sourceId'] ?? (mcpQueryString('sourceId', '') ?? '')),
-                    'replace' => (bool) ($remoteInput['replace'] ?? in_array(strtolower(mcpQueryString('replace', '') ?? ''), ['1', 'true', 'yes'], true)),
-                    'mode' => (string) ($remoteInput['mode'] ?? 'follow'),
-                    'destinationName' => (string) ($remoteInput['destinationName'] ?? ''),
-                    'createPlayer' => (bool) ($remoteInput['createPlayer'] ?? false),
-                ]));
-            case 'remote-work-presentation':
-                mcpJsonResponse(handleRemoteWorkPresentation([
-                    'rootDir' => $baseDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'converters':
-                mcpJsonResponse(handleConverters([
-                    'rootDir' => $baseDir,
-                    'input' => mcpConvertersInput(),
-                ]));
-            case 'convert':
-                mcpJsonResponse(handleConvert([
-                    'rootDir' => $baseDir,
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'converter-offers':
-                mcpJsonResponse(handleConverterOffers([
-                    'rootDir' => $baseDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'remote-converters':
-                mcpJsonResponse(handleRemoteConverters([
-                    'rootDir' => $baseDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'register-node':
-                mcpJsonResponse(handleRegisterPoffNode([
-                    'rootDir' => $baseDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'convert-offered':
-                mcpJsonResponse(handleConvertOffered([
-                    'rootDir' => $baseDir,
-                    'payload' => mcpReadLimitedRequestData(Converter::MAX_REMOTE_REQUEST_BYTES),
-                ]));
-            case 'create-converter':
-                mcpJsonResponse(handleCreateConverter([
-                    'rootDir' => $baseDir,
-                    'path' => mcpRoutePath(),
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'save-converted-work':
-                mcpJsonResponse(handleSaveConvertedWork([
-                    'rootDir' => $baseDir,
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'bulk-convert':
-                mcpJsonResponse(handleBulkConvert([
-                    'rootDir' => $baseDir,
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'converter-prompt':
-                mcpJsonResponse(handleConverterPrompt([
-                    'rootDir' => $baseDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'style':
-                mcpJsonResponse(handleStyleRoute($prompt, $mcpUrl, $baseDir . DIRECTORY_SEPARATOR . 'poff.config.toon'));
-            default:
-                mcpJsonResponse([
-                    'route' => 'info',
-                    'mcpUrl' => $mcpUrl,
-                    'rootDir' => $baseDir,
-                ]);
-        }
+        $response = mcpDispatchJsonRoute($route, $baseDir, $mcpUrl, mcpPoffDirOverride(), $baseDir . DIRECTORY_SEPARATOR . 'poff.config.toon');
+        mcpJsonResponse($response ?? [
+            'route' => 'info',
+            'mcpUrl' => $mcpUrl,
+            'rootDir' => $baseDir,
+        ]);
+    } catch (LengthException) {
+        mcpJsonResponse([
+            'ok' => false,
+            'error' => 'Folder exceeds the safe tree limits.',
+        ], 413);
     } catch (Throwable $error) {
         mcpJsonResponse([
             'ok' => false,
@@ -632,6 +559,7 @@ PHP;
     if (file_put_contents($outputFile, $buildContent) === false) {
         throw new Exception("Failed to write output file: $outputFile");
     }
+    BuildNodeAccessPolicy::install($outputDir);
 
     if (!$skipDistributionCopies) {
         foreach ($standaloneCopyTargets as $targetName) {
@@ -647,6 +575,7 @@ PHP;
             if (!copy($outputFile, $targetFile)) {
                 throw new Exception("Failed to copy standalone build to: $targetFile");
             }
+            BuildNodeAccessPolicy::install($resolvedTargetDir);
             FileCopier::removeGeneratedEntrypointsFromSubdirectories($resolvedTargetDir, $outputFileName);
 
             $layoutAsset = $sourceDir . '/includes/worktypes/templates/layout/default/poff.profile.jpg';
@@ -674,6 +603,7 @@ PHP;
             if (!copy($outputFile, $targetFile)) {
                 throw new Exception("Failed to copy additional index build to: $targetFile");
             }
+            BuildNodeAccessPolicy::install($resolvedTargetDir);
             if ($cleanSubdirectories) {
                 FileCopier::removeGeneratedEntrypointsFromSubdirectories($resolvedTargetDir, $outputFileName);
             }

@@ -5,6 +5,7 @@ require_once __DIR__ . '/../src/includes/auth.php';
 
 $cwdArg = $argv[1] ?? '';
 $password = $argv[2] ?? 'secret-pass';
+$mode = $argv[3] ?? '';
 
 $cwd = realpath($cwdArg);
 if ($cwd === false || !is_dir($cwd)) {
@@ -16,6 +17,18 @@ $_SERVER['SCRIPT_NAME'] = '/dodi/index.php';
 $_SERVER['HTTPS'] = 'on';
 $_COOKIE = [];
 $_SESSION = [];
+
+if ($mode === 'default-password') {
+    $config = cmsLoadAuthConfig($cwd);
+    $defaultLogin = cmsAttemptEditorLogin($cwd, 'poff');
+    echo json_encode([
+        'configured' => $config['configured'] ?? false,
+        'configPath' => $config['path'] ?? null,
+        'configFileCreated' => is_file($cwd . DIRECTORY_SEPARATOR . '.poff-auth.php'),
+        'defaultLogin' => $defaultLogin,
+    ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    exit;
+}
 
 $hash = password_hash($password, PASSWORD_DEFAULT);
 if (!is_string($hash) || $hash === '') {

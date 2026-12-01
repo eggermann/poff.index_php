@@ -1,51 +1,62 @@
 const fs = require('fs');
 const path = require('path');
-
+const { spawnSync } = require('child_process');
 const root = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'src/includes/viewer.php'), 'utf8');
-const standaloneRouter = fs.readFileSync(path.join(root, 'src/mcp/server.php'), 'utf8');
+const standalone = fs.readFileSync(path.join(root, 'src/mcp/server.php'), 'utf8');
 const builder = fs.readFileSync(path.join(root, 'build/build.php'), 'utf8');
+const dispatcher = fs.readFileSync(path.join(root, 'src/mcp/dispatcher.php'), 'utf8');
+const permissions = fs.readFileSync(path.join(root, 'src/docs/pageoff-node-konzept/permissions-model.md'), 'utf8');
 
-function routeHandlers(text) {
-  const routes = new Map();
-  for (const match of text.matchAll(/case '([^']+)':([\s\S]*?)(?=\n\s*(?:case |default:))/g)) {
-    const handler = match[2].match(/\b(handle[A-Z]\w*)\s*\(/);
-    if (handler) routes.set(match[1], handler[1]);
+test('three JSON adapters invoke one source-owned dispatcher and Builder embeds it once', () => {
+  for (const text of [source, standalone, builder]) {
+    expect(text).toContain('mcpDispatchJsonRoute(');
+    expect(text).not.toContain('switch ($route)');
   }
-  return routes;
-}
-
-function routeBodies(text) {
-  return new Map([...text.matchAll(/case '([^']+)':([\s\S]*?)(?=\n\s*(?:case |default:))/g)]
-    .map((match) => [match[1], match[2].replace(/\$baseDir/g, '$rootDir').replace(/\s+/g, ' ').trim()]));
-}
-
-test('source and single-file build recipe dispatch the same named routes to the same handlers', () => {
-  const sourceRoutes = [...routeHandlers(source)].sort();
-  const buildRoutes = [...routeHandlers(builder)].sort();
-  expect(sourceRoutes.length).toBeGreaterThan(0);
-  expect(buildRoutes).toEqual(sourceRoutes);
+  expect(source).toContain("require_once __DIR__ . '/../mcp/dispatcher.php'");
+  expect(standalone).toContain("require_once __DIR__ . '/dispatcher.php'");
+  expect(builder.split("'/mcp/dispatcher.php'")).toHaveLength(2);
+  expect(builder.indexOf("'/mcp/routes/style.php'")).toBeLessThan(builder.indexOf("'/mcp/dispatcher.php'"));
 });
 
-test('shared route arguments and defaults stay aligned, apart from the documented create and style adapters', () => {
-  const sourceRoutes = routeBodies(source);
-  const buildRoutes = routeBodies(builder);
-  for (const [route, body] of sourceRoutes) {
-    if (route === 'create') continue;
-    expect(buildRoutes.get(route)).toBe(body);
-  }
-  expect(sourceRoutes.get('create')).toContain("'poffDir' => $runtime['poffDir']");
-  expect(buildRoutes.get('create')).toContain("'poffDir' => mcpPoffDirOverride()");
-  expect(sourceRoutes.get('style')).toContain('$rootDir . DIRECTORY_SEPARATOR . \'poff.config.toon\'');
-  expect(buildRoutes.get('style')).toContain("$rootDir . DIRECTORY_SEPARATOR . 'poff.config.toon'");
+test('shared dispatcher inventories exactly the documented JSON routes', () => {
+  const routes = [...dispatcher.matchAll(/case '([^']+)':/g)].map(match => match[1]).sort();
+  const table = permissions.split('## JSON Node API routes')[1]?.split('**HTTP method')[0] || '';
+  const documented = [...table.matchAll(/^\| `([^`]+)` \|/gm)].map(match => match[1]).sort();
+  expect(routes).toEqual(documented);
+  expect(new Set(routes).size).toBe(routes.length);
 });
 
-test('source and build keep their current distinct initialization and error handling', () => {
-  expect(source).toContain('register_shutdown_function(static function (): void');
-  expect(source).toContain('catch (Throwable $error)');
-  expect(source).not.toContain('mcpEnsureConfig($configPath, $tree)');
-  expect(standaloneRouter).toContain('mcpEnsureConfig($configPath, $tree)');
-  expect(standaloneRouter).not.toContain('catch (Throwable $error)');
-  expect(builder).toContain('register_shutdown_function(static function (): void');
-  expect(builder).toContain('catch (Throwable $error)');
+test('all 63 pre-extraction adapter argument, default, response and status contracts remain identical', () => {
+  const result = spawnSync('php', [path.join(__dirname, 'php_json_dispatch_contract.php')], { cwd: root, encoding: 'utf8' });
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe('');
+  const actual = JSON.parse(result.stdout);
+  expect(actual).toEqual(require('./json-dispatch-contract.json'));
+  expect(Object.values(actual).reduce((count, routes) => count + Object.keys(routes).length, 0)).toBe(63);
+});
+
+test('adapter create overrides, standalone info and error boundaries stay explicit', () => {
+  expect(source).toContain("mcpDispatchJsonRoute($route, $rootDir, $mcpUrl, $runtime['poffDir']");
+  expect(builder).toContain('mcpDispatchJsonRoute($route, $baseDir, $mcpUrl, mcpPoffDirOverride()');
+  expect(standalone).toContain("$runtime['poffDir'], $configPath");
+  expect(standalone).toContain('mcpEnsureConfig($configPath, $tree, false)');
+  expect(standalone).not.toContain('catch (Throwable $error)');
+  for (const text of [source, builder]) {
+    expect(text).toContain('register_shutdown_function(static function (): void');
+    expect(text).toContain('catch (Throwable $error)');
+  }
+});
+
+test('method admission precedes decoding; peer execution keeps its larger bounded reader', () => {
+  expect(dispatcher.indexOf('mcpEnforceHttpRouteMethod($route)')).toBeLessThan(dispatcher.indexOf('switch ($route)'));
+  expect(dispatcher).toContain('mcpReadLimitedRequestData(Converter::MAX_REMOTE_REQUEST_BYTES)');
+  expect(dispatcher).not.toContain('call_user_func');
+  expect(dispatcher).not.toContain('vendor/autoload');
+});
+
+test('all JSON adapters retain structured traversal 413', () => {
+  for (const text of [source, standalone, builder]) {
+    expect(text).toMatch(/catch \(LengthException\) \{\s*mcpJsonResponse\(\[\s*'ok' => false,\s*'error' => 'Folder exceeds the safe tree limits\.',\s*\], 413\);/);
+  }
 });

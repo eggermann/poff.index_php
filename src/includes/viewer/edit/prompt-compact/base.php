@@ -16,6 +16,64 @@ function cmsPromptTrimText(string $text, int $maxLength = 240): string
     return substr($normalized, 0, max(0, $maxLength - 3)) . '...';
 }
 
+function cmsPromptIsSensitiveFieldName(string|int $name): bool
+{
+    $normalized = strtolower((string) $name);
+    $normalized = preg_replace('/[^a-z0-9]+/', '', $normalized) ?? $normalized;
+
+    return preg_match('/(?:password|passwd|secret|token|apikey|accesskey|privatekey|credential|authorization)/', $normalized) === 1;
+}
+
+function cmsPromptCompactWorkField(array $field): array
+{
+    $entry = [];
+    foreach (['type', 'name', 'label'] as $key) {
+        if (array_key_exists($key, $field) && is_scalar($field[$key])) {
+            $entry[$key] = is_string($field[$key]) ? cmsPromptTrimText($field[$key], 96) : $field[$key];
+        }
+    }
+
+    if (array_key_exists('value', $field)) {
+        $sensitiveName = cmsPromptIsSensitiveFieldName((string) ($field['name'] ?? ''))
+            || cmsPromptIsSensitiveFieldName((string) ($field['label'] ?? ''));
+        $entry['value'] = $sensitiveName
+            ? '[REDACTED]'
+            : (is_string($field['value']) ? cmsPromptTrimText($field['value'], 160) : $field['value']);
+    }
+
+    return $entry;
+}
+
+function cmsPromptCompactWorkFields(array $fields): array
+{
+    $compact = [];
+    foreach (array_slice($fields, 0, 12) as $field) {
+        if (!is_array($field)) {
+            continue;
+        }
+        $entry = cmsPromptCompactWorkField($field);
+        if ($entry !== []) {
+            $compact[] = $entry;
+        }
+    }
+
+    return $compact;
+}
+
+function cmsPromptRedactUrlCredentials(string $url): string
+{
+    $redacted = preg_replace('/(?<=:\/\/)[^\/@?#]+@/', '[REDACTED]@', $url) ?? $url;
+
+    return preg_replace_callback('/([?&])([^=&#]+)=([^&#]*)/', static function (array $match): string {
+        $name = rawurldecode($match[2]);
+        if (!cmsPromptIsSensitiveFieldName($name)) {
+            return $match[0];
+        }
+
+        return $match[1] . $match[2] . '=[REDACTED]';
+    }, $redacted) ?? $redacted;
+}
+
 function cmsPromptNormalizeStringList(array|string|null $value): array
 {
     $items = is_array($value) ? $value : (is_string($value) && trim($value) !== '' ? preg_split('/\r?\n|,/', $value) : []);
@@ -58,7 +116,12 @@ function cmsPromptCompactRef(array $ref): array
             continue;
         }
         $value = $ref[$key];
-        $compact[$key] = is_string($value) ? cmsPromptTrimText($value, 160) : $value;
+        if (is_string($value)) {
+            $value = in_array($key, ['linkUrl', 'srcUrl'], true) ? cmsPromptRedactUrlCredentials($value) : $value;
+            $compact[$key] = cmsPromptTrimText($value, 160);
+        } else {
+            $compact[$key] = $value;
+        }
     }
 
     return $compact;

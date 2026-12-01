@@ -8,21 +8,38 @@ function cmsFolderViewerCacheDirectory(): string
         return $cacheDir;
     }
 
-    $rootHash = function_exists('cmsProjectRootDir')
-        ? sha1(cmsProjectRootDir())
-        : sha1((string) getcwd());
-    $cacheDir = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'poff-folder-viewer-cache' . DIRECTORY_SEPARATOR . $rootHash;
-
-    if (!is_dir($cacheDir)) {
-        @mkdir($cacheDir, 0775, true);
+    $temporaryRoot = realpath(sys_get_temp_dir());
+    $projectRoot = function_exists('cmsProjectRootDir')
+        ? realpath(cmsProjectRootDir())
+        : realpath(getcwd() ?: '.');
+    if (!is_string($temporaryRoot) || !is_string($projectRoot)) {
+        return '';
     }
 
+    $rootHash = sha1($projectRoot);
+    $cacheDir = $temporaryRoot . DIRECTORY_SEPARATOR . 'poff-folder-viewer-cache-' . $rootHash;
+    if (is_link($cacheDir)
+        || (!is_dir($cacheDir) && !@mkdir($cacheDir, 0700) && !is_dir($cacheDir))
+        || is_link($cacheDir)
+        || !@chmod($cacheDir, 0700)) {
+        $cacheDir = null;
+        return '';
+    }
+
+    $resolvedCacheDir = realpath($cacheDir);
+    if (!is_string($resolvedCacheDir)
+        || !str_starts_with($resolvedCacheDir, rtrim($temporaryRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
+        $cacheDir = null;
+        return '';
+    }
+    $cacheDir = $resolvedCacheDir;
     return $cacheDir;
 }
 
 function cmsFolderViewerCachePath(string $fullPath, string $relativePath): string
 {
-    return cmsFolderViewerCacheDirectory() . DIRECTORY_SEPARATOR . sha1($fullPath . '|' . $relativePath) . '.json';
+    $cacheDir = cmsFolderViewerCacheDirectory();
+    return $cacheDir === '' ? '' : $cacheDir . DIRECTORY_SEPARATOR . sha1('tree-v2|' . $fullPath . '|' . $relativePath) . '.json';
 }
 
 function cmsFolderViewerTrackDependency(array &$dependencies, string $path): void
@@ -85,7 +102,7 @@ function cmsFolderViewerCacheIsFresh(array $dependencies): bool
 function cmsFolderViewerCacheLoad(string $fullPath, string $relativePath): ?array
 {
     $cachePath = cmsFolderViewerCachePath($fullPath, $relativePath);
-    if (!is_file($cachePath)) {
+    if ($cachePath === '' || is_link($cachePath) || !is_file($cachePath)) {
         return null;
     }
 
@@ -108,12 +125,30 @@ function cmsFolderViewerCacheLoad(string $fullPath, string $relativePath): ?arra
 function cmsFolderViewerCacheStore(string $fullPath, string $relativePath, array $data, array $dependencies): void
 {
     $cachePath = cmsFolderViewerCachePath($fullPath, $relativePath);
+    if ($cachePath === '' || is_link($cachePath)) {
+        return;
+    }
     $payload = [
         'data' => $data,
         'dependencies' => cmsFolderViewerCollectDependencies($dependencies),
     ];
-
-    @file_put_contents($cachePath, json_encode($payload, JSON_UNESCAPED_SLASHES));
+    $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
+    if (!is_string($json)) {
+        return;
+    }
+    $cacheDir = dirname($cachePath);
+    $temporaryPath = @tempnam($cacheDir, '.viewer-cache-');
+    if (!is_string($temporaryPath) || $temporaryPath === '') {
+        return;
+    }
+    $written = @file_put_contents($temporaryPath, $json, LOCK_EX);
+    $ok = $written === strlen($json)
+        && @chmod($temporaryPath, 0600)
+        && !is_link($cachePath)
+        && @rename($temporaryPath, $cachePath);
+    if (!$ok) {
+        @unlink($temporaryPath);
+    }
 }
 
 function cmsFolderViewerNormalizedMaxDepth(array $options): ?int
@@ -125,8 +160,67 @@ function cmsFolderViewerNormalizedMaxDepth(array $options): ?int
     return max(0, (int) $options['maxDepth']);
 }
 
+function cmsFolderViewerResourceOptions(string $relativePath, int $initialConfigBytes = 0): array
+{
+    $isRootFolder = trim($relativePath, '/\\') === '';
+    $maxItems = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+    $maxConfigBytes = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_CONFIG_BYTES : 8388608;
+
+    return [
+        'maxDepth' => $isRootFolder
+            ? 0
+            : (class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_DEPTH : 24),
+        'maxItems' => $maxItems,
+        'maxEntriesPerFolder' => $maxItems,
+        'maxConfigBytes' => $maxConfigBytes,
+        'maxTotalConfigBytes' => class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TOTAL_CONFIG_BYTES : 33554432,
+        'initialConfigBytes' => max(0, $initialConfigBytes),
+        'failOnDepthLimit' => !$isRootFolder,
+    ];
+}
+
+function cmsFolderViewerResolveNodeRoot(string $relativePath, string $fullPath, array $options): string
+{
+    $configuredRoot = trim((string) ($options['rootDir'] ?? ''));
+    if ($configuredRoot !== '') {
+        $resolvedConfiguredRoot = realpath($configuredRoot);
+        if (is_string($resolvedConfiguredRoot) && is_dir($resolvedConfiguredRoot)) {
+            return $resolvedConfiguredRoot;
+        }
+    }
+
+    $normalizedRelativePath = str_replace('\\', '/', trim($relativePath, '/\\'));
+    $segments = $normalizedRelativePath === '' ? [] : explode('/', $normalizedRelativePath);
+    $rootCandidate = $fullPath;
+    foreach ($segments as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            return '';
+        }
+        $rootCandidate = dirname($rootCandidate);
+    }
+
+    $resolvedRoot = realpath($rootCandidate);
+    return is_string($resolvedRoot) && is_dir($resolvedRoot) ? $resolvedRoot : '';
+}
+
 function buildFolderViewerData(string $relativePath, string $fullPath, ?array $folderConfig, array $rootMeta, array $options = []): array
 {
+    $useCache = $options === [];
+    if ($useCache) {
+        $maxItems = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+        $options = [
+            'maxDepth' => class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_DEPTH : 24,
+            'maxItems' => $maxItems,
+            'maxEntriesPerFolder' => $maxItems,
+            'maxConfigBytes' => class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_CONFIG_BYTES : 8388608,
+            'maxTotalConfigBytes' => class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TOTAL_CONFIG_BYTES : 33554432,
+            'failOnDepthLimit' => true,
+        ];
+    }
+    $nodeRootDir = cmsFolderViewerResolveNodeRoot($relativePath, $fullPath, $options);
     $dependencies = [];
     cmsFolderViewerTrackDependency($dependencies, $fullPath);
     if (class_exists('PoffConfig')) {
@@ -136,7 +230,7 @@ function buildFolderViewerData(string $relativePath, string $fullPath, ?array $f
         }
     }
 
-    if ($options === []) {
+    if ($useCache) {
         $cached = cmsFolderViewerCacheLoad($fullPath, $relativePath);
         if (is_array($cached)) {
             return $cached;
@@ -150,6 +244,11 @@ function buildFolderViewerData(string $relativePath, string $fullPath, ?array $f
     }
 
     $flatItems = [];
+    $budget = [
+        'items' => 0,
+        'configBytes' => max(0, (int) ($options['initialConfigBytes'] ?? 0)),
+        'configPaths' => [],
+    ];
     $tree = buildFolderViewerItems(
         $relativePath,
         $fullPath,
@@ -157,7 +256,10 @@ function buildFolderViewerData(string $relativePath, string $fullPath, ?array $f
         $flatItems,
         $visited,
         $dependencies,
-        cmsFolderViewerNormalizedMaxDepth($options)
+        cmsFolderViewerNormalizedMaxDepth($options),
+        $nodeRootDir,
+        $options,
+        $budget
     );
     $allFiles = array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isFile'])));
     $allFolders = array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isFolder'])));
@@ -194,16 +296,20 @@ function buildFolderViewerData(string $relativePath, string $fullPath, ?array $f
         'allOther' => filterFolderViewerItemsByKind($allFiles, 'other'),
     ];
 
-    if ($options === []) {
+    if ($useCache) {
         cmsFolderViewerCacheStore($fullPath, $relativePath, $data, $dependencies);
     }
 
     return $data;
 }
 
-function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $folderConfig, array &$flatItems, array &$visited, array &$dependencies, ?int $depthRemaining = null): array
+function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $folderConfig, array &$flatItems, array &$visited, array &$dependencies, ?int $depthRemaining = null, string $nodeRootDir = '', array $options = [], array &$budget = []): array
 {
-    $tree = resolveFolderViewerTree($fullPath, $folderConfig);
+    $maxItems = isset($options['maxItems']) ? max(1, (int) $options['maxItems']) : null;
+    $maxEntriesPerFolder = isset($options['maxEntriesPerFolder']) ? max(1, (int) $options['maxEntriesPerFolder']) : null;
+    $maxConfigBytes = isset($options['maxConfigBytes']) ? max(1, (int) $options['maxConfigBytes']) : null;
+    $maxTotalConfigBytes = isset($options['maxTotalConfigBytes']) ? max(1, (int) $options['maxTotalConfigBytes']) : null;
+    $tree = resolveFolderViewerTree($fullPath, $folderConfig, $maxEntriesPerFolder);
     $items = [];
 
     foreach ($tree as $entry) {
@@ -220,16 +326,32 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
         $entryTarget = cmsConfiguredTreeLinkTarget($entry);
         $directLinkTarget = cmsConfiguredTreeDirectLinkTarget($entry);
         $entryLinkUrl = cmsConfiguredTreeExternalLinkUrl($entry);
-        $entryStoredPath = trim((string) ($entry['path'] ?? $entry['relativePath'] ?? ''));
-        $entryFullPath = '';
-        if ($entryStoredPath !== '' && !cmsIsSpecialLinkTarget($entryStoredPath)) {
-            $entryFullPath = $fullPath . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, trim($entryStoredPath, "/\\"));
-        } elseif ($entryName !== '') {
-            $entryFullPath = $fullPath . DIRECTORY_SEPARATOR . $entryName;
+        $unsafeFilesystemPath = $nodeRootDir === ''
+            || cmsIsHiddenSystemPath($filesystemRelativePath)
+            || cmsPathHasSymlinkComponent($nodeRootDir, $filesystemRelativePath);
+        $physicalTarget = !$unsafeFilesystemPath
+            ? cmsResolvePhysicalTarget($nodeRootDir, $filesystemRelativePath)
+            : null;
+        $hasPhysicalTarget = is_array($physicalTarget);
+        if ($unsafeFilesystemPath) {
+            $entryRelativePath = cmsJoinBaseRelativePath($relativePath, $entryName);
+            $filesystemRelativePath = $entryRelativePath;
+            $entry['routePath'] = $filesystemRelativePath;
         }
-        $hasPhysicalTarget = $entryFullPath !== '' && file_exists($entryFullPath);
+        $entryFullPath = '';
+        if ($hasPhysicalTarget) {
+            $entryFullPath = (string) ($physicalTarget['path'] ?? $physicalTarget['dir'] ?? '');
+        }
         if (!$hasPhysicalTarget && $entryTarget === '') {
             continue;
+        }
+
+        if ($maxItems !== null) {
+            $budget['items'] = (int) ($budget['items'] ?? 0);
+            if ($budget['items'] >= $maxItems) {
+                throw new LengthException('Folder tree exceeds the export item limit.');
+            }
+            $budget['items']++;
         }
 
         if ($hasPhysicalTarget) {
@@ -288,13 +410,16 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
         ]);
 
         if ($isFolder && $hasPhysicalTarget) {
-            $childConfig = cmsReadFolderViewerConfig($entryFullPath);
+            $childConfig = cmsReadFolderViewerConfig($entryFullPath, $maxConfigBytes, $maxTotalConfigBytes, $budget);
             cmsApplyFolderViewerConfigMeta($item, $childConfig);
             cmsTrackFolderViewerConfigPath($dependencies, class_exists('PoffConfig') ? PoffConfig::configPath($entryFullPath) : null);
             $children = [];
             $realChildPath = realpath($entryFullPath);
             $nextDepthRemaining = $depthRemaining === null ? null : max(0, $depthRemaining - 1);
             $canDescend = $depthRemaining === null || $depthRemaining > 0;
+            if (!$canDescend && !empty($options['failOnDepthLimit'])) {
+                throw new LengthException('Folder tree exceeds the export depth limit.');
+            }
             if (
                 $canDescend
                 && (!is_string($realChildPath) || $realChildPath === '' || !isset($visited[$realChildPath]))
@@ -302,7 +427,7 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
                 if (is_string($realChildPath) && $realChildPath !== '') {
                     $visited[$realChildPath] = true;
                 }
-                $children = buildFolderViewerItems($entryRelativePath, $entryFullPath, $childConfig, $flatItems, $visited, $dependencies, $nextDepthRemaining);
+                $children = buildFolderViewerItems($entryRelativePath, $entryFullPath, $childConfig, $flatItems, $visited, $dependencies, $nextDepthRemaining, $nodeRootDir, $options, $budget);
             }
             $item['children'] = $children;
             $item['childCount'] = count($children);
@@ -314,7 +439,7 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
             if ($hasPhysicalTarget) {
                 cmsFolderViewerTrackDependency($dependencies, $entryFullPath);
                 $item['mimeType'] = MediaType::detectMimeType($entryFullPath, $entryName) ?? '';
-                $fileConfig = cmsReadFolderViewerFileConfig($fullPath, $entryName);
+                $fileConfig = cmsReadFolderViewerFileConfig($fullPath, $entryName, $maxConfigBytes, $maxTotalConfigBytes, $budget);
                 cmsApplyFolderViewerConfigMeta($item, $fileConfig);
                 cmsTrackFolderViewerConfigPath($dependencies, class_exists('PoffConfig') ? PoffConfig::fileConfigPath($fullPath, $entryName) : null);
             }
@@ -329,21 +454,23 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
     return $items;
 }
 
-function resolveFolderViewerTree(string $fullPath, ?array $folderConfig): array
+function resolveFolderViewerTree(string $fullPath, ?array $folderConfig, ?int $maxEntries = null): array
 {
     if (is_array($folderConfig) && isset($folderConfig['tree']) && is_array($folderConfig['tree'])) {
         return $folderConfig['tree'];
     }
     if (class_exists('PoffConfig')) {
-        return PoffConfig::buildFirstLevelTree($fullPath);
+        return PoffConfig::buildFirstLevelTree($fullPath, $maxEntries);
     }
 
     return [];
 }
 
-function cmsReadFolderViewerConfigFile(string $configPath, array &$cache): ?array
+function cmsReadFolderViewerConfigFile(string $configPath, array &$cache, ?int $maxBytes = null, ?int $maxTotalBytes = null, array &$budget = []): ?array
 {
-    if (!is_file($configPath)) {
+    if (is_link($configPath)
+        || (basename(dirname($configPath)) === '.works' && is_link(dirname($configPath)))
+        || !is_file($configPath)) {
         return null;
     }
 
@@ -352,8 +479,28 @@ function cmsReadFolderViewerConfigFile(string $configPath, array &$cache): ?arra
         return $cache[$cacheKey];
     }
 
-    $decoded = json_decode((string) file_get_contents($configPath), true);
-    $cache[$cacheKey] = is_array($decoded) ? $decoded : null;
+    $effectiveMaxBytes = max(0, $maxBytes ?? (class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_CONFIG_BYTES : 8388608));
+    $pathWasCounted = isset($budget['configPaths'][$cacheKey]);
+    if ($maxTotalBytes !== null && !$pathWasCounted) {
+        $remainingBytes = max(0, $maxTotalBytes - (int) ($budget['configBytes'] ?? 0));
+        $effectiveMaxBytes = min($effectiveMaxBytes, $remainingBytes);
+    }
+
+    if (!class_exists('PoffConfig')) {
+        return null;
+    }
+    $bytesRead = 0;
+    $decoded = PoffConfig::readStoredConfigFile($configPath, $effectiveMaxBytes, $bytesRead);
+    if ($maxTotalBytes !== null && !$pathWasCounted) {
+        $nextTotal = (int) ($budget['configBytes'] ?? 0) + $bytesRead;
+        if ($nextTotal > $maxTotalBytes) {
+            throw new LengthException('Folder configurations exceed the export total size limit.');
+        }
+        $budget['configBytes'] = $nextTotal;
+        $budget['configPaths'][$cacheKey] = true;
+    }
+
+    $cache[$cacheKey] = $decoded;
 
     return $cache[$cacheKey];
 }
@@ -383,7 +530,7 @@ function cmsTrackFolderViewerConfigPath(array &$dependencies, ?string $configPat
     cmsFolderViewerTrackDependency($dependencies, $configPath);
 }
 
-function cmsReadFolderViewerConfig(string $dir): ?array
+function cmsReadFolderViewerConfig(string $dir, ?int $maxBytes = null, ?int $maxTotalBytes = null, array &$budget = []): ?array
 {
     static $cache = [];
 
@@ -391,10 +538,10 @@ function cmsReadFolderViewerConfig(string $dir): ?array
         return null;
     }
 
-    return cmsReadFolderViewerConfigFile(PoffConfig::configPath($dir), $cache);
+    return cmsReadFolderViewerConfigFile(PoffConfig::configPath($dir), $cache, $maxBytes, $maxTotalBytes, $budget);
 }
 
-function cmsReadFolderViewerFileConfig(string $dir, string $fileName): ?array
+function cmsReadFolderViewerFileConfig(string $dir, string $fileName, ?int $maxBytes = null, ?int $maxTotalBytes = null, array &$budget = []): ?array
 {
     static $cache = [];
 
@@ -402,7 +549,7 @@ function cmsReadFolderViewerFileConfig(string $dir, string $fileName): ?array
         return null;
     }
 
-    return cmsReadFolderViewerConfigFile(PoffConfig::fileConfigPath($dir, $fileName), $cache);
+    return cmsReadFolderViewerConfigFile(PoffConfig::fileConfigPath($dir, $fileName), $cache, $maxBytes, $maxTotalBytes, $budget);
 }
 
 function filterFolderViewerItemsByKind(array $items, string $kind): array

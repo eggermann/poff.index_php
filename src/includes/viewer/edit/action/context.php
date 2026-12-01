@@ -11,6 +11,9 @@ function cmsBuildEditActionContext(): array
     if ($data === []) {
         $data = $_POST;
     }
+    if (!empty($data['__poffRequestTooLarge'])) {
+        cmsJsonResponse(['allowed' => false, 'error' => 'Request body exceeds the allowed size.'], 413);
+    }
     $path = isset($_GET['path']) ? (string) $_GET['path'] : '';
     if ($path === '' && isset($data['path'])) {
         $path = (string) $data['path'];
@@ -25,7 +28,10 @@ function cmsBuildEditActionContext(): array
     $publicExternalLinkSubmission = $isExternalLinkUpload;
     $externalSubmissionSettings = [];
     if ($publicExternalLinkSubmission && is_array($runtimeTarget) && ($runtimeTarget['type'] ?? '') === 'folder' && class_exists('PoffConfig')) {
-        $externalSubmissionSettings = cmsExternalSubmissionSettings(PoffConfig::read((string) ($runtimeTarget['dir'] ?? $runtimeRootDir)));
+        $externalSubmissionSettings = cmsExternalSubmissionSettings(PoffConfig::read(
+            (string) ($runtimeTarget['dir'] ?? $runtimeRootDir),
+            PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES
+        ));
         $publicExternalLinkSubmission = !empty($externalSubmissionSettings['enabled']) || $directExternalLinkSubmission;
         if ($directExternalLinkSubmission && empty($externalSubmissionSettings['enabled'])) {
             $externalSubmissionSettings = [
@@ -38,6 +44,10 @@ function cmsBuildEditActionContext(): array
     }
 
     if ($action === 'auth') {
+        if (!cmsRequestOriginIsAllowed()) {
+            cmsJsonResponse(['allowed' => false, 'error' => 'Cross-origin request denied.'], 403);
+        }
+
         return [
             'action' => $action,
             'runtimeRootDir' => $runtimeRootDir,
@@ -48,6 +58,10 @@ function cmsBuildEditActionContext(): array
             'targetDir' => is_array($runtimeTarget) ? (string) ($runtimeTarget['dir'] ?? $runtimeRootDir) : $runtimeRootDir,
             'editModeAllowed' => $editModeAllowed,
         ];
+    }
+
+    if (!$publicExternalLinkSubmission && !cmsRequestOriginIsAllowed()) {
+        cmsJsonResponse(['allowed' => false, 'error' => 'Cross-origin request denied.'], 403);
     }
 
     if (!$editModeAllowed) {
@@ -80,7 +94,7 @@ function cmsBuildEditActionContext(): array
 
     $config = $subjectType === 'file'
         ? PoffConfig::ensureFileConfig($targetDir, (string) $targetFile)
-        : PoffConfig::read($targetDir);
+        : PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
 
     $folderViewData = $subjectType === 'folder'
         ? cmsPromptFolderViewData(

@@ -1,5 +1,5 @@
 {
     "require": {
-        "php-mcp/server": "^3.3"
+        "php-mcp/server": "dev-main#d2c583302c4d08dea887c7cbae49c767b0ce75b9"
     }
 }

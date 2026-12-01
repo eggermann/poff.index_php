@@ -1,20 +1,64 @@
 {
   "patterns": [
-    { "src": "AGENTS.md" },
-    { "src": "README.md" },
-    { "src": "package.json" },
-    { "src": "composer.json" },
-    { "src": "src/docs/pageoff-node-konzept/*.md" },
-    { "src": "src/includes/**/*.{php,hbs,css,js,json}" },
-    { "src": "src/assets/**/*.{js,json,css,scss}" },
-    { "src": "src/mcp/**/*.php" },
-    { "src": "src/mcp/composer.json" },
-    { "src": "build/*.{php,json}" },
-    { "src": "scripts/{build,deploy,runtime}/**/*.{js,php,html}" },
-    { "src": "tests/*.{js,php}" }
+    {
+      "src": "AGENTS.md"
+    },
+    {
+      "src": "README.md"
+    },
+    {
+      "src": "package.json"
+    },
+    {
+      "src": "composer.json"
+    },
+    {
+      "src": "src/docs/pageoff-node-konzept/*.md"
+    },
+    {
+      "src": "src/includes/**/*.{php,hbs,css,js,json}"
+    },
+    {
+      "src": "src/assets/**/*.{js,json,css,scss}"
+    },
+    {
+      "src": "src/mcp/**/*.php"
+    },
+    {
+      "src": "src/mcp/composer.json"
+    },
+    {
+      "src": "build/*.{php,json}"
+    },
+    {
+      "src": "scripts/{build,deploy,runtime}/**/*.{js,php,html}"
+    },
+    {
+      "src": "tests/*.{js,php,json}"
+    }
   ],
-  "excludeFolders": ["node_modules", "vendor", ".git", "pages", "output", "dist", "archive", "poff-tests", "prompt-packets"],
-  "excludeFiles": ["*.built.php", "poff.config.json", "poff.config.toon", "poff.node.json", "auth.config.php", ".poff-auth.php", "*.map", "*.pem", "*.key"],
+  "excludeFolders": [
+    "node_modules",
+    "vendor",
+    ".git",
+    "pages",
+    "output",
+    "dist",
+    "archive",
+    "poff-tests",
+    "prompt-packets"
+  ],
+  "excludeFiles": [
+    "*.built.php",
+    "poff.config.json",
+    "poff.config.toon",
+    "poff.node.json",
+    "auth.config.php",
+    ".poff-auth.php",
+    "*.map",
+    "*.pem",
+    "*.key"
+  ],
   "ignoreGitignore": false,
   "textEdit": false,
   "path": "src/docs/prompt-packets/pageoff-project.txt"

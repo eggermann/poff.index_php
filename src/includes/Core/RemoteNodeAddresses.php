@@ -7,6 +7,8 @@ final class PoffRemoteNodeAddresses
 {
     private const FILE_NAME = '.poff-node-addresses.json';
     private const LOCK_NAME = '.poff-node-addresses.lock';
+    private const MAX_FILE_BYTES = 1048576;
+    private const MAX_ADDRESSES = 5000;
 
     public static function normalizeUrl(mixed $value): string
     {
@@ -70,12 +72,18 @@ final class PoffRemoteNodeAddresses
                 return;
             }
             $addresses[$nodeId] = $url;
+            if (count($addresses) > self::MAX_ADDRESSES) {
+                throw new RuntimeException('Node address list exceeds the safe entry limit.');
+            }
             $temporary = @tempnam($resolvedRoot, '.poff-node-address-');
             if ($temporary === false) {
                 throw new RuntimeException('Unable to create node address file.');
             }
             try {
                 $json = json_encode($addresses, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+                if (strlen($json) > self::MAX_FILE_BYTES) {
+                    throw new RuntimeException('Node address list exceeds the safe read limit.');
+                }
                 if (@file_put_contents($temporary, $json) !== strlen($json)
                     || !@rename($temporary, self::path($resolvedRoot, self::FILE_NAME))) {
                     throw new RuntimeException('Unable to save node addresses.');
@@ -104,10 +112,28 @@ final class PoffRemoteNodeAddresses
         if (!file_exists($path)) {
             return [];
         }
-        $value = is_file($path) ? @file_get_contents($path) : false;
-        $addresses = $value === false ? null : json_decode($value, true);
+        $stream = @fopen($path, 'rb');
+        if (!is_resource($stream)) {
+            throw new RuntimeException('Invalid node address file.');
+        }
+        try {
+            $stat = fstat($stream);
+            if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+                throw new RuntimeException('Invalid node address file.');
+            }
+            $value = stream_get_contents($stream, self::MAX_FILE_BYTES + 1);
+        } finally {
+            fclose($stream);
+        }
+        if (is_string($value) && strlen($value) > self::MAX_FILE_BYTES) {
+            throw new RuntimeException('Node address list exceeds the safe read limit.');
+        }
+        $addresses = is_string($value) ? json_decode($value, true) : null;
         if (!is_array($addresses)) {
             throw new RuntimeException('Invalid node address file.');
+        }
+        if (count($addresses) > self::MAX_ADDRESSES) {
+            throw new RuntimeException('Node address list exceeds the safe entry limit.');
         }
         return $addresses;
     }

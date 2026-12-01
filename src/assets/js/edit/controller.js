@@ -117,6 +117,10 @@ export function createEditController({ elements, context, editRequested }) {
             params: {
                 converter_preview: '1',
                 converter_id: converterId,
+                converter_has_identity: converter.workIdentity !== undefined && converter.workIdentity !== null ? '1' : '',
+                converter_node_id: String(converter.workIdentity?.nodeId || '').trim(),
+                converter_work_id: String(converter.workIdentity?.workId || '').trim(),
+                converter_remote: converter.node && typeof converter.node === 'object' ? '1' : '',
                 converter_path: String(converter.path || '').trim(),
                 converter_url: String(converter.url || '').trim(),
                 converter_format: String(converter.format || '').trim() || 'source',
@@ -260,6 +264,13 @@ export function createEditController({ elements, context, editRequested }) {
             clearEditorAuthToken();
             if (data?.auth) {
                 updateAuthState(data.auth);
+            }
+            if (!data || data.allowed === false) {
+                // Local credentials are cleared, but a failed durable revoke
+                // must remain visible instead of looking like a successful logout.
+                authFormVisible = true;
+                syncAuthDisclosure(true, data || { error: 'Logout could not be confirmed.' });
+                return;
             }
             authFormVisible = false;
             syncAuthDisclosure(false, data);
@@ -693,17 +704,17 @@ export function createEditController({ elements, context, editRequested }) {
             onOpenLayoutPage: () => panelActions.onOpenLayoutPage(buildVirtualLayoutPath),
             onConvertWork: panelActions.onConvertWork,
             onCreateConverter: panelActions.onCreateConverter,
-            onLoadConverterNode: async ({ nodeUrl, statusEl }) => {
-                if (!nodeUrl) {
+            onLoadConverterNode: async ({ nodeUrl = '', statusEl, local = false }) => {
+                if (!local && !nodeUrl) {
                     setStatusMessage(statusEl, 'Enter a Poff node URL.');
                     return;
                 }
                 const selection = getActiveSelection();
                 const sourcePath = getEditTargetPath(selection);
-                setStatusMessage(statusEl, 'Loading remote converter offers...');
+                setStatusMessage(statusEl, local ? 'Loading local converters...' : 'Loading remote converter offers...');
                 let remote = null;
                 try {
-                    remote = await requestMcpRoute('remote-converters', {
+                    remote = await requestMcpRoute(local ? 'converters' : 'remote-converters', {
                         path: sourcePath,
                         nodeUrl,
                         mimeType: String(editConfig?.mimeType || '').trim(),
@@ -729,7 +740,7 @@ export function createEditController({ elements, context, editRequested }) {
                 renderEditUI(editConfig, status);
                 setStatusMessage(
                     document.getElementById('editInlineStatus'),
-                    `Loaded ${Array.isArray(remote.available) ? remote.available.length : 0} converter offers from ${remote?.node?.id || nodeUrl}.`,
+                    `Loaded ${Array.isArray(remote.available) ? remote.available.length : 0} converters from ${local ? 'this Node' : (remote?.node?.id || nodeUrl)}.`,
                     true
                 );
             },

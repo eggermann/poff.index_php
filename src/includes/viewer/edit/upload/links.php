@@ -180,116 +180,9 @@ function cmsCreateLinkEntry(string $targetDir, string $label, string $linkUrl, a
         return $dirError;
     }
 
-    $config = PoffConfig::ensure($targetDir);
-    $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
     $categories = cmsNormalizeExternalLinkCategories($options['categories'] ?? []);
     $poffNode = cmsNormalizeExternalPoffNode($options['poffNode'] ?? [], $target);
     $now = date('c');
-
-    if ($pendingApproval) {
-        foreach ($tree as &$existingItem) {
-            if (
-                !is_array($existingItem)
-                || empty($existingItem['externalSubmission'])
-                || trim((string) ($existingItem['linkUrl'] ?? '')) !== $target
-            ) {
-                continue;
-            }
-            $existingItem['title'] = trim($label) !== '' ? trim($label) : (string) ($existingItem['title'] ?? $existingItem['name'] ?? 'Poff node');
-            $existingItem['categories'] = $categories;
-            $existingItem['work'] = array_merge(
-                is_array($existingItem['work'] ?? null) ? $existingItem['work'] : [],
-                ['type' => 'link', 'categories' => $categories]
-            );
-            if ($poffNode !== []) {
-                $existingItem['poffNode'] = $poffNode;
-            }
-            $existingItem['modifiedAt'] = $now;
-            $existingName = (string) ($existingItem['name'] ?? 'poff-node');
-            $existingPendingApproval = (string) ($existingItem['approvalStatus'] ?? '') !== 'approved';
-            unset($existingItem);
-
-            $config['tree'] = $tree;
-            $config['treeHash'] = hash('sha256', json_encode($tree));
-            $config['updatedAt'] = $now;
-            $encoded = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            if ($encoded === false || file_put_contents(PoffConfig::configPath($targetDir), $encoded) === false) {
-                return cmsUploadErrorResult('Failed to update registered Poff node.');
-            }
-            return cmsUploadStoredResult($existingName, [
-                'linkUrl' => $target,
-                'baseUrl' => $baseUrl !== '' ? $baseUrl : $target,
-                'pendingApproval' => $existingPendingApproval,
-                'updatedRegistration' => true,
-            ]);
-        }
-        unset($existingItem);
-    }
-    if ($pendingApproval && cmsCountPendingExternalLinks($tree) >= cmsPendingExternalLinkLimit($externalSettings)) {
-        return cmsUploadErrorResult('Too many external links are waiting for approval in this folder.');
-    }
-
-    $baseName = cmsUploadSafeName($label);
-    if ($baseName === '') {
-        $host = (string) (parse_url($target, PHP_URL_HOST) ?? '');
-        $path = (string) (parse_url($target, PHP_URL_PATH) ?? '');
-        $baseName = cmsUploadSafeName(trim($host . ' ' . basename($path)));
-    }
-    if ($baseName === '') {
-        $baseName = 'poff-link';
-    }
-
-    $existingNames = [];
-    foreach ($tree as $item) {
-        if (!is_array($item)) {
-            continue;
-        }
-        $name = trim((string) ($item['name'] ?? ''));
-        if ($name !== '') {
-            $existingNames[$name] = true;
-        }
-    }
-
-    $name = $baseName;
-    $suffix = 2;
-    while (isset($existingNames[$name])) {
-        $name = $baseName . '-' . $suffix;
-        $suffix++;
-    }
-
-    $treeItem = [
-        'name' => $name,
-        'title' => trim($label) !== '' ? trim($label) : $name,
-        'slug' => class_exists('PoffConfig') ? PoffConfig::slugify($name) : $name,
-        'type' => 'link',
-        'kind' => 'link',
-        'path' => $name,
-        'linkUrl' => $target,
-        'baseUrl' => $baseUrl !== '' ? $baseUrl : $target,
-        'visible' => !$pendingApproval,
-        'modifiedAt' => $now,
-    ];
-    if ($categories !== [] || $poffNode !== []) {
-        $treeItem['categories'] = $categories;
-        $treeItem['work'] = [
-            'type' => 'link',
-            'categories' => $categories,
-        ];
-    }
-    if ($poffNode !== []) {
-        $treeItem['poffNode'] = $poffNode;
-    }
-    if ($pendingApproval) {
-        $treeItem['externalSubmission'] = true;
-        $treeItem['approvalStatus'] = 'pending';
-        $treeItem['submittedAt'] = $now;
-    }
-    $tree[] = $treeItem;
-
-    $config['tree'] = $tree;
-    $config['treeHash'] = hash('sha256', json_encode($tree));
-    $config['updatedAt'] = $now;
-
     $configPath = PoffConfig::configPath($targetDir);
     $dirPath = dirname($configPath);
     $dirError = cmsEnsureUploadDirectory($dirPath, 'Failed to create config directory.');
@@ -297,21 +190,151 @@ function cmsCreateLinkEntry(string $targetDir, string $label, string $linkUrl, a
         return $dirError;
     }
 
-    $encoded = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    if ($encoded === false || file_put_contents($configPath, $encoded) === false) {
-        return cmsUploadErrorResult('Failed to write config file.');
+    $update = PoffConfig::updateFolderConfig(
+        $targetDir,
+        static function (array $config) use (
+            $pendingApproval,
+            $target,
+            $label,
+            $categories,
+            $poffNode,
+            $externalSettings,
+            $baseUrl,
+            $now
+        ): array {
+            $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+
+            if ($pendingApproval) {
+                foreach ($tree as &$existingItem) {
+                    if (
+                        !is_array($existingItem)
+                        || empty($existingItem['externalSubmission'])
+                        || trim((string) ($existingItem['linkUrl'] ?? '')) !== $target
+                    ) {
+                        continue;
+                    }
+                    $existingItem['title'] = trim($label) !== '' ? trim($label) : (string) ($existingItem['title'] ?? $existingItem['name'] ?? 'Poff node');
+                    $existingItem['categories'] = $categories;
+                    $existingItem['work'] = array_merge(
+                        is_array($existingItem['work'] ?? null) ? $existingItem['work'] : [],
+                        ['type' => 'link', 'categories' => $categories]
+                    );
+                    if ($poffNode !== []) {
+                        $existingItem['poffNode'] = $poffNode;
+                    }
+                    $existingItem['modifiedAt'] = $now;
+                    $existingName = (string) ($existingItem['name'] ?? 'poff-node');
+                    $existingPendingApproval = (string) ($existingItem['approvalStatus'] ?? '') !== 'approved';
+                    unset($existingItem);
+
+                    $config['tree'] = $tree;
+                    $config['treeHash'] = hash('sha256', json_encode($tree));
+                    $config['updatedAt'] = $now;
+                    return [
+                        'config' => $config,
+                        'error' => null,
+                        'stored' => [
+                            'name' => $existingName,
+                            'linkUrl' => $target,
+                            'baseUrl' => $baseUrl !== '' ? $baseUrl : $target,
+                            'pendingApproval' => $existingPendingApproval,
+                            'updatedRegistration' => true,
+                        ],
+                    ];
+                }
+                unset($existingItem);
+            }
+
+            if ($pendingApproval && cmsCountPendingExternalLinks($tree) >= cmsPendingExternalLinkLimit($externalSettings)) {
+                return ['config' => $config, 'error' => 'Too many external links are waiting for approval in this folder.'];
+            }
+
+            $baseName = cmsUploadSafeName($label);
+            if ($baseName === '') {
+                $host = (string) (parse_url($target, PHP_URL_HOST) ?? '');
+                $path = (string) (parse_url($target, PHP_URL_PATH) ?? '');
+                $baseName = cmsUploadSafeName(trim($host . ' ' . basename($path)));
+            }
+            if ($baseName === '') {
+                $baseName = 'poff-link';
+            }
+
+            $existingNames = [];
+            foreach ($tree as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $name = trim((string) ($item['name'] ?? ''));
+                if ($name !== '') {
+                    $existingNames[$name] = true;
+                }
+            }
+
+            $name = $baseName;
+            $suffix = 2;
+            while (isset($existingNames[$name])) {
+                $name = $baseName . '-' . $suffix;
+                $suffix++;
+            }
+
+            $treeItem = [
+                'name' => $name,
+                'title' => trim($label) !== '' ? trim($label) : $name,
+                'slug' => class_exists('PoffConfig') ? PoffConfig::slugify($name) : $name,
+                'type' => 'link',
+                'kind' => 'link',
+                'path' => $name,
+                'linkUrl' => $target,
+                'baseUrl' => $baseUrl !== '' ? $baseUrl : $target,
+                'visible' => !$pendingApproval,
+                'modifiedAt' => $now,
+            ];
+            if ($categories !== [] || $poffNode !== []) {
+                $treeItem['categories'] = $categories;
+                $treeItem['work'] = [
+                    'type' => 'link',
+                    'categories' => $categories,
+                ];
+            }
+            if ($poffNode !== []) {
+                $treeItem['poffNode'] = $poffNode;
+            }
+            if ($pendingApproval) {
+                $treeItem['externalSubmission'] = true;
+                $treeItem['approvalStatus'] = 'pending';
+                $treeItem['submittedAt'] = $now;
+            }
+            $tree[] = $treeItem;
+            $config['tree'] = $tree;
+            $config['treeHash'] = hash('sha256', json_encode($tree));
+            $config['updatedAt'] = $now;
+
+            return [
+                'config' => $config,
+                'error' => null,
+                'stored' => [
+                    'name' => $name,
+                    'linkUrl' => $target,
+                    'baseUrl' => $baseUrl !== '' ? $baseUrl : $target,
+                    'pendingApproval' => $pendingApproval,
+                ],
+            ];
+        }
+    );
+
+    if (($update['error'] ?? null) !== null) {
+        return cmsUploadErrorResult((string) $update['error']);
     }
 
+    $stored = is_array($update['stored'] ?? null) ? $update['stored'] : [];
     if (!$pendingApproval) {
         $htaccessDir = trim((string) ($options['htaccessDir'] ?? ''));
         cmsEnsureHtaccessFrameAncestorForUrl($htaccessDir !== '' ? $htaccessDir : $targetDir, $target);
     }
 
-    return cmsUploadStoredResult($name, [
-        'linkUrl' => $target,
-        'baseUrl' => $baseUrl !== '' ? $baseUrl : $target,
-        'pendingApproval' => $pendingApproval,
-    ]);
+    $name = trim((string) ($stored['name'] ?? ''));
+    unset($stored['name']);
+    return cmsUploadStoredResult($name, $stored);
 }
 
 function cmsSetFolderVisibleState(string $parentDir, string $folderName, bool $visible): void
@@ -321,31 +344,32 @@ function cmsSetFolderVisibleState(string $parentDir, string $folderName, bool $v
         return;
     }
 
-    $config = PoffConfig::ensure($parentDir);
-    if (!is_array($config['tree'] ?? null)) {
-        return;
-    }
+    PoffConfig::updateFolderConfig(
+        $parentDir,
+        static function (array $config) use ($name, $visible): array {
+            $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+            $changed = false;
+            foreach ($tree as &$item) {
+                if (!is_array($item) || (string) ($item['name'] ?? '') !== $name) {
+                    continue;
+                }
+                if (!array_key_exists('visible', $item) || (bool) $item['visible'] !== $visible) {
+                    $item['visible'] = $visible;
+                    $changed = true;
+                }
+                break;
+            }
+            unset($item);
 
-    $changed = false;
-    foreach ($config['tree'] as &$item) {
-        if (!is_array($item) || (string) ($item['name'] ?? '') !== $name) {
-            continue;
+            if ($changed) {
+                $config['tree'] = $tree;
+                $config['treeHash'] = hash('sha256', json_encode($tree));
+                $config['updatedAt'] = date('c');
+            }
+
+            return ['config' => $config, 'error' => null];
         }
-        if (!array_key_exists('visible', $item) || (bool) $item['visible'] !== $visible) {
-            $item['visible'] = $visible;
-            $changed = true;
-        }
-        break;
-    }
-    unset($item);
-
-    if (!$changed) {
-        return;
-    }
-
-    $config['treeHash'] = hash('sha256', json_encode($config['tree']));
-    $config['updatedAt'] = date('c');
-    file_put_contents(PoffConfig::configPath($parentDir), json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    );
 }
 
 function cmsNormalizeRemoteBaseUrl(string $url): string
@@ -375,12 +399,13 @@ function cmsNormalizeRemoteBaseUrl(string $url): string
 function cmsExternalFrameAncestorOrigin(string $url): string
 {
     $trimmed = trim($url);
-    if ($trimmed === '') {
+    if ($trimmed === '' || preg_match('/[\x00-\x20\x7f\\\\]/', $trimmed) === 1) {
         return '';
     }
 
     $parts = parse_url($trimmed);
-    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])
+        || isset($parts['user']) || isset($parts['pass'])) {
         return '';
     }
 
@@ -389,7 +414,18 @@ function cmsExternalFrameAncestorOrigin(string $url): string
         return '';
     }
 
-    $origin = $scheme . '://' . $parts['host'];
+    $host = strtolower((string) $parts['host']);
+    $unwrappedHost = trim($host, '[]');
+    $isIpAddress = filter_var($unwrappedHost, FILTER_VALIDATE_IP) !== false;
+    if (!$isIpAddress && preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*\.?$/iD', $host) !== 1) {
+        return '';
+    }
+    if (isset($parts['port']) && ((int) $parts['port'] < 1 || (int) $parts['port'] > 65535)) {
+        return '';
+    }
+
+    $originHost = str_contains($unwrappedHost, ':') ? '[' . $unwrappedHost . ']' : $unwrappedHost;
+    $origin = $scheme . '://' . $originHost;
     if (isset($parts['port'])) {
         $origin .= ':' . $parts['port'];
     }
@@ -402,23 +438,40 @@ function cmsAppendFrameAncestorToPolicy(string $policyLine, string $origin): str
     if ($origin === '' || strpos($policyLine, 'frame-ancestors') === false) {
         return $policyLine;
     }
-    if (preg_match('/\bframe-ancestors\s+\*/i', $policyLine) === 1) {
-        return $policyLine;
-    }
-    if (strpos($policyLine, $origin) !== false) {
-        return $policyLine;
-    }
 
     return preg_replace_callback(
-        '/(frame-ancestors\s+)([^"]+)/i',
+        '/(frame-ancestors\s+)([^;"]+)(;?)/i',
         static function (array $matches) use ($origin): string {
-            $existing = trim((string) ($matches[2] ?? ''));
-            $updated = $existing === '' ? $origin : ($existing . ' ' . $origin);
-            return (string) ($matches[1] ?? 'frame-ancestors ') . $updated;
+            $sources = preg_split('/\s+/', trim((string) ($matches[2] ?? ''))) ?: [];
+            if (in_array('*', $sources, true) || in_array("'none'", $sources, true)) {
+                $sources = ["'self'"];
+            }
+            if (!in_array($origin, $sources, true)) {
+                $sources[] = $origin;
+            }
+            $directive = (string) ($matches[1] ?? 'frame-ancestors ') . implode(' ', $sources);
+            return $directive . ((string) ($matches[3] ?? '') === ';' ? ';' : '');
         },
         $policyLine,
         1
     ) ?? $policyLine;
+}
+
+function cmsUnsetXFrameOptionsForExternalEmbed(array &$lines): bool
+{
+    $updated = false;
+    foreach ($lines as $index => $line) {
+        $trimmed = ltrim($line);
+        if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+            continue;
+        }
+        if (preg_match('/^Header\s+(?:always\s+)?(?:set|append|add|merge|setifempty)\s+X-Frame-Options\b/i', $trimmed) !== 1) {
+            continue;
+        }
+        $lines[$index] = '    Header always unset X-Frame-Options';
+        $updated = true;
+    }
+    return $updated;
 }
 
 function cmsEnsureHtaccessFrameAncestorForUrl(string $targetDir, string $url): void
@@ -434,6 +487,9 @@ function cmsEnsureHtaccessFrameAncestorForUrl(string $targetDir, string $url): v
     }
 
     $htaccessPath = rtrim($targetDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . '.htaccess';
+    if (is_link($htaccessPath) || (file_exists($htaccessPath) && !is_file($htaccessPath))) {
+        return;
+    }
     $contents = is_file($htaccessPath) ? (string) file_get_contents($htaccessPath) : '';
     if (trim($contents) === '') {
         $contents = cmsDefaultHtaccessContents();
@@ -457,22 +513,45 @@ function cmsEnsureHtaccessFrameAncestorForUrl(string $targetDir, string $url): v
         break;
     }
 
+    $xFrameOptionsUpdated = cmsUnsetXFrameOptionsForExternalEmbed($lines);
+
     if (!$updated) {
         $block = [
             '',
-            '# Allow embedded preview for linked external client origins',
+            '# Allow embedding by this Node and linked external client origins',
             '<IfModule mod_headers.c>',
-            '    Header always set Content-Security-Policy "frame-ancestors \'self\' ' . $origin . '"',
+            '    Header always unset X-Frame-Options',
+            '    Header always set Content-Security-Policy "frame-ancestors \'self\' ' . $origin . ';"',
             '</IfModule>',
         ];
         $contents = rtrim($contents);
         $contents .= ($contents === '' ? '' : PHP_EOL) . implode(PHP_EOL, $block) . PHP_EOL;
     } else {
+        if (!$xFrameOptionsUpdated) {
+            $lines[] = '<IfModule mod_headers.c>';
+            $lines[] = '    Header always unset X-Frame-Options';
+            $lines[] = '</IfModule>';
+        }
         $contents = implode(PHP_EOL, $lines);
         if ($contents !== '' && !str_ends_with($contents, PHP_EOL)) {
             $contents .= PHP_EOL;
         }
     }
 
-    @file_put_contents($htaccessPath, $contents);
+    $temporaryPath = @tempnam($targetDir, '.poff-htaccess-');
+    if (!is_string($temporaryPath) || $temporaryPath === '') {
+        return;
+    }
+    $existingPermissions = is_file($htaccessPath) ? @fileperms($htaccessPath) : false;
+    $permissions = is_int($existingPermissions)
+        ? ($existingPermissions & 0666)
+        : (0666 & ~umask());
+    $written = @file_put_contents($temporaryPath, $contents, LOCK_EX);
+    $ok = $written === strlen($contents)
+        && @chmod($temporaryPath, $permissions)
+        && !is_link($htaccessPath)
+        && @rename($temporaryPath, $htaccessPath);
+    if (!$ok) {
+        @unlink($temporaryPath);
+    }
 }

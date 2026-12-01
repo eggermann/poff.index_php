@@ -63,6 +63,27 @@ test('home navigation appears only when viewing a subfolder and uses the root ti
   }
 });
 
+test('public nav rendering reads metadata without creating folder configs', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-nav-read-only-'));
+  const childFolder = path.join(tempRoot, 'section');
+  fs.mkdirSync(childFolder);
+
+  try {
+    const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav_ajax.php'), tempRoot, 'section'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('nav-link-home');
+    expect(fs.existsSync(path.join(tempRoot, 'poff.config.json'))).toBe(false);
+    expect(fs.existsSync(path.join(childFolder, 'poff.config.json'))).toBe(false);
+
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('nav ajax rendering tolerates missing directories without undefined variable warnings', () => {
   const baseDir = path.join(ROOT, 'tests', 'poff-tests');
   const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav_ajax.php'), baseDir, 'deg'], {
@@ -289,6 +310,29 @@ test('converter folders render a visible converter badge in the sidebar nav', ()
     expect(result.stdout).toContain('nav-link-badge-converter');
     expect(result.stdout).toContain('converter</span>');
     expect(result.stdout).toContain('convert-text');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('converter detection ignores a symlinked folder config', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-nav-converter-link-'));
+  const outsideConfig = path.join(tempRoot, 'outside-config.json');
+  try {
+    fs.mkdirSync(path.join(tempRoot, 'converters', 'convert-text'), { recursive: true });
+    fs.writeFileSync(outsideConfig, JSON.stringify({ work: { type: 'converter' } }), 'utf8');
+    fs.symlinkSync(outsideConfig, path.join(tempRoot, 'converters', 'convert-text', 'poff.config.json'));
+
+    const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav.php'), tempRoot, 'converters'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('convert-text');
+    expect(result.stdout).not.toContain('nav-link-converter');
+    expect(result.stdout).not.toContain('nav-link-badge-converter');
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

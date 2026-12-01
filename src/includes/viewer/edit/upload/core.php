@@ -3,6 +3,9 @@
  * Upload core helpers.
  */
 
+require_once __DIR__ . '/../../../Core/RemoteFeedImport.php';
+require_once __DIR__ . '/../../../node-access-policy.php';
+
 function cmsUploadStoredItem(string $name, array $extra = []): array
 {
     return array_merge([
@@ -85,16 +88,46 @@ function cmsStoreUploadEntries(string $targetDir, array $entries): array
             $errors[] = 'Invalid upload entry.';
             continue;
         }
+        if (PoffRemoteFeedImport::isUnsafePublicServerFilename($name)) {
+            $errors[] = 'Server-executable, active-content, or server-configuration files cannot be uploaded into a public Work.';
+            continue;
+        }
 
         $targetPath = $targetDir . DIRECTORY_SEPARATOR . $name;
+        if (is_link($targetPath)) {
+            $errors[] = 'Refusing to replace a linked upload target: ' . $name . '.';
+            continue;
+        }
         if (!is_uploaded_file($tmpName) && !is_file($tmpName)) {
             $errors[] = 'Upload source missing for ' . $name . '.';
             continue;
         }
 
-        $ok = is_uploaded_file($tmpName)
-            ? move_uploaded_file($tmpName, $targetPath)
-            : copy($tmpName, $targetPath);
+        // Finish bytes privately before replacing a public Work. Concurrent
+        // readers see a complete old/new file, never an in-progress copy.
+        $temporaryPath = @tempnam($targetDir, '.poff-upload-');
+        if (!is_string($temporaryPath) || realpath(dirname($temporaryPath)) !== realpath($targetDir)) {
+            if (is_string($temporaryPath)) {
+                @unlink($temporaryPath);
+            }
+            $errors[] = 'Failed to allocate upload storage for ' . $name . '.';
+            continue;
+        }
+        $existingMode = is_file($targetPath) ? @fileperms($targetPath) : false;
+        $mode = is_int($existingMode) ? ($existingMode & 0666) : (0666 & ~umask());
+        try {
+            $ok = is_uploaded_file($tmpName)
+                ? move_uploaded_file($tmpName, $temporaryPath)
+                : @copy($tmpName, $temporaryPath);
+            $ok = $ok && @chmod($temporaryPath, $mode)
+                && !is_link($targetPath)
+                && (!file_exists($targetPath) || (is_file($targetPath) && is_writable($targetPath)))
+                && @rename($temporaryPath, $targetPath);
+        } finally {
+            if (is_file($temporaryPath)) {
+                @unlink($temporaryPath);
+            }
+        }
         if (!$ok) {
             $errors[] = 'Failed to store ' . $name . '.';
             continue;
@@ -115,6 +148,10 @@ function cmsCreateBlankFile(string $targetDir, string $fileName, string $content
     if ($name === '') {
         return cmsUploadErrorResult('Invalid file name.');
     }
+    $isGeneratedDefaultHtaccess = strtolower($name) === '.htaccess' && trim($contents) === '';
+    if (PoffRemoteFeedImport::isUnsafePublicServerFilename($name) && !$isGeneratedDefaultHtaccess) {
+        return cmsUploadErrorResult('Server-executable, active-content, or server-configuration files cannot be created in a public Work.');
+    }
 
     $dirError = cmsEnsureUploadDirectory($targetDir);
     if ($dirError !== null) {
@@ -125,8 +162,25 @@ function cmsCreateBlankFile(string $targetDir, string $fileName, string $content
     if ($name === '.htaccess' && trim($contents) === '') {
         $contents = cmsDefaultHtaccessContents();
     }
-    $written = file_put_contents($targetPath, $contents);
-    if ($written === false) {
+    $handle = @fopen($targetPath, 'xb');
+    if (!is_resource($handle)) {
+        return cmsUploadErrorResult('Failed to create blank file.');
+    }
+    $written = 0;
+    $contentsLength = strlen($contents);
+    while ($written < $contentsLength) {
+        $chunkLength = @fwrite($handle, substr($contents, $written));
+        if (!is_int($chunkLength) || $chunkLength < 1) {
+            fclose($handle);
+            @unlink($targetPath);
+            return cmsUploadErrorResult('Failed to create blank file.');
+        }
+        $written += $chunkLength;
+    }
+    $flushed = @fflush($handle);
+    fclose($handle);
+    if (!$flushed) {
+        @unlink($targetPath);
         return cmsUploadErrorResult('Failed to create blank file.');
     }
 
@@ -135,19 +189,14 @@ function cmsCreateBlankFile(string $targetDir, string $fileName, string $content
 
 function cmsDefaultHtaccessContents(): string
 {
-    return <<<'HTACCESS'
+    return cmsNodeAccessPolicyApacheRules() . "\n\n" . <<<'HTACCESS'
 # Poff iframe policy
-# Edit this file to control which sites may embed this CMS in an <iframe>.
+# External link origins are added to frame-ancestors when a link is saved.
 
 <IfModule mod_headers.c>
-    Header always unset X-Frame-Options
-    Header always set Content-Security-Policy "frame-ancestors *;"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Content-Security-Policy "frame-ancestors 'self';"
 </IfModule>
-
-# To restrict embedding, replace the policy above with something like:
-# <IfModule mod_headers.c>
-#     Header always set Content-Security-Policy "frame-ancestors 'self'"
-# </IfModule>
 HTACCESS;
 }
 

@@ -4,6 +4,10 @@ trait WorktypeDefinitionsTrait
 {
     use WorktypeStateTrait;
 
+    private const MAX_SHARED_CATEGORY_CONFIG_FILES = 5000;
+    private const MAX_SHARED_CATEGORY_CONFIG_BYTES = 16777216;
+    private const MAX_SHARED_CATEGORY_FILE_BYTES = 1048576;
+
     private static function defaultCategoriesForKind(string $kind): array
     {
         return match (strtolower(trim($kind))) {
@@ -52,17 +56,32 @@ trait WorktypeDefinitionsTrait
             return [];
         }
         $categories = [];
+        $filesRead = 0;
+        $totalBytesRead = 0;
         $excluded = ['build', 'pages', 'scripts', 'src', 'tests', 'vendor', 'node_modules', '.git'];
         $iterator = new RecursiveIteratorIterator(new RecursiveCallbackFilterIterator(
             new RecursiveDirectoryIterator($rootDir, FilesystemIterator::SKIP_DOTS),
             static fn($current): bool => $current instanceof SplFileInfo
+                && !$current->isLink()
                 && ($current->isDir()
                     ? !in_array($current->getFilename(), $excluded, true)
                     : ($current->getFilename() === 'poff.config.json'
                         || (str_ends_with($current->getFilename(), '.config.json') && basename($current->getPath()) === '.works')))
-        ));
+        ), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
+        $iterator->setMaxDepth(12);
         foreach ($iterator as $fileInfo) {
-            $decoded = json_decode((string) file_get_contents($fileInfo->getPathname()), true);
+            if ($filesRead >= self::MAX_SHARED_CATEGORY_CONFIG_FILES
+                || $totalBytesRead >= self::MAX_SHARED_CATEGORY_CONFIG_BYTES) {
+                break;
+            }
+            $remainingBytes = self::MAX_SHARED_CATEGORY_CONFIG_BYTES - $totalBytesRead;
+            $decoded = self::readSharedCategoryConfig(
+                $fileInfo->getPathname(),
+                min(self::MAX_SHARED_CATEGORY_FILE_BYTES, $remainingBytes),
+                $bytesRead
+            );
+            $filesRead++;
+            $totalBytesRead += $bytesRead;
             if (!is_array($decoded)) {
                 continue;
             }
@@ -79,6 +98,36 @@ trait WorktypeDefinitionsTrait
         }
 
         return $categories;
+    }
+
+    private static function readSharedCategoryConfig(string $path, int $maxBytes, ?int &$bytesRead = null): ?array
+    {
+        $bytesRead = 0;
+        if (is_link($path) || !is_file($path)) {
+            return null;
+        }
+        $stream = @fopen($path, 'rb');
+        if (!is_resource($stream)) {
+            return null;
+        }
+        try {
+            $stat = fstat($stream);
+            if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+                return null;
+            }
+            $contents = stream_get_contents($stream, max(0, $maxBytes) + 1);
+        } finally {
+            fclose($stream);
+        }
+        if (!is_string($contents)) {
+            return null;
+        }
+        $bytesRead = strlen($contents);
+        if ($bytesRead > max(0, $maxBytes)) {
+            return null;
+        }
+        $decoded = json_decode($contents, true);
+        return is_array($decoded) ? $decoded : null;
     }
 
     public static function isKnownWorktypeKey(string $key): bool

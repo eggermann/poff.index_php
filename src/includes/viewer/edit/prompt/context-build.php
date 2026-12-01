@@ -18,11 +18,17 @@ function cmsBuildPromptContext(
     $state = cmsPromptBuildCurrentState($relativePath, $subjectType, $config, $isLayoutTarget, $layoutPreset);
     if ($subjectType === 'folder' && $folderViewData === []) {
         $fallbackFullPath = rtrim(getcwd() ?: '.', DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $state['normalizedPath']);
+        $configPath = class_exists('PoffConfig') ? PoffConfig::configPath($fallbackFullPath) : '';
+        $configBytes = $configPath !== '' && is_file($configPath)
+            ? (int) (@filesize($configPath) ?: 0)
+            : 0;
         $folderViewData = buildFolderViewerData($state['normalizedPath'], $fallbackFullPath, $config, [
             'name' => (string) ($config['folderName'] ?? basename($state['normalizedPath'])),
             'title' => (string) ($config['title'] ?? $config['folderName'] ?? basename($state['normalizedPath'])),
             'slug' => (string) ($config['slug'] ?? PoffConfig::slugify((string) ($config['folderName'] ?? basename($state['normalizedPath'])))),
-        ]);
+        ], function_exists('cmsFolderViewerResourceOptions')
+            ? cmsFolderViewerResourceOptions($state['normalizedPath'], $configBytes)
+            : []);
     }
     $layoutAssets = cmsPromptBuildContextAssets($state['layoutValue'], $state['layoutBasePath']);
     $rootAndWork = cmsPromptBuildContextRoot($config, $state['currentName'], $state['normalizedPath'], $state['currentIsFile']);

@@ -25,6 +25,7 @@ if (isset($payload['mockResponse']) && is_array($payload['mockResponse'])) {
             'body' => (string) ($mockResponse['body'] ?? ''),
         ];
     };
+    $GLOBALS['__poff_public_http_get'] = $GLOBALS['__poff_prompt_http_get'];
 }
 if (isset($payload['mockResponsesByUrl']) && is_array($payload['mockResponsesByUrl'])) {
     $mockResponsesByUrl = $payload['mockResponsesByUrl'];
@@ -45,6 +46,14 @@ if (isset($payload['mockResponsesByUrl']) && is_array($payload['mockResponsesByU
             'statusLine' => (string) ($mockResponse['statusLine'] ?? 'HTTP/1.1 200 OK'),
             'body' => (string) ($mockResponse['body'] ?? ''),
         ];
+    };
+    $GLOBALS['__poff_public_http_get'] = $GLOBALS['__poff_prompt_http_get'];
+}
+
+if (isset($payload['mockDns']) && is_array($payload['mockDns'])) {
+    $mockDns = $payload['mockDns'];
+    $GLOBALS['__poff_converter_dns_lookup'] = static function (string $host) use ($mockDns): array {
+        return array_map(static fn(string $address): array => ['ip' => $address], $mockDns[$host] ?? []);
     };
 }
 

@@ -2,7 +2,29 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { execFileSync, spawnSync } = require('child_process');
-const { isNewerFile, releaseFiles } = require('../scripts/deploy/deploy-files');
+const { isNewerFile, isDeployableContent, releaseFiles } = require('../scripts/deploy/deploy-files');
+
+test.each([
+  'index.php',
+  'INDEX.PHP',
+  'poff.node.json',
+  'POFF.CONFIG.JSON',
+  'poff.config.toon',
+  'auth.config.php',
+  '.poff-auth.php',
+  '.layout/auth.config.php',
+  '.layout/poff.config.json',
+  'nested/.htaccess',
+  'node_modules/package.json',
+])('deployment excludes private or executable content: %s', (relativePath) => {
+  expect(isDeployableContent(relativePath)).toBe(false);
+});
+
+test('deployment permits intended public layout assets', () => {
+  expect(isDeployableContent('.layout/poff.profile.jpg')).toBe(true);
+  expect(isDeployableContent('.layout/template.hbs')).toBe(true);
+  expect(isDeployableContent('.htaccess')).toBe(true);
+});
 
 test.each([
   [10, undefined, true], [10, null, true], [10, NaN, true],
@@ -39,17 +61,23 @@ test('release lists converter assets and excludes unrelated content and identiti
     fs.writeFileSync(path.join(grain, 'converter.json'), '{}');
     fs.writeFileSync(path.join(grain, 'template.hbs'), 'template');
     fs.writeFileSync(path.join(source, 'poff.node.json'), '{}');
+    fs.writeFileSync(path.join(source, '.htaccess'), '# private node policy');
     fs.writeFileSync(path.join(source, 'picture.jpg'), 'fixture');
     fs.mkdirSync(path.join(source, '.layout'));
     fs.writeFileSync(path.join(source, '.layout/poff.profile.jpg'), 'fixture');
     fs.writeFileSync(path.join(source, '.layout/script.js'), 'site-specific');
     expect(releaseFiles(source)).toEqual([
+      '.htaccess',
       '.layout/poff.profile.jpg',
       'worktypes/templates/converter/default/converter.json',
       'worktypes/templates/converter/default/template.hbs',
     ]);
     fs.symlinkSync(path.join(source, 'poff.node.json'), path.join(grain, 'extra.js'));
     expect(() => releaseFiles(source)).toThrow('Unexpected converter release entry');
+    fs.unlinkSync(path.join(grain, 'extra.js'));
+    fs.unlinkSync(path.join(source, '.htaccess'));
+    fs.symlinkSync(path.join(source, 'poff.node.json'), path.join(source, '.htaccess'));
+    expect(() => releaseFiles(source)).toThrow('Node access policy must not be a symlink');
   } finally {
     fs.rmSync(source, { recursive: true, force: true });
   }

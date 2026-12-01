@@ -42,6 +42,19 @@ function cmsPromptCompactContext(array $context): array
     foreach (['root', 'work', 'parentWork', 'workFields', 'editorDraft', 'activeLayout', 'tree', 'workTree'] as $key) {
         if (isset($current[$key]) && is_array($current[$key])) {
             $value = $current[$key];
+            if ($key === 'workFields') {
+                $summary['current'][$key] = cmsPromptCompactWorkFields($value);
+                continue;
+            }
+            if ($key === 'work') {
+                foreach ($value as $workKey => $workValue) {
+                    if (cmsPromptIsSensitiveFieldName($workKey)) {
+                        $value[$workKey] = '[REDACTED]';
+                    } elseif ($workKey === 'fields' && is_array($workValue)) {
+                        $value[$workKey] = cmsPromptCompactWorkFields($workValue);
+                    }
+                }
+            }
             if ($key === 'work' && isset($value['templateMap']) && is_array($value['templateMap'])) {
                 $value['templateMap'] = cmsPromptCompactTemplateMap($value['templateMap']);
             }

@@ -6,7 +6,10 @@ function cmsResolvePhysicalTarget(string $rootDir, string $relativePath): ?array
     if (strpos($trimmed, '..') !== false) {
         return null;
     }
-    $base = rtrim($rootDir, DIRECTORY_SEPARATOR);
+    $base = realpath($rootDir);
+    if (!is_string($base) || $base === '' || !is_dir($base)) {
+        return null;
+    }
     if ($trimmed === '') {
         $resolved = realpath($base);
         if ($resolved === false) {
@@ -20,15 +23,13 @@ function cmsResolvePhysicalTarget(string $rootDir, string $relativePath): ?array
 
     $pathInBase = $base . DIRECTORY_SEPARATOR . $trimmed;
     $candidate = realpath($pathInBase);
-    $exists = file_exists($pathInBase);
-    $isSymlink = is_link($pathInBase);
-
-    if ($candidate === false && !$exists) {
+    if ($candidate === false) {
         return null;
     }
 
-    $target = $candidate !== false ? $candidate : $pathInBase;
-    if (strpos($target, $base) !== 0 && !$isSymlink) {
+    $target = $candidate;
+    $basePrefix = rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+    if ($target !== $base && strpos($target, $basePrefix) !== 0) {
         return null;
     }
 
@@ -47,9 +48,38 @@ function cmsResolvePhysicalTarget(string $rootDir, string $relativePath): ?array
     return null;
 }
 
+function cmsPathHasSymlinkComponent(string $rootDir, string $relativePath): bool
+{
+    $resolvedRoot = realpath($rootDir);
+    if (!is_string($resolvedRoot) || $resolvedRoot === '' || !is_dir($resolvedRoot)) {
+        return true;
+    }
+
+    $normalized = str_replace('\\', '/', trim($relativePath, "/\\"));
+    $currentPath = $resolvedRoot;
+    foreach (explode('/', $normalized) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            return true;
+        }
+        $currentPath .= DIRECTORY_SEPARATOR . $segment;
+        if (is_link($currentPath)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function cmsResolveTarget(string $rootDir, string $relativePath): ?array
 {
     $trimmed = trim($relativePath, "/\\");
+    if (cmsPathHasSymlinkComponent($rootDir, $trimmed)) {
+        return null;
+    }
+
     if (cmsIsVirtualLayoutPath($trimmed)) {
         $subjectRelativePath = cmsVirtualLayoutSubjectPath($trimmed);
         $subject = cmsResolvePhysicalTarget($rootDir, $subjectRelativePath);
@@ -104,6 +134,43 @@ function cmsResolveTarget(string $rootDir, string $relativePath): ?array
     ];
 }
 
+function cmsResolveViewerNavDirectory(string $rootDir, string $relativePath): ?array
+{
+    $trimmed = trim($relativePath, "/\\");
+    if (cmsIsHiddenSystemPath($trimmed) || cmsPathHasSymlinkComponent($rootDir, $trimmed)) {
+        return null;
+    }
+
+    $target = cmsResolvePhysicalTarget($rootDir, $trimmed);
+    if (!is_array($target) || ($target['type'] ?? '') !== 'folder') {
+        return null;
+    }
+
+    return [
+        'relativePath' => str_replace('\\', '/', $trimmed),
+        'dir' => (string) $target['dir'],
+    ];
+}
+
+function cmsResolveViewerSnapshotTarget(string $rootDir, string $requestedPath): ?array
+{
+    $relativePath = trim($requestedPath, "/\\");
+    if ($relativePath === '' || str_contains($relativePath, '..') || cmsIsHiddenSystemPath($relativePath)
+        || cmsPathHasSymlinkComponent($rootDir, $relativePath)) {
+        return null;
+    }
+
+    $resolved = cmsResolveTarget($rootDir, $relativePath);
+    if (!is_array($resolved) || ($resolved['type'] ?? '') !== 'file') {
+        return null;
+    }
+
+    return [
+        'relativePath' => $relativePath,
+        'target' => $resolved,
+    ];
+}
+
 function cmsNormalizeRelativeViewerPath(string $relativePath): string
 {
     return trim(str_replace('\\', '/', $relativePath), '/');
@@ -124,7 +191,7 @@ function cmsResolveConfiguredTreeItemInList(array $tree, string $targetPath, str
         }
 
         $name = trim((string) ($item['name'] ?? ''));
-        if ($name === '') {
+        if ($name === '' || (!$includeHidden && cmsIsHiddenSystemEntry($name))) {
             continue;
         }
 
@@ -195,7 +262,7 @@ function cmsResolveConfiguredTreeItem(string $rootDir, string $relativePath, boo
         return null;
     }
 
-    $config = PoffConfig::ensure($rootDir);
+    $config = PoffConfig::read($rootDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
     $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
     $resolved = cmsResolveConfiguredTreeItemInList($tree, $relativePath, '', $includeHidden);
     if (!is_array($resolved)) {
@@ -229,15 +296,16 @@ function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string 
         return null;
     }
 
-    $dir = rtrim($rootDir, DIRECTORY_SEPARATOR);
-    if ($relativeDir !== '') {
-        $dir .= DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, trim($relativeDir, "/\\"));
-    }
-    if (!is_dir($dir)) {
+    if ((!$includeHidden && cmsIsHiddenSystemPath($relativeDir)) || cmsPathHasSymlinkComponent($rootDir, $relativeDir)) {
         return null;
     }
+    $directoryTarget = cmsResolvePhysicalTarget($rootDir, $relativeDir);
+    if (!is_array($directoryTarget) || ($directoryTarget['type'] ?? '') !== 'folder') {
+        return null;
+    }
+    $dir = (string) $directoryTarget['dir'];
 
-    $config = PoffConfig::ensure($dir);
+    $config = PoffConfig::read($dir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
     $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
     foreach ($tree as $item) {
         if (!is_array($item) || (!$includeHidden && (($item['visible'] ?? true) === false))) {
@@ -245,7 +313,7 @@ function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string 
         }
 
         $name = trim((string) ($item['name'] ?? ''));
-        if ($name === '') {
+        if ($name === '' || (!$includeHidden && cmsIsHiddenSystemEntry($name))) {
             continue;
         }
         $routePath = trim((string) ($item['routePath'] ?? $item['path'] ?? $name), "/\\");
@@ -257,6 +325,9 @@ function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string 
         $itemPath = trim((string) ($item['path'] ?? $name), "/\\");
         $itemRouteSlug = cmsRouteSlugFromPath($itemPath);
         $relativePath = $relativeDir !== '' ? trim($relativeDir, "/\\") . '/' . $itemPath : $itemPath;
+        if (str_contains($relativePath, '..') || (!$includeHidden && cmsIsHiddenSystemPath($relativePath))) {
+            continue;
+        }
         $type = (string) ($item['type'] ?? 'file');
 
         if ($routeSlug === $slug || $itemSlug === $slug || $itemRouteSlug === $slug) {
@@ -377,21 +448,23 @@ function cmsHandleResolveRoute(string $rootDir): void
 function cmsHandleSnapshotRoute(string $rootDir): void
 {
     $requestedPath = trim((string) ($_GET['file'] ?? $_GET['path'] ?? ''));
-    if ($requestedPath === '' || str_contains($requestedPath, '..')) {
+    $snapshotTarget = cmsResolveViewerSnapshotTarget($rootDir, $requestedPath);
+    if ($snapshotTarget === null) {
         cmsJsonResponse(['resolved' => false, 'error' => 'Invalid path.'], 400);
     }
 
-    $resolved = cmsResolveTarget($rootDir, $requestedPath);
-    if (!is_array($resolved) || ($resolved['type'] ?? '') !== 'file' || empty($resolved['path'])) {
+    $resolved = $snapshotTarget['target'];
+    if (empty($resolved['path'])) {
         cmsJsonResponse(['resolved' => false, 'error' => 'Snapshot not available.'], 404);
     }
 
-    $relativePath = trim((string) ($requestedPath !== '' ? $requestedPath : ($resolved['path'] ?? '')), "/\\");
+    $relativePath = $snapshotTarget['relativePath'];
     $snapshot = buildFileViewerSnapshotPayload(
         $relativePath,
         (string) $resolved['path'],
         null,
-        class_exists('PoffConfig') ? cmsResolveConfiguredTreeItem($rootDir, $relativePath) : null
+        class_exists('PoffConfig') ? cmsResolveConfiguredTreeItem($rootDir, $relativePath) : null,
+        $rootDir
     );
 
     cmsJsonResponse([

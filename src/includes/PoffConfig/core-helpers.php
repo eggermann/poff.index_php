@@ -2,6 +2,63 @@
 
 trait PoffConfigCoreHelpers
 {
+    private static function withMetadataWriteLock(string $configPath, callable $callback): mixed
+    {
+        $configDirectoryPath = dirname($configPath);
+        $unresolvedSegments = [];
+        $existingDirectoryPath = $configDirectoryPath;
+        while (!is_dir($existingDirectoryPath) || is_link($existingDirectoryPath)) {
+            $parentPath = dirname($existingDirectoryPath);
+            if ($parentPath === $existingDirectoryPath) {
+                throw new RuntimeException('Could not lock PageOff metadata.');
+            }
+            array_unshift($unresolvedSegments, basename($existingDirectoryPath));
+            $existingDirectoryPath = $parentPath;
+        }
+        $resolvedExistingDirectory = realpath($existingDirectoryPath);
+        if (!is_string($resolvedExistingDirectory) || $resolvedExistingDirectory === '') {
+            throw new RuntimeException('Could not lock PageOff metadata.');
+        }
+        $configDirectory = rtrim($resolvedExistingDirectory, DIRECTORY_SEPARATOR);
+        if ($unresolvedSegments !== []) {
+            $configDirectory .= DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $unresolvedSegments);
+        }
+
+        $processUser = function_exists('posix_geteuid') ? (string) posix_geteuid() : (string) getmyuid();
+        $lockDirectory = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
+            . DIRECTORY_SEPARATOR . 'poff-config-locks-' . hash('sha256', $processUser);
+        if (!is_dir($lockDirectory) && !@mkdir($lockDirectory, 0700) && !is_dir($lockDirectory)) {
+            throw new RuntimeException('Could not lock PageOff metadata.');
+        }
+        if (is_link($lockDirectory) || !is_dir($lockDirectory)) {
+            throw new RuntimeException('Could not lock PageOff metadata.');
+        }
+        @chmod($lockDirectory, 0700);
+
+        $lockPath = $lockDirectory . DIRECTORY_SEPARATOR . hash(
+            'sha256',
+            $configDirectory
+        ) . '.lock';
+        if (is_link($lockPath)) {
+            throw new RuntimeException('Could not lock PageOff metadata.');
+        }
+        $lockHandle = @fopen($lockPath, 'c');
+        if (!is_resource($lockHandle)) {
+            throw new RuntimeException('Could not lock PageOff metadata.');
+        }
+        @chmod($lockPath, 0600);
+
+        try {
+            if (!flock($lockHandle, LOCK_EX)) {
+                throw new RuntimeException('Could not lock PageOff metadata.');
+            }
+            return $callback();
+        } finally {
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
+        }
+    }
+
     public static function uniqueImportedName(string $preferred, string $sourceId, array &$usedNames): string
     {
         $base = trim($preferred);
@@ -44,26 +101,164 @@ trait PoffConfigCoreHelpers
         return self::generateId();
     }
 
+    public static function storedWorkId(
+        string $dir,
+        ?string $fileName = null,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES
+    ): string
+    {
+        $configPath = $fileName === null
+            ? self::configPath($dir)
+            : self::fileConfigPath($dir, $fileName);
+        if ($maxBytes !== null && is_file($configPath)) {
+            $configSize = @filesize($configPath);
+            if ($configSize !== false && $configSize > max(0, $maxBytes)) {
+                throw new LengthException('Work configuration exceeds the safe read limit.');
+            }
+        }
+        $config = self::readDecodedConfigFile($configPath, $maxBytes);
+        $id = trim((string) ($config['id'] ?? ''));
+
+        return preg_match('/^poff_[a-z0-9._-]{1,120}$/iD', $id) === 1 ? $id : '';
+    }
+
+    public static function ensureStoredWorkId(
+        string $dir,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES
+    ): string
+    {
+        $configPath = self::configPath($dir);
+        return self::withMetadataWriteLock($configPath, static function () use ($dir, $configPath, $maxBytes): string {
+            if (is_link($configPath)) {
+                throw new RuntimeException('Refusing to update a linked folder configuration.');
+            }
+            if ($maxBytes !== null && is_file($configPath)) {
+                $configSize = @filesize($configPath);
+                if ($configSize !== false && $configSize > max(0, $maxBytes)) {
+                    throw new LengthException('Folder configuration exceeds the safe ID update limit.');
+                }
+            }
+
+            $existing = self::readDecodedConfigFile($configPath, $maxBytes);
+            if (is_array($existing)) {
+                $existingId = trim((string) ($existing['id'] ?? ''));
+                if (preg_match('/^poff_[a-z0-9._-]{1,120}$/iD', $existingId) === 1) {
+                    return $existingId;
+                }
+                $config = $existing;
+            } elseif (file_exists($configPath)) {
+                throw new RuntimeException('Cannot initialize an ID in an invalid folder configuration.');
+            } else {
+                $folderName = basename(rtrim($dir, DIRECTORY_SEPARATOR));
+                $config = [
+                    '$schema' => 'https://dominikeggermann.com/poff-config.schema.json',
+                    'folderName' => $folderName,
+                    'slug' => self::slugify($folderName),
+                    'title' => $folderName,
+                    'description' => '',
+                    'type' => 'folder',
+                    'tree' => [],
+                    'treeHash' => hash('sha256', json_encode([])),
+                    'work' => self::defaultWork('folder'),
+                ];
+            }
+
+            $id = self::generateId();
+            $config['id'] = $id;
+            $config['updatedAt'] = date('c');
+            if (!self::writeJsonConfigAtomically($configPath, $config)) {
+                throw new RuntimeException('Failed to atomically initialize folder Work ID.');
+            }
+
+            return $id;
+        });
+    }
+
     public static function reassignWorkIdForCopy(array $workMetadata): array
     {
         $workMetadata['id'] = self::newWorkId();
+        if (is_array($workMetadata['work']['capabilities']['converter'] ?? null)) {
+            // Capability description may be copied; publication needs new consent.
+            if (!is_array($workMetadata['work']['capabilities']['converter']['network'] ?? null)) {
+                $workMetadata['work']['capabilities']['converter']['network'] = [];
+            }
+            $workMetadata['work']['capabilities']['converter']['network']['publish'] = false;
+        }
         return $workMetadata;
     }
 
-    public static function findWorkLocationsById(string $rootDir, string $workId, bool $includeHidden = false): array
+    public static function findWorkLocationsById(string $rootDir, string $workId, bool $includeHidden = false, ?array &$scan = null): array
     {
-        $resolvedRoot = realpath($rootDir);
         $workId = trim($workId);
-        if (!is_string($resolvedRoot) || $resolvedRoot === '' || !is_dir($resolvedRoot) || $workId === '') {
+        if ($workId === '') {
             return [];
         }
 
-        $matches = [];
+        return self::scanWorkLocations($rootDir, $includeHidden, $workId, null, $scan);
+    }
+
+    public static function findWorkLocations(string $rootDir, bool $includeHidden = false, ?callable $project = null, ?array &$scan = null): array
+    {
+        return self::scanWorkLocations($rootDir, $includeHidden, null, $project, $scan);
+    }
+
+    /** Shared only for one discovery operation; callers must start with []. */
+    public static function readWorkDiscoveryDirectory(string $directory, array &$scan): array
+    {
+        if (isset($scan['directories'][$directory])) return $scan['directories'][$directory];
+        $names = [];
+        foreach (new DirectoryIterator($directory) as $entry) {
+            if ($entry->isDot()) continue;
+            $scan['entries'] = ($scan['entries'] ?? 0) + 1;
+            if (count($names) >= self::MAX_FOLDER_DIRECTORY_ENTRIES
+                || $scan['entries'] > self::MAX_FOLDER_TREE_ITEMS) {
+                throw new LengthException('Work discovery exceeds the safe directory entry limit.');
+            }
+            $names[] = $entry->getFilename();
+        }
+        sort($names, SORT_STRING);
+        $scan['directoryReads'] = ($scan['directoryReads'] ?? 0) + 1;
+        return $scan['directories'][$directory] = $names;
+    }
+
+    public static function readWorkDiscoveryConfig(string $path, array &$scan): ?array
+    {
+        if (!array_key_exists($path, $scan['configs'] ?? [])) {
+            $bytesRead = 0;
+            $remaining = self::MAX_FOLDER_TOTAL_CONFIG_BYTES - ($scan['configBytes'] ?? 0);
+            $decoded = self::readStoredConfigFile($path, min(self::MAX_FOLDER_CONFIG_BYTES, max(0, $remaining)), $bytesRead);
+            $scan['configBytes'] = ($scan['configBytes'] ?? 0) + $bytesRead;
+            $scan['configReads'] = ($scan['configReads'] ?? 0) + 1;
+            $scan['configs'][$path] = $decoded;
+        }
+        return $scan['configs'][$path];
+    }
+
+    private static function scanWorkLocations(string $rootDir, bool $includeHidden, ?string $workIdFilter, ?callable $project = null, ?array &$scan = null): array
+    {
+        $resolvedRoot = realpath($rootDir);
+        if (!is_string($resolvedRoot) || $resolvedRoot === '' || !is_dir($resolvedRoot)) {
+            return [];
+        }
+
+        $locations = [];
         $visited = [];
+        $scan ??= [];
+        $scan['workEnumerations'] = ($scan['workEnumerations'] ?? 0) + 1;
+        // Explicit reference capture shares accounting with compatibility adapters.
+        $readConfig = static function (string $path) use (&$scan): ?array {
+            return self::readWorkDiscoveryConfig($path, $scan);
+        };
+        $readEntries = static function (string $directory) use (&$scan): array {
+            return self::readWorkDiscoveryDirectory($directory, $scan);
+        };
         $ignoredDirectories = ['build', 'node_modules', 'pages', 'poff', 'scripts', 'src', 'tests', 'vendor'];
         $scanDirectory = null;
-        $scanDirectory = static function (string $directory, string $relativePath, int $depth) use (&$scanDirectory, &$matches, &$visited, $workId, $includeHidden, $ignoredDirectories, $resolvedRoot): void {
-            if ($depth > 48 || is_link($directory)) {
+        $scanDirectory = static function (string $directory, string $relativePath, int $depth) use (&$scanDirectory, &$locations, &$visited, $includeHidden, $ignoredDirectories, $resolvedRoot, $workIdFilter, $readConfig, $readEntries, &$scan): void {
+            if ($depth > self::MAX_FOLDER_TREE_DEPTH) {
+                throw new LengthException('Work discovery exceeds the safe depth limit.');
+            }
+            if (is_link($directory)) {
                 return;
             }
 
@@ -73,10 +268,14 @@ trait PoffConfigCoreHelpers
             }
             $visited[$realDirectory] = true;
 
-            $folderConfig = self::readDecodedConfigFile(self::configPath($realDirectory));
-            if (($folderConfig['id'] ?? null) === $workId && ($includeHidden || self::workPathIsVisible($resolvedRoot, $relativePath, false))) {
-                $matches[] = [
-                    'id' => $workId,
+            $folderConfig = $readConfig(self::configPath($realDirectory));
+            $folderWorkId = $folderConfig['id'] ?? null;
+            if (is_string($folderWorkId) && trim($folderWorkId) !== '') $scan['workIds'][$folderWorkId]['folder:' . $relativePath] = true;
+            if (is_string($folderWorkId) && trim($folderWorkId) !== ''
+                && ($workIdFilter === null || $folderWorkId === $workIdFilter)
+                && ($includeHidden || self::workPathIsVisible($resolvedRoot, $relativePath, false, $readConfig))) {
+                $locations[] = [
+                    'id' => $folderWorkId,
                     'type' => 'folder',
                     'path' => $relativePath,
                     'title' => (string) ($folderConfig['title'] ?? basename($realDirectory)),
@@ -85,22 +284,27 @@ trait PoffConfigCoreHelpers
 
             $worksDirectory = $realDirectory . DIRECTORY_SEPARATOR . '.works';
             if (is_dir($worksDirectory) && !is_link($worksDirectory)) {
-                foreach (glob($worksDirectory . DIRECTORY_SEPARATOR . '*.config.json') ?: [] as $metadataPath) {
-                    $metadataName = basename($metadataPath);
+                foreach ($readEntries($worksDirectory) as $metadataName) {
+                    if (!str_ends_with($metadataName, '.config.json')) continue;
+                    $metadataPath = $worksDirectory . DIRECTORY_SEPARATOR . $metadataName;
                     $fileName = substr($metadataName, 0, -strlen('.config.json'));
                     $filePath = $realDirectory . DIRECTORY_SEPARATOR . $fileName;
                     if ($fileName === '' || !is_file($filePath) || is_link($filePath)) {
                         continue;
                     }
 
-                    $fileConfig = self::readDecodedConfigFile($metadataPath);
+                    $fileConfig = $readConfig($metadataPath);
+                    $fileWorkId = $fileConfig['id'] ?? null;
                     $fileRelativePath = trim($relativePath . '/' . $fileName, '/');
-                    if (($fileConfig['id'] ?? null) !== $workId || (!$includeHidden && !self::workPathIsVisible($resolvedRoot, $fileRelativePath, true))) {
+                    if (is_string($fileWorkId) && trim($fileWorkId) !== '') $scan['workIds'][$fileWorkId]['file:' . $fileRelativePath] = true;
+                    if (!is_string($fileWorkId) || trim($fileWorkId) === ''
+                        || ($workIdFilter !== null && $fileWorkId !== $workIdFilter)
+                        || (!$includeHidden && !self::workPathIsVisible($resolvedRoot, $fileRelativePath, true, $readConfig))) {
                         continue;
                     }
 
-                    $matches[] = [
-                        'id' => $workId,
+                    $locations[] = [
+                        'id' => $fileWorkId,
                         'type' => 'file',
                         'path' => $fileRelativePath,
                         'title' => (string) ($fileConfig['title'] ?? $fileName),
@@ -108,7 +312,7 @@ trait PoffConfigCoreHelpers
                 }
             }
 
-            foreach (@scandir($realDirectory) ?: [] as $entry) {
+            foreach ($readEntries($realDirectory) as $entry) {
                 if ($entry === '.' || $entry === '..' || str_starts_with($entry, '.') || in_array($entry, $ignoredDirectories, true)) {
                     continue;
                 }
@@ -122,16 +326,29 @@ trait PoffConfigCoreHelpers
         };
 
         $scanDirectory($resolvedRoot, '', 0);
-        usort($matches, static fn(array $left, array $right): int => strcmp((string) $left['path'], (string) $right['path']));
-        return $matches;
+        usort($locations, static fn(array $left, array $right): int => strcmp((string) $left['path'], (string) $right['path']));
+        if ($project !== null) {
+            return array_map(static function (array $location) use ($project, $resolvedRoot, $readConfig): mixed {
+                $path = $resolvedRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $location['path']);
+                $configPath = $location['type'] === 'folder'
+                    ? self::configPath($path)
+                    : self::fileConfigPath(dirname($path), basename($path));
+                return $project($location, $readConfig($configPath));
+            }, $locations);
+        }
+        return $locations;
     }
 
-    private static function workPathIsVisible(string $rootDir, string $relativePath, bool $isFile): bool
+    private static function workPathIsVisible(string $rootDir, string $relativePath, bool $isFile, callable $readConfig): bool
     {
         $segments = array_values(array_filter(explode('/', trim(str_replace('\\', '/', $relativePath), '/')), static fn(string $segment): bool => $segment !== ''));
         $directory = $rootDir;
         foreach ($segments as $index => $segment) {
-            $parentConfig = self::readDecodedConfigFile(self::configPath($directory));
+            if (function_exists('cmsIsHiddenSystemEntry') && cmsIsHiddenSystemEntry($segment)) {
+                return false;
+            }
+
+            $parentConfig = $readConfig(self::configPath($directory));
             foreach (is_array($parentConfig['tree'] ?? null) ? $parentConfig['tree'] : [] as $item) {
                 if (!is_array($item)) {
                     continue;
@@ -153,7 +370,7 @@ trait PoffConfigCoreHelpers
             $fileDirectory = count($segments) > 1
                 ? $rootDir . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, array_slice($segments, 0, -1))
                 : $rootDir;
-            $fileConfig = self::readDecodedConfigFile(self::fileConfigPath($fileDirectory, $fileName));
+            $fileConfig = $readConfig(self::fileConfigPath($fileDirectory, $fileName));
             if (($fileConfig['visible'] ?? true) === false) {
                 return false;
             }
@@ -199,14 +416,110 @@ trait PoffConfigCoreHelpers
             : rtrim($dir, DIRECTORY_SEPARATOR);
     }
 
-    private static function readDecodedConfigFile(string $configPath): ?array
+    public static function readStoredConfigFile(
+        string $configPath,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES,
+        ?int &$bytesRead = null
+    ): ?array
     {
+        $bytesRead = 0;
+        $fileName = basename($configPath);
+        if ($fileName !== 'poff.config.json' && !str_ends_with($fileName, '.config.json')) {
+            return null;
+        }
+        $metadataDirectory = dirname($configPath);
+        if (is_link($configPath)
+            || (basename($metadataDirectory) === '.works' && is_link($metadataDirectory))) {
+            return null;
+        }
         if (!is_file($configPath)) {
             return null;
         }
 
-        $decoded = json_decode((string) file_get_contents($configPath), true);
+        $stream = @fopen($configPath, 'rb');
+        if (!is_resource($stream)) {
+            return null;
+        }
+        try {
+            $stat = fstat($stream);
+            if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+                return null;
+            }
+            $contents = $maxBytes === null
+                ? stream_get_contents($stream)
+                : stream_get_contents($stream, max(0, $maxBytes) + 1);
+        } finally {
+            fclose($stream);
+        }
+        if (!is_string($contents)) {
+            return null;
+        }
+        $bytesRead = strlen($contents);
+        if ($maxBytes !== null && $bytesRead > max(0, $maxBytes)) {
+            throw new LengthException('Metadata configuration exceeds the safe read limit.');
+        }
+
+        $decoded = json_decode($contents, true);
         return is_array($decoded) ? $decoded : null;
+    }
+
+    private static function readDecodedConfigFile(
+        string $configPath,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES
+    ): ?array
+    {
+        return self::readStoredConfigFile($configPath, $maxBytes);
+    }
+
+    private static function writeJsonConfigAtomically(string $configPath, array $data): bool
+    {
+        $metadataDirectory = dirname($configPath);
+        if (is_link($configPath)
+            || (basename($metadataDirectory) === '.works' && is_link($metadataDirectory))
+            || !is_dir($metadataDirectory)) {
+            return false;
+        }
+
+        $encoded = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded) || strlen($encoded) > self::MAX_FOLDER_CONFIG_BYTES) {
+            return false;
+        }
+
+        $temporaryPath = @tempnam($metadataDirectory, '.poff-config-');
+        if (!is_string($temporaryPath) || $temporaryPath === '') {
+            return false;
+        }
+
+        $existingPermissions = is_file($configPath) ? @fileperms($configPath) : false;
+        $permissions = is_int($existingPermissions)
+            ? ($existingPermissions & 0666)
+            : (0666 & ~umask());
+        $written = @file_put_contents($temporaryPath, $encoded, LOCK_EX);
+        $ok = $written === strlen($encoded)
+            && @chmod($temporaryPath, $permissions)
+            && @rename($temporaryPath, $configPath);
+        if (!$ok) {
+            @unlink($temporaryPath);
+        }
+
+        return $ok;
+    }
+
+    public static function writeMetadataJsonAtomically(string $configPath, array $data): bool
+    {
+        $fileName = basename($configPath);
+        if ($fileName !== 'poff.config.json' && !str_ends_with($fileName, '.config.json')) {
+            return false;
+        }
+
+        try {
+            return self::withMetadataWriteLock(
+                $configPath,
+                static fn(): bool => self::writeJsonConfigAtomically($configPath, $data)
+            );
+        } catch (RuntimeException) {
+            return false;
+        }
     }
 
     private static function ancestorDirectories(string $dir): array
@@ -385,42 +698,61 @@ trait PoffConfigCoreHelpers
         return null;
     }
 
-    public static function buildFirstLevelTree(string $dir): array
+    public static function buildFirstLevelTree(
+        string $dir,
+        ?int $maxEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+    ): array
     {
-        $entries = @scandir($dir) ?: [];
         $tree = [];
+        $visitedEntries = 0;
 
-        foreach ($entries as $entry) {
-            if (
-                $entry === '.' ||
-                $entry === '..' ||
-                cmsIsHiddenSystemEntry($entry) ||
-                self::isEditOnlyTreeEntry($entry)
-            ) {
-                continue;
+        try {
+            $entries = new DirectoryIterator($dir);
+            foreach ($entries as $directoryEntry) {
+                if ($directoryEntry->isDot()) {
+                    continue;
+                }
+                if ($maxEntries !== null && ++$visitedEntries > max(0, $maxEntries)) {
+                    throw new LengthException('Folder contains more entries than the export limit.');
+                }
+
+                $entry = $directoryEntry->getFilename();
+                if (
+                    cmsIsHiddenSystemEntry($entry) ||
+                    self::isEditOnlyTreeEntry($entry)
+                ) {
+                    continue;
+                }
+
+                $isDir = $directoryEntry->isDir();
+                $modifiedAt = @$directoryEntry->getMTime();
+
+                $tree[] = [
+                    'name' => $entry,
+                    'slug' => self::slugify($entry),
+                    'type' => $isDir ? 'folder' : 'file',
+                    'path' => $entry,
+                    'modifiedAt' => $modifiedAt ? date('c', (int) $modifiedAt) : null,
+                    'visible' => $entry === '.htaccess' ? false : true,
+                ];
             }
-
-            $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
-            $isDir = is_dir($fullPath);
-            $modifiedAt = @filemtime($fullPath);
-
-            $tree[] = [
-                'name' => $entry,
-                'slug' => self::slugify($entry),
-                'type' => $isDir ? 'folder' : 'file',
-                'path' => $entry,
-                'modifiedAt' => $modifiedAt ? date('c', (int) $modifiedAt) : null,
-                'visible' => $entry === '.htaccess' ? false : true,
-            ];
+        } catch (UnexpectedValueException $error) {
+            if ($maxEntries !== null) {
+                throw new LengthException('Folder could not be scanned completely for export.', 0, $error);
+            }
+            return [];
         }
 
         return $tree;
     }
 
-    public static function defaultConfig(string $dir): array
+    public static function defaultConfig(
+        string $dir,
+        ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+    ): array
     {
         $folderName = basename(rtrim($dir, DIRECTORY_SEPARATOR));
-        $tree = self::buildFirstLevelTree($dir);
+        $tree = self::buildFirstLevelTree($dir, $maxTreeEntries);
         $treeHash = hash('sha256', json_encode($tree));
         $now = date('c');
 
@@ -529,12 +861,87 @@ trait PoffConfigCoreHelpers
         return null;
     }
 
-    public static function ensure(string $dir): array
+    public static function ensure(string $dir, ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES): array
+    {
+        $configPath = self::configPath($dir);
+        return self::withMetadataWriteLock(
+            $configPath,
+            static fn(): array => self::ensureUnlocked($dir, $maxTreeEntries)
+        );
+    }
+
+    /**
+     * Read, update and atomically replace one folder config under the same lock.
+     * The callback returns ['config' => array, 'error' => ?string].
+     */
+    public static function updateFolderConfig(
+        string $dir,
+        callable $update,
+        ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+    ): array
+    {
+        $configPath = self::configPath($dir);
+        return self::withMetadataWriteLock($configPath, static function () use ($dir, $configPath, $update, $maxTreeEntries): array {
+            if ($maxTreeEntries !== null && is_file($configPath)) {
+                $configSize = @filesize($configPath);
+                if ($configSize !== false && $configSize > self::MAX_FOLDER_CONFIG_BYTES) {
+                    throw new LengthException('Folder configuration exceeds the safe read limit.');
+                }
+            }
+            $stored = self::readDecodedConfigFile(
+                $configPath,
+                $maxTreeEntries === null ? null : self::MAX_FOLDER_CONFIG_BYTES
+            );
+            $current = self::ensureUnlocked($dir, $maxTreeEntries);
+            if (is_array($stored)) {
+                foreach ($stored as $key => $value) {
+                    if (!array_key_exists($key, $current)) {
+                        $current[$key] = $value;
+                    }
+                }
+            }
+            $result = $update($current);
+            if (!is_array($result) || !is_array($result['config'] ?? null)) {
+                return [
+                    'config' => $current,
+                    'error' => 'Config update did not return a valid config.',
+                ];
+            }
+            if (($result['error'] ?? null) !== null) {
+                return $result;
+            }
+
+            $updatedConfig = $result['config'];
+            if (!self::writeJsonConfigAtomically($configPath, $updatedConfig)) {
+                return [
+                    'config' => $current,
+                    'error' => 'Failed to atomically write configuration.',
+                ];
+            }
+
+            $result['config'] = self::hydrateConfigLayout($updatedConfig, $dir);
+            return $result;
+        });
+    }
+
+    private static function ensureUnlocked(
+        string $dir,
+        ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+    ): array
     {
         $normalizedDir = self::normalizeExistingDirectoryPath($dir);
         $configPath = self::configPath($dir);
-        $defaults = self::defaultConfig($dir);
-        $existing = self::readDecodedConfigFile($configPath);
+        if ($maxTreeEntries !== null && is_file($configPath)) {
+            $configSize = @filesize($configPath);
+            if ($configSize !== false && $configSize > self::MAX_FOLDER_CONFIG_BYTES) {
+                throw new LengthException('Folder configuration exceeds the safe read limit.');
+            }
+        }
+        $defaults = self::defaultConfig($dir, $maxTreeEntries);
+        $existing = self::readDecodedConfigFile(
+            $configPath,
+            $maxTreeEntries === null ? null : self::MAX_FOLDER_CONFIG_BYTES
+        );
         $forceWrite = false;
 
         if (
@@ -705,7 +1112,7 @@ trait PoffConfigCoreHelpers
 
         if ($shouldWrite) {
             $data['updatedAt'] = date('c');
-            file_put_contents($configPath, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+            self::writeJsonConfigAtomically($configPath, $data);
         }
 
         return self::hydrateConfigLayout($data, $dir);
@@ -716,16 +1123,121 @@ trait PoffConfigCoreHelpers
         return in_array(trim($entry), self::EDIT_ONLY_TREE_ENTRIES, true);
     }
 
-    public static function ensureFileConfig(string $dir, string $fileName): array
+    public static function ensureFileConfig(
+        string $dir,
+        string $fileName,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES
+    ): array
     {
         $configPath = self::fileConfigPath($dir, $fileName);
+        return self::withMetadataWriteLock(
+            $configPath,
+            static fn(): array => self::ensureFileConfigUnlocked($dir, $fileName, $maxBytes)
+        );
+    }
+
+    /** File Work transaction; callback receives current config and prior stored config. */
+    public static function updateFileConfig(string $dir, string $fileName, callable $update): array
+    {
+        $configPath = self::fileConfigPath($dir, $fileName);
+        return self::withMetadataWriteLock($configPath, static function () use ($dir, $fileName, $configPath, $update): array {
+            $stored = self::readDecodedConfigFile($configPath, self::MAX_FOLDER_CONFIG_BYTES);
+            $current = self::ensureFileConfigUnlocked($dir, $fileName, self::MAX_FOLDER_CONFIG_BYTES);
+            if (is_array($stored)) {
+                foreach ($stored as $key => $value) {
+                    if (!array_key_exists($key, $current)) {
+                        $current[$key] = $value;
+                    }
+                }
+            }
+            $result = $update($current, $stored);
+            if (!is_array($result) || !is_array($result['config'] ?? null)) {
+                return ['config' => $current, 'error' => 'Config update did not return a valid config.'];
+            }
+            if (($result['error'] ?? null) !== null) {
+                return $result;
+            }
+            if (!self::writeJsonConfigAtomically($configPath, $result['config'])) {
+                return ['config' => $current, 'error' => 'Failed to atomically write file configuration.'];
+            }
+            $result['config'] = self::hydrateConfigLayout($result['config'], $dir, $fileName);
+            return $result;
+        });
+    }
+
+    public static function readFileConfig(
+        string $dir,
+        string $fileName,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES
+    ): array
+    {
+        $configPath = self::fileConfigPath($dir, $fileName);
+        if ($maxBytes !== null && is_file($configPath)) {
+            $configSize = @filesize($configPath);
+            if ($configSize !== false && $configSize > max(0, $maxBytes)) {
+                throw new LengthException('File configuration exceeds the safe read limit.');
+            }
+        }
+        $defaults = self::defaultFileConfig($dir, $fileName);
+        $existing = self::readDecodedConfigFile($configPath, $maxBytes);
+        $data = $defaults;
+        $existingWork = [];
+
+        if (is_array($existing)) {
+            $data['visible'] = $existing['visible'] ?? $data['visible'];
+            $data['title'] = $existing['title'] ?? '';
+            $data['description'] = $existing['description'] ?? '';
+            if (isset($existing['link'])) {
+                $data['link'] = $existing['link'];
+            }
+            if (isset($existing['url'])) {
+                $data['url'] = $existing['url'];
+            }
+            if (isset($existing['id'])) {
+                $data['id'] = $existing['id'];
+            }
+            $existingWork = isset($existing['work']) && is_array($existing['work']) ? $existing['work'] : [];
+            foreach ($existing as $key => $value) {
+                if (!array_key_exists($key, $data)) {
+                    $data[$key] = $value;
+                }
+            }
+        }
+
+        $workDefault = self::defaultWork($data['kind'] ?? 'other', $data['mimeType'] ?? null, $fileName);
+        $data['work'] = array_merge($workDefault, $existingWork);
+        $data['work']['layout'] = Worktype::normalizeLayout($data['work']['layout'] ?? null, 'work');
+        if (empty($data['id'])) {
+            $data['id'] = self::generateId();
+        }
+        if (!isset($data['title'])) {
+            $data['title'] = '';
+        }
+        if (!isset($data['description'])) {
+            $data['description'] = '';
+        }
+
+        return self::hydrateConfigLayout($data, $dir, $fileName);
+    }
+
+    private static function ensureFileConfigUnlocked(
+        string $dir,
+        string $fileName,
+        ?int $maxBytes = self::MAX_FOLDER_CONFIG_BYTES
+    ): array
+    {
+        $configPath = self::fileConfigPath($dir, $fileName);
+        $metadataDirectory = dirname($configPath);
+        if (basename($metadataDirectory) === '.works' && is_link($metadataDirectory)) {
+            return self::defaultFileConfig($dir, $fileName);
+        }
         $sourcePath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
         $resolvedSourcePath = realpath($sourcePath);
         $normalizedSourcePath = is_string($resolvedSourcePath) && $resolvedSourcePath !== ''
             ? $resolvedSourcePath
             : $sourcePath;
         $defaults = self::defaultFileConfig($dir, $fileName);
-        $existing = self::readDecodedConfigFile($configPath);
+        $existing = self::readDecodedConfigFile($configPath, $maxBytes);
 
         if (
             is_array($existing)
@@ -819,18 +1331,30 @@ trait PoffConfigCoreHelpers
                 mkdir($dirPath, 0755, true);
             }
             $data['updatedAt'] = date('c');
-            file_put_contents($configPath, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+            self::writeJsonConfigAtomically($configPath, $data);
         }
 
         return self::hydrateConfigLayout($data, $dir, $fileName);
     }
 
-    public static function read(string $dir): array
+    public static function read(
+        string $dir,
+        ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+    ): array
     {
         $normalizedDir = self::normalizeExistingDirectoryPath($dir);
         $configPath = self::configPath($dir);
-        $defaults = self::defaultConfig($dir);
-        $existing = self::readDecodedConfigFile($configPath);
+        if ($maxTreeEntries !== null && is_file($configPath)) {
+            $configSize = @filesize($configPath);
+            if ($configSize !== false && $configSize > self::MAX_FOLDER_CONFIG_BYTES) {
+                throw new LengthException('Folder configuration exceeds the safe read limit.');
+            }
+        }
+        $defaults = self::defaultConfig($dir, $maxTreeEntries);
+        $existing = self::readDecodedConfigFile(
+            $configPath,
+            $maxTreeEntries === null ? null : self::MAX_FOLDER_CONFIG_BYTES
+        );
 
         if (
             is_array($existing)

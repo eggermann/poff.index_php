@@ -28,7 +28,7 @@ Eine lokale Work-ID liegt bei Foldern in `poff.config.json`, bei Files in `.work
 
 ### Node API und MCP-Adapter
 
-Die bestehenden JSON-Routen unter `?mcp=1&route=…` sind PageOffs rückwärtskompatible Node API mit historischem Namen. Der eigenständige `src/mcp/server.php` ist ein weiterer JSON-Einstieg. Das Streamable-MCP-Tool-Protokoll liegt separat in `src/mcp/http-server.php`. Diese drei Oberflächen haben verschiedene Routen, Initialisierung und Seiteneffekte; sie sind keine austauschbaren Dispatches.
+Die bestehenden JSON-Routen unter `?mcp=1&route=…` sind PageOffs rückwärtskompatible Node API mit historischem Namen. Der eigenständige `src/mcp/server.php` ist ein weiterer JSON-Einstieg. Das Streamable-MCP-Tool-Protokoll liegt separat in `src/mcp/http-server.php`. Viewer, Standalone-JSON und Builder verwenden denselben JSON-Dispatcher mit bewusst verschiedenen Info-/Kontextadaptern. Das optionale Streamable MCP behält sein eigenes kleineres Tool-Protokoll und seine Transportgrenzen.
 
 Zielrichtung: Core-Operationen bleiben ohne Netzwerk oder MCP verfügbar. Die Node API adaptiert Requests in die vorhandenen JSON-Routen; das Streamable-MCP-Protokoll ist ein optionaler Adapter. Der Einzeldatei-Builder behält die bestehende JSON-Node-API bei, damit vorhandene Clients weiter funktionieren. Der Streamable-HTTP-Einstieg und seine Composer-Abhängigkeit sind separat installierbar. Seine Tools verwenden derzeit noch gemeinsame Route-Handler, deren fachliche Logik schrittweise in den Core gehört.
 
@@ -120,3 +120,8 @@ Nodes nehmen einander auf, ohne ihre Unabhängigkeit aufzugeben. Jeder Host best
 ## Architekturprinzip
 
 PageOff soll als einzelner Node einfach und unabhängig bleiben und durch freiwillige Verbindungen zu einem dezentralen, redaktionell gestaltbaren Netzwerk wachsen. Erweiterbarkeit entsteht durch gemeinsame Ressourcenidentitäten, lokale Parentfolder-Beziehungen und ein optionales Host-Modul – nicht durch eine zentrale Plattform.
+
+
+## Umgesetzte Source-Vereinfachung
+
+Converter bleibt die öffentliche Fassade; zehn explizite Module trennen Discovery/Identität/Definition, Owner-Ausführung, Operator-Vertrauen, Remote-Transport, Persistenz und Engines. Gewöhnliche Work-Metadaten sind kanonisch, Legacy-ID-Maps bleiben Kompatibilitätsprojektionen. Stabile Paare bestimmen Auswahl, Templates, Vorschau, Ausführung und Ergebnisprovenienz; explizit ungültige Identitäten fallen nicht auf Namen zurück. Gemeinsame begrenzte Operationen ersetzen die parallelen Text-/Bildtransformationen, während alte direkte Endpunkte bewachte Adapter bleiben. Neue Vorlageninstallationen erzeugen normale unveröffentlichte Owner-Works ohne feste Provideradresse oder PHP-Installation. Der gemeinsame JSON-Dispatcher bleibt unabhängig vom optionalen MCP-Transport. Inventar, konkrete Migration, Nachweise und bewusst blockierter physischer Legacy-Abbau stehen in architecture-simplification.md; Source-Abnahme ist keine Deployment-/Isolationsfreigabe.

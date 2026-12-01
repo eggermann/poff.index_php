@@ -17,6 +17,24 @@ $options = json_decode((string) ($argv[4] ?? '{}'), true);
 if (!is_array($options)) {
     $options = [];
 }
+$testBarrier = trim((string) ($options['_testBarrier'] ?? ''));
+unset($options['_testBarrier']);
+if ($testBarrier !== '') {
+    file_put_contents($testBarrier . '.ready.' . getmypid(), 'ready');
+    $deadline = microtime(true) + 10;
+    while (!is_file($testBarrier . '.start') && microtime(true) < $deadline) {
+        usleep(1000);
+    }
+    if (!is_file($testBarrier . '.start')) {
+        fwrite(STDERR, "Create-link test barrier timed out.\n");
+        exit(1);
+    }
+}
+$initialHtaccess = $options['_testInitialHtaccess'] ?? null;
+unset($options['_testInitialHtaccess']);
+if (is_string($initialHtaccess) && $targetDir !== '') {
+    file_put_contents(rtrim($targetDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . '.htaccess', $initialHtaccess);
+}
 
 $result = cmsCreateLinkEntry($targetDir, $label, $linkUrl, $options);
 $config = PoffConfig::ensure($targetDir);

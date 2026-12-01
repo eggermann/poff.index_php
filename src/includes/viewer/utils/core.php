@@ -1,6 +1,7 @@
 <?php
 
 const CMS_HTTP_TIMEOUT_SECONDS = 300;
+const CMS_EDIT_JSON_BODY_MAX_BYTES = 33554432;
 
 function cmsJsonResponse(array $payload, int $status = 200): void
 {
@@ -12,7 +13,20 @@ function cmsJsonResponse(array $payload, int $status = 200): void
 
 function cmsReadJsonBody(): array
 {
-    $raw = (string) file_get_contents('php://input');
+    $contentType = strtolower(trim(explode(';', (string) ($_SERVER['CONTENT_TYPE'] ?? ''))[0]));
+    if (in_array($contentType, ['multipart/form-data', 'application/x-www-form-urlencoded'], true)) {
+        return [];
+    }
+
+    $raw = file_get_contents('php://input', false, null, 0, CMS_EDIT_JSON_BODY_MAX_BYTES + 1);
+    return is_string($raw) ? cmsDecodeEditJsonBody($raw, CMS_EDIT_JSON_BODY_MAX_BYTES) : [];
+}
+
+function cmsDecodeEditJsonBody(string $raw, int $maxBytes): array
+{
+    if (strlen($raw) > max(0, $maxBytes)) {
+        return ['__poffRequestTooLarge' => true];
+    }
     if ($raw === '') {
         return [];
     }
@@ -28,6 +42,10 @@ function cmsIsVirtualLayoutPath(string $relativePath): bool
 
 function cmsIsHiddenSystemEntry(string $entry): bool
 {
+    if (str_starts_with($entry, '.') && $entry !== '.htaccess') {
+        return true;
+    }
+
     return in_array($entry, [
         'poff.config.json',
         'poff.node.json',
@@ -49,6 +67,23 @@ function cmsIsHiddenSystemEntry(string $entry): bool
         'edit.not-allow',
         'index.php',
     ], true);
+}
+
+function cmsIsHiddenSystemPath(string $relativePath): bool
+{
+    $normalized = str_replace('\\', '/', $relativePath);
+    $segments = explode('/', $normalized);
+    $lastIndex = count($segments) - 1;
+    foreach ($segments as $index => $segment) {
+        if ($segment === '' || ($segment === '.htaccess' && $index === $lastIndex)) {
+            continue;
+        }
+        if (cmsIsHiddenSystemEntry($segment)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 function cmsVirtualLayoutSubjectPath(string $relativePath): string

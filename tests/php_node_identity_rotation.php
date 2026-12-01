@@ -19,13 +19,26 @@ try {
 
     $rotated = PoffNodeIdentity::rotate($cloneRoot);
     $cloneFile = json_decode((string) file_get_contents(PoffNodeIdentity::path($cloneRoot)), true);
+    $sourceRead = PoffNodeIdentity::read($sourceRoot);
+
+    file_put_contents(PoffNodeIdentity::path($sourceRoot), json_encode([
+        'id' => $sourceId,
+        'padding' => str_repeat('x', 4096),
+    ]));
+    try {
+        PoffNodeIdentity::read($sourceRoot);
+        $oversizedIdentityRejected = false;
+    } catch (RuntimeException $error) {
+        $oversizedIdentityRejected = true;
+    }
 
     echo json_encode([
         'sourceId' => $sourceId,
         'rotated' => $rotated,
-        'sourceRead' => PoffNodeIdentity::read($sourceRoot),
+        'sourceRead' => $sourceRead,
         'cloneRead' => PoffNodeIdentity::read($cloneRoot),
         'cloneRotatedAt' => $cloneFile['rotatedAt'] ?? null,
+        'oversizedIdentityRejected' => $oversizedIdentityRejected,
         'sourceWorkId' => json_decode((string) file_get_contents($sourceRoot . DIRECTORY_SEPARATOR . 'poff.config.json'), true)['id'] ?? null,
         'cloneWorkId' => json_decode((string) file_get_contents($cloneRoot . DIRECTORY_SEPARATOR . 'poff.config.json'), true)['id'] ?? null,
     ], JSON_UNESCAPED_SLASHES);

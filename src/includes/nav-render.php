@@ -100,17 +100,26 @@ function cmsNavFolderWorkType(string $baseDir, string $relativePath): string
         return '';
     }
 
-    $absolutePath = rtrim($baseDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $normalized);
-    if (!is_dir($absolutePath)) {
+    if (cmsPathHasSymlinkComponent($baseDir, $normalized)) {
         return '';
     }
 
-    $configPath = $absolutePath . DIRECTORY_SEPARATOR . 'poff.config.json';
-    if (!is_file($configPath)) {
+    $folderTarget = cmsResolvePhysicalTarget($baseDir, $normalized);
+    if (!is_array($folderTarget) || ($folderTarget['type'] ?? '') !== 'folder') {
         return '';
     }
 
-    $decoded = json_decode((string) file_get_contents($configPath), true);
+    $configPath = rtrim((string) $folderTarget['dir'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'poff.config.json';
+    if (is_link($configPath) || !is_file($configPath)) {
+        return '';
+    }
+
+    $configSize = @filesize($configPath);
+    if ($configSize !== false && $configSize > PoffConfig::MAX_FOLDER_CONFIG_BYTES) {
+        throw new LengthException('Folder configuration exceeds the navigation read limit.');
+    }
+
+    $decoded = PoffConfig::readStoredConfigFile($configPath, PoffConfig::MAX_FOLDER_CONFIG_BYTES);
     if (!is_array($decoded)) {
         return '';
     }
@@ -224,7 +233,7 @@ function cmsRenderNavListMarkup(array $context): string
     }
 
     if ($navFolder !== '') {
-        $homeNavConfig = is_dir($baseDir) ? PoffConfig::ensure($baseDir) : [];
+        $homeNavConfig = is_dir($baseDir) ? PoffConfig::read($baseDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES) : [];
         $homeNavName = trim((string) ($homeNavConfig['title'] ?? $homeNavConfig['folderName'] ?? 'Home'));
         if ($homeNavName === '') {
             $homeNavName = 'Home';
@@ -315,27 +324,43 @@ function cmsRenderNavListMarkup(array $context): string
             }
         }
     } else {
-        $items = is_dir($navAbsolutePath) ? scandir($navAbsolutePath) : false;
-        if ($items !== false) {
-            foreach ($items as $item) {
-                if (
-                    $item === '.' ||
-                    $item === '..' ||
-                    cmsIsHiddenSystemEntry($item) ||
-                    ($currentRelativePath === '' && $item === $currentScript)
-                ) {
-                    continue;
-                }
+        try {
+            $directory = is_dir($navAbsolutePath) ? new FilesystemIterator($navAbsolutePath, FilesystemIterator::SKIP_DOTS) : false;
+        } catch (Throwable) {
+            $directory = false;
+        }
+        if ($directory !== false) {
+            $entryLimit = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+            $entriesSeen = 0;
+            $tooManyEntries = false;
+            try {
+                foreach ($directory as $fileInfo) {
+                    $entriesSeen++;
+                    if ($entriesSeen > $entryLimit) {
+                        $tooManyEntries = true;
+                        break;
+                    }
+                    $item = $fileInfo->getFilename();
+                    if (cmsIsHiddenSystemEntry($item) || ($currentRelativePath === '' && $item === $currentScript)) {
+                        continue;
+                    }
 
-                $itemFullPath = $navAbsolutePath . DIRECTORY_SEPARATOR . $item;
-                $isDir = is_dir($itemFullPath);
-                $itemRelativePath = $navFolder ? rtrim($navFolder, "/\\") . '/' . $item : $item;
-
-                if ($isDir) {
-                    $directories[] = cmsNavEntry($item, $itemRelativePath, 'folder', $folderIcon, [], null, $editQuery);
-                } else {
-                    $files[] = cmsNavEntry($item, $itemRelativePath, 'file', $fileIcon, [], $itemRelativePath, $editQuery);
+                    $itemRelativePath = $navFolder ? rtrim($navFolder, "/\\") . '/' . $item : $item;
+                    if ($fileInfo->isDir()) {
+                        $directories[] = cmsNavEntry($item, $itemRelativePath, 'folder', $folderIcon, [], null, $editQuery);
+                    } else {
+                        $files[] = cmsNavEntry($item, $itemRelativePath, 'file', $fileIcon, [], $itemRelativePath, $editQuery);
+                    }
                 }
+            } catch (Throwable) {
+                $directories = [];
+                $files = [];
+                echo '<li>Error reading directory.</li>';
+            }
+            if ($tooManyEntries) {
+                $directories = [];
+                $files = [];
+                echo '<li>Directory exceeds the navigation entry limit.</li>';
             }
         } else {
             echo '<li>Error reading directory.</li>';

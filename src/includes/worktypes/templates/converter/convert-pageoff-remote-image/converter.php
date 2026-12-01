@@ -1,46 +1,46 @@
 <?php
 declare(strict_types=1);
 
-function pageoffRemoteImageConverterFetchUrlBody(string $url): ?string
+require_once __DIR__ . '/../peer-auth.php';
+require_once __DIR__ . '/../image-policy.php';
+require_once __DIR__ . '/../image-operation.php';
+
+function pageoffRemoteImagePayloadLooksLikeSvg(string $bytes, string $declaredMime): bool
 {
-    $trimmed = trim($url);
-    if ($trimmed === '') {
-        return null;
+    if (strtolower(trim($declaredMime)) === 'image/svg+xml') {
+        return true;
     }
+    if (class_exists('finfo') && strtolower((string) (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes)) === 'image/svg+xml') {
+        return true;
+    }
+    return preg_match(
+        '/^(?:\\xEF\\xBB\\xBF)?\\s*(?:<\\?xml\\b.*?\\?>\\s*)?(?:<!--.*?-->\\s*)*(?:<!DOCTYPE\\s+svg\\b[^>]*>\\s*)?<(?:[a-z_][\\w.-]*:)?svg\\b/is',
+        substr($bytes, 0, 65536)
+    ) === 1;
+}
 
-    $scheme = strtolower((string) (parse_url($trimmed, PHP_URL_SCHEME) ?? ''));
-    if ($scheme === '' && !is_file($trimmed)) {
-        return null;
+function pageoffRemoteImageContentMatchesMime(string $bytes, string $declaredMime): bool
+{
+    $imageInfo = @getimagesizefromstring($bytes);
+    $detectedMime = strtolower(trim((string) ($imageInfo['mime'] ?? '')));
+    $mime = strtolower(trim($declaredMime));
+    if ($detectedMime !== '' && $detectedMime === $mime) {
+        return true;
     }
-
-    $body = @file_get_contents($trimmed);
-    if (is_string($body) && $body !== '') {
-        return $body;
+    if (!in_array($mime, ['image/heic', 'image/heif', 'image/avif'], true)
+        || strlen($bytes) < 12 || substr($bytes, 4, 4) !== 'ftyp') {
+        return false;
     }
-
-    if (!in_array($scheme, ['http', 'https'], true) || !function_exists('curl_init')) {
-        return null;
+    $brands = [substr($bytes, 8, 4)];
+    for ($offset = 16; $offset + 4 <= min(strlen($bytes), 64); $offset += 4) {
+        $brands[] = substr($bytes, $offset, 4);
     }
-
-    $curl = curl_init($trimmed);
-    if ($curl === false) {
-        return null;
-    }
-    curl_setopt_array($curl, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_TIMEOUT => 20,
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_HTTPHEADER => ['Accept: image/*,*/*;q=0.8'],
-    ]);
-    $response = curl_exec($curl);
-    $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-    curl_close($curl);
-    if ($response === false || $status < 200 || $status >= 300 || $response === '') {
-        return null;
-    }
-
-    return is_string($response) ? $response : null;
+    $expectedBrands = match ($mime) {
+        'image/heic' => ['heic', 'heix', 'hevc', 'hevx'],
+        'image/heif' => ['mif1', 'msf1'],
+        'image/avif' => ['avif', 'avis'],
+    };
+    return array_intersect($brands, $expectedBrands) !== [];
 }
 
 function pageoffRemoteImageConverterHandle(array $payload): array
@@ -48,6 +48,10 @@ function pageoffRemoteImageConverterHandle(array $payload): array
     $source = is_array($payload['source'] ?? null) ? $payload['source'] : [];
     $converter = is_array($payload['converter'] ?? null) ? $payload['converter'] : [];
     $target = is_array($payload['target'] ?? null) ? $payload['target'] : [];
+
+    if (array_key_exists('workIdentity', $converter) && $converter['workIdentity'] !== null) {
+        return ['ok' => false, 'error' => 'Legacy endpoint cannot resolve Work identity. Use the signed JSON Node API convert-offered route.'];
+    }
 
     $converterId = strtolower(trim((string) ($converter['id'] ?? '')));
     if ($converterId !== 'converter/convert-pageoff-remote-image') {
@@ -57,33 +61,35 @@ function pageoffRemoteImageConverterHandle(array $payload): array
         ];
     }
 
-    $inputBytes = null;
-    $sourceUrl = trim((string) ($source['srcUrl'] ?? ($source['url'] ?? ($source['downloadUrl'] ?? ''))));
-    if ($sourceUrl !== '') {
-        $inputBytes = pageoffRemoteImageConverterFetchUrlBody($sourceUrl);
+    $bodyBase64 = (string) ($source['bodyBase64'] ?? '');
+    if ($bodyBase64 === '' || strlen($bodyBase64) > (int) ceil(104857600 * 4 / 3) + 4) {
+        return ['ok' => false, 'error' => 'Missing or oversized source image payload.'];
     }
-
-    if (!is_string($inputBytes) || $inputBytes === '') {
-        $bodyBase64 = (string) ($source['bodyBase64'] ?? '');
-        if ($bodyBase64 === '') {
-            return [
-                'ok' => false,
-                'error' => 'Missing source image payload.',
-            ];
-        }
-
-        $inputBytes = base64_decode($bodyBase64, true);
-        if ($inputBytes === false) {
-            return [
-                'ok' => false,
-                'error' => 'Invalid source image payload.',
-            ];
-        }
+    $inputBytes = base64_decode($bodyBase64, true);
+    if (!is_string($inputBytes) || $inputBytes === '' || strlen($inputBytes) > 104857600) {
+        return ['ok' => false, 'error' => 'Invalid or oversized source image payload.'];
+    }
+    $sourceMime = strtolower(trim((string) ($source['mimeType'] ?? '')));
+    if ($sourceMime === '' || !str_starts_with($sourceMime, 'image/')) {
+        return ['ok' => false, 'error' => 'Source MIME type is not an image.'];
+    }
+    if (pageoffRemoteImagePayloadLooksLikeSvg($inputBytes, $sourceMime)) {
+        return ['ok' => false, 'error' => 'SVG source images are not supported.'];
+    }
+    if (!pageoffRemoteImageContentMatchesMime($inputBytes, $sourceMime)) {
+        return ['ok' => false, 'error' => 'Source image content does not match its MIME type.'];
+    }
+    $imageInfo = @getimagesizefromstring($inputBytes);
+    if (!PoffConverterImagePolicy::dimensionsWithinBudget(is_array($imageInfo) ? $imageInfo : null)) {
+        return ['ok' => false, 'error' => 'Source image exceeds the dimension or pixel limit.'];
     }
 
     $format = strtolower(trim((string) ($converter['format'] ?? 'png')));
+    if ($format === 'jpg') {
+        $format = 'jpeg';
+    }
     if (!in_array($format, ['png', 'jpeg', 'webp'], true)) {
-        $format = 'png';
+        return ['ok' => false, 'error' => 'Output format is not supported.'];
     }
     $outputMime = match ($format) {
         'jpeg' => 'image/jpeg',
@@ -91,19 +97,34 @@ function pageoffRemoteImageConverterHandle(array $payload): array
         default => 'image/png',
     };
 
-    $input = tempnam(sys_get_temp_dir(), 'poff-remote-image-in-');
-    if (!is_string($input) || $input === '') {
-        return [
-            'ok' => false,
-            'error' => 'Failed to create temp input file.',
-        ];
+    try {
+        $temporaryDirectory = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
+            . DIRECTORY_SEPARATOR . 'poff-converter-' . bin2hex(random_bytes(12));
+    } catch (Throwable $error) {
+        return ['ok' => false, 'error' => 'Failed to create temporary image workspace.'];
     }
-    $output = $input . '.' . $format;
-    file_put_contents($input, $inputBytes);
+    if (!@mkdir($temporaryDirectory, 0700) || is_link($temporaryDirectory)) {
+        return ['ok' => false, 'error' => 'Failed to create temporary image workspace.'];
+    }
+    @chmod($temporaryDirectory, 0700);
+    $directoryMode = @fileperms($temporaryDirectory);
+    if (!is_int($directoryMode) || (($directoryMode & 0077) !== 0)) {
+        @rmdir($temporaryDirectory);
+        return ['ok' => false, 'error' => 'Temporary image workspace is not private.'];
+    }
+    $input = $temporaryDirectory . DIRECTORY_SEPARATOR . 'source.bin';
+    $output = $temporaryDirectory . DIRECTORY_SEPARATOR . 'output.' . $format;
+    if (file_put_contents($input, $inputBytes, LOCK_EX) !== strlen($inputBytes)) {
+        @unlink($input);
+        @rmdir($temporaryDirectory);
+        return ['ok' => false, 'error' => 'Failed to write temporary source image.'];
+    }
+    @chmod($input, 0600);
 
     $binary = trim((string) @shell_exec('command -v magick 2>/dev/null || command -v convert 2>/dev/null'));
     if ($binary === '') {
         @unlink($input);
+        @rmdir($temporaryDirectory);
         return [
             'ok' => false,
             'error' => 'ImageMagick CLI is unavailable.',
@@ -111,31 +132,26 @@ function pageoffRemoteImageConverterHandle(array $payload): array
     }
 
     $quality = strtolower(trim((string) ($converter['quality'] ?? 'default')));
-    $qualityMap = [
-        'preview' => '60',
-        'default' => '82',
-        'archival' => '95',
-        'small-web' => '72',
-    ];
-    $qualityValue = $qualityMap[$quality] ?? '82';
-    $command = sprintf(
-        '%s %s[0] -auto-orient -background white -alpha remove -alpha off -strip -quality %s %s 2>/dev/null',
-        escapeshellarg($binary),
-        escapeshellarg($input),
-        escapeshellarg($qualityValue),
-        escapeshellarg($output)
-    );
-    @exec($command, $unused, $exitCode);
-
-    $outputBytes = $exitCode === 0 && is_file($output) ? (string) file_get_contents($output) : '';
-    @unlink($input);
-    @unlink($output);
+    $preset = PoffConverterImageOperation::qualityPreset($quality);
+    $preset['maxWidth'] = null; // Legacy direct clients keep their original dimensions.
+    try {
+        $outputBytes = PoffConverterImageOperation::convertWithCli($input, $format, $preset, true, $binary) ?? '';
+    } finally {
+        @unlink($input);
+        @rmdir($temporaryDirectory);
+    }
 
     if ($outputBytes === '') {
         return [
             'ok' => false,
             'error' => 'Remote image conversion failed.',
         ];
+    }
+
+    $outputInfo = @getimagesizefromstring($outputBytes);
+    if (!pageoffRemoteImageContentMatchesMime($outputBytes, $outputMime)
+        || !PoffConverterImagePolicy::dimensionsWithinBudget(is_array($outputInfo) ? $outputInfo : null)) {
+        return ['ok' => false, 'error' => 'Converted image content does not match its MIME type.'];
     }
 
     $sourcePath = str_replace('\\', '/', trim((string) ($source['path'] ?? ''), '/'));
@@ -151,7 +167,7 @@ function pageoffRemoteImageConverterHandle(array $payload): array
         'source' => [
             'path' => $sourcePath,
             'mimeType' => (string) ($source['mimeType'] ?? ''),
-            'srcUrl' => $sourceUrl,
+            'srcUrl' => '',
         ],
         'output' => [
             'name' => $outputName,
@@ -175,13 +191,24 @@ function pageoffRemoteImageConverterHandle(array $payload): array
 }
 
 if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
-    $raw = file_get_contents('php://input');
-    $payload = $raw !== false && $raw !== '' ? json_decode($raw, true) : [];
-    if (!is_array($payload)) {
-        $payload = [];
+    PoffConverterPeerAuth::requireExecutionTimeLimit();
+    $payload = PoffConverterPeerAuth::readBoundedJson(150000000);
+    if (!PoffConverterPeerAuth::authenticate($payload)) {
+        PoffConverterPeerAuth::rejectDirectRequest();
+    }
+    PoffConverterPeerAuth::requireDirectEndpointEnabled('converter/convert-pageoff-remote-image');
+
+    $executionSlots = PoffConverterPeerAuth::acquireExecutionSlots(PoffConverterPeerAuth::requestPeerId());
+    if ($executionSlots === false) {
+        PoffConverterPeerAuth::rejectOverCapacity();
+    }
+    try {
+        $result = pageoffRemoteImageConverterHandle($payload);
+    } finally {
+        PoffConverterPeerAuth::releaseExecutionSlots($executionSlots);
     }
 
     header('Content-Type: application/json');
-    echo json_encode(pageoffRemoteImageConverterHandle($payload), JSON_UNESCAPED_SLASHES);
+    echo json_encode($result, JSON_UNESCAPED_SLASHES);
     exit;
 }

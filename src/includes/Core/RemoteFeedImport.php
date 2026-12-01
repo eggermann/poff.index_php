@@ -7,6 +7,21 @@ declare(strict_types=1);
  */
 final class PoffRemoteFeedImport
 {
+    public static function isUnsafePublicServerFilename(string $name): bool
+    {
+        $basename = strtolower(basename(str_replace('\\', '/', trim($name))));
+        if (in_array($basename, ['.htaccess', '.user.ini', 'php.ini'], true)) {
+            return true;
+        }
+
+        if (preg_match('/(?:^|\\.)(?:php[0-9]*|phtml|pht|phar|phps|inc|cgi|pl|fcgi|fpl)(?:\\.|$)/i', $basename) === 1) {
+            return true;
+        }
+
+        $activeContentExtensions = ['html', 'htm', 'xhtml', 'shtml', 'svg', 'svgz', 'mht', 'mhtml', 'xml', 'xsl', 'xslt'];
+        return in_array(strtolower(pathinfo($basename, PATHINFO_EXTENSION)), $activeContentExtensions, true);
+    }
+
     public static function sourceId(string $url, array $payload): string
     {
         $nodeId = PoffNodeIdentity::normalizeId($payload['source']['nodeId'] ?? '');

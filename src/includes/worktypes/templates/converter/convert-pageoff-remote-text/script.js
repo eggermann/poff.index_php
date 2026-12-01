@@ -20,28 +20,13 @@
 
     const applyFontSize = () => {
       editor.style.fontSize = String(fontSizeSelect.value || '16px');
-      updateStatus(`Remote PHP preview ready. Font size ${fontSizeSelect.value || '16px'}.`);
-    };
-
-    const buildEndpoint = () => {
-      const pathname = String(window.location.pathname || '/');
-      const normalizedBasePath = pathname.endsWith('/')
-        ? pathname
-        : `${pathname}/`;
-      return new URL(
-        'worktypes/templates/converter/convert-pageoff-remote-text/converter.php',
-        `${window.location.origin}${normalizedBasePath}`
-      ).toString();
+      updateStatus(`Text preview ready. Font size ${fontSizeSelect.value || '16px'}.`);
     };
 
     const payloadProvider = ({ converter = {} } = {}) => ({
       converter: {
         ...converter,
         fontSize: String(fontSizeSelect.value || '16px'),
-        node: {
-          id: 'pageoff-local-php',
-          endpoint: buildEndpoint(),
-        },
       },
       editor: {
         content: editor.value,
@@ -62,7 +47,7 @@
 
     fontSizeSelect.addEventListener('change', applyFontSize);
     editor.addEventListener('input', () => {
-      updateStatus(`Remote PHP preview ready. ${editor.value.length} chars queued.`);
+      updateStatus(`Text preview ready. ${editor.value.length} chars queued.`);
     });
 
     applyFontSize();

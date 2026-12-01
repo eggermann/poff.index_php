@@ -16,6 +16,10 @@ function cmsPromptCompactConfig(array $config, bool $includeResolvedLayoutSource
     if ($work !== []) {
         $summary['work'] = [];
         foreach ($work as $key => $value) {
+            if (cmsPromptIsSensitiveFieldName($key)) {
+                $summary['work'][$key] = '[REDACTED]';
+                continue;
+            }
             if ($key === 'layout' && is_array($value)) {
                 $layoutSummary = [];
                 foreach (['name', 'mode', 'value', 'engine', 'section', 'storage', 'directory', 'inheritedDirectory', 'sectionDirectory', 'phpTemplate'] as $layoutKey) {
@@ -38,24 +42,7 @@ function cmsPromptCompactConfig(array $config, bool $includeResolvedLayoutSource
                 continue;
             }
             if ($key === 'fields' && is_array($value)) {
-                $fieldSummary = [];
-                foreach (array_slice($value, 0, 12) as $field) {
-                    if (!is_array($field)) {
-                        continue;
-                    }
-                    $entry = [];
-                    foreach (['type', 'name', 'label'] as $fieldKey) {
-                        if (array_key_exists($fieldKey, $field) && is_scalar($field[$fieldKey])) {
-                            $entry[$fieldKey] = is_string($field[$fieldKey]) ? cmsPromptTrimText((string) $field[$fieldKey], 96) : $field[$fieldKey];
-                        }
-                    }
-                    if (array_key_exists('value', $field)) {
-                        $entry['value'] = is_string($field['value']) ? cmsPromptTrimText((string) $field['value'], 160) : $field['value'];
-                    }
-                    if ($entry !== []) {
-                        $fieldSummary[] = $entry;
-                    }
-                }
+                $fieldSummary = cmsPromptCompactWorkFields($value);
                 if ($fieldSummary !== []) {
                     $summary['work']['fields'] = $fieldSummary;
                     $summary['work']['fieldCount'] = count($value);

@@ -2,7 +2,7 @@
 
 @require_once __DIR__ . '/../../Converter.php';
 
-function renderFileViewer(string $relativePath, string $fullPath, ?array $fileConfigOverride = null, ?array $treeConfigOverride = null): void
+function renderFileViewer(string $relativePath, string $fullPath, ?array $fileConfigOverride = null, ?array $treeConfigOverride = null, ?string $nodeRootDir = null): void
 {
     $converterTarget = cmsResolveConverterDefinitionViewerTarget($relativePath, $fullPath);
     if (is_array($converterTarget)) {
@@ -13,7 +13,7 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
     $hasPhysicalFile = is_file($fullPath);
     $fileConfig = $fileConfigOverride;
     if ($fileConfig === null && $hasPhysicalFile && class_exists('PoffConfig')) {
-        $fileConfig = PoffConfig::ensureFileConfig(dirname($fullPath), basename($fullPath));
+        $fileConfig = PoffConfig::readFileConfig(dirname($fullPath), basename($fullPath), PoffConfig::MAX_FOLDER_CONFIG_BYTES);
     }
     $treeConfig = $treeConfigOverride;
     if ($treeConfig === null && class_exists('PoffConfig')) {
@@ -40,7 +40,7 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
         $work['layout']['sectionTemplate'] = '';
     }
 
-    $converterPreview = cmsResolveConverterPreviewState($relativePath, $fullPath, $type, $mimeType, $fileConfig, $treeConfig);
+    $converterPreview = cmsResolveConverterPreviewState($relativePath, $fullPath, $type, $mimeType, $fileConfig, $treeConfig, $nodeRootDir);
     if (is_array($converterPreview['work'] ?? null)) {
         $work = array_merge($work, $converterPreview['work']);
     }
@@ -82,7 +82,7 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
     ]);
 }
 
-function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, ?array $fileConfigOverride = null, ?array $treeConfigOverride = null): array
+function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, ?array $fileConfigOverride = null, ?array $treeConfigOverride = null, ?string $nodeRootDir = null): array
 {
     $converterTarget = cmsResolveConverterDefinitionViewerTarget($relativePath, $fullPath);
     if (is_array($converterTarget) && function_exists('cmsBuildFolderViewerSnapshotPayload')) {
@@ -92,7 +92,7 @@ function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, 
     $hasPhysicalFile = is_file($fullPath);
     $fileConfig = $fileConfigOverride;
     if ($fileConfig === null && $hasPhysicalFile && class_exists('PoffConfig')) {
-        $fileConfig = PoffConfig::ensureFileConfig(dirname($fullPath), basename($fullPath));
+        $fileConfig = PoffConfig::readFileConfig(dirname($fullPath), basename($fullPath), PoffConfig::MAX_FOLDER_CONFIG_BYTES);
     }
     $treeConfig = $treeConfigOverride;
     if ($treeConfig === null && class_exists('PoffConfig')) {
@@ -117,7 +117,7 @@ function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, 
         $work['layout']['sectionTemplate'] = '';
     }
 
-    $converterPreview = cmsResolveConverterPreviewState($relativePath, $fullPath, $type, $mimeType, $fileConfig, $treeConfig);
+    $converterPreview = cmsResolveConverterPreviewState($relativePath, $fullPath, $type, $mimeType, $fileConfig, $treeConfig, $nodeRootDir);
     if (is_array($converterPreview['work'] ?? null)) {
         $work = array_merge($work, $converterPreview['work']);
     }
@@ -368,7 +368,7 @@ function cmsBuildFileViewerContext(
     ];
 }
 
-function cmsResolveConverterPreviewState(string $relativePath, string $fullPath, string $type, ?string $mimeType, array $fileConfig, array $treeConfig): array
+function cmsResolveConverterPreviewState(string $relativePath, string $fullPath, string $type, ?string $mimeType, array $fileConfig, array $treeConfig, ?string $nodeRootDir = null): array
 {
     if (!class_exists('Converter')) {
         return [];
@@ -377,6 +377,17 @@ function cmsResolveConverterPreviewState(string $relativePath, string $fullPath,
     $enabled = trim((string) ($_GET['converter_preview'] ?? ''));
     $converterId = trim((string) ($_GET['converter_id'] ?? ''));
     if ($enabled !== '1' || $converterId === '') {
+        return [];
+    }
+
+    $rootDir = realpath($nodeRootDir ?? (function_exists('cmsProjectRootDir') ? cmsProjectRootDir() : ''));
+    if (!is_string($rootDir)
+        || $rootDir === ''
+        || !is_dir($rootDir)
+        || !function_exists('cmsIsEditorAuthenticated')
+        || !cmsIsEditorAuthenticated($rootDir)
+        || !function_exists('cmsEditModeAllowedForDirectory')
+        || !cmsEditModeAllowedForDirectory(dirname($fullPath), $rootDir)) {
         return [];
     }
 
@@ -389,14 +400,28 @@ function cmsResolveConverterPreviewState(string $relativePath, string $fullPath,
         'saveMode' => (string) ($_GET['converter_save_mode'] ?? ''),
     ]);
 
-    $rootCandidates = [dirname($fullPath)];
-    if (function_exists('cmsProjectRootDir')) {
-        $rootCandidates[] = cmsProjectRootDir(dirname($fullPath));
+    if (($_GET['converter_remote'] ?? '') === '1') return [];
+    if (($_GET['converter_has_identity'] ?? '') === '1' || trim((string) ($_GET['converter_node_id'] ?? '')) !== '' || trim((string) ($_GET['converter_work_id'] ?? '')) !== '') {
+        $selected['workIdentity'] = [
+            'nodeId' => trim((string) ($_GET['converter_node_id'] ?? '')),
+            'workId' => trim((string) ($_GET['converter_work_id'] ?? '')),
+        ];
     }
+
+    $rootCandidates = array_key_exists('workIdentity', $selected) ? [$rootDir] : array_unique([dirname($fullPath), $rootDir]);
     $definition = null;
     $resolvedRootDir = dirname($fullPath);
     foreach ($rootCandidates as $candidateRoot) {
         $candidateDefinition = null;
+        if (array_key_exists('workIdentity', $selected)) {
+            $candidateDefinition = Converter::definitionForSelection($selected, (string) $candidateRoot);
+            if ($candidateDefinition !== null) {
+                $definition = $candidateDefinition;
+                $resolvedRootDir = (string) $candidateRoot;
+                break;
+            }
+            continue;
+        }
         if (trim((string) ($selected['path'] ?? '')) !== '') {
             $candidateDefinition = Converter::definitionFromFolder((string) $candidateRoot, (string) $selected['path']);
         }

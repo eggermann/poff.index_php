@@ -191,51 +191,9 @@ CSS;
 
 function cmsConfigureActiveWorkFolder(string $folderPath, string $folderName, string $activeWorkName, string $activeWorkPath, bool $activeWorkIsFile): void
 {
-    $config = PoffConfig::ensure($folderPath);
     $title = trim($activeWorkName) !== '' ? trim($activeWorkName) : $folderName;
-    $config['folderName'] = $folderName;
-    $config['title'] = $title;
-    $config['slug'] = PoffConfig::slugify($title);
-    $config['type'] = 'folder';
-
-    $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
     $activeWorkPath = trim($activeWorkPath, "/\\");
-    if ($activeWorkPath !== '') {
-        $originalTarget = $activeWorkIsFile
-            ? '?view=1&file=' . rawurlencode($activeWorkPath)
-            : '?view=1&path=' . rawurlencode($activeWorkPath);
-        $hasOriginal = false;
-        foreach ($tree as $item) {
-            if (!is_array($item)) {
-                continue;
-            }
-            if (!empty($item['fullview']) || (string) ($item['path'] ?? '') === $originalTarget) {
-                $hasOriginal = true;
-                break;
-            }
-        }
-        if (!$hasOriginal) {
-            array_unshift($tree, [
-                'name' => 'original-work',
-                'title' => $title,
-                'slug' => 'original-work',
-                'type' => 'file',
-                'kind' => 'link',
-                'path' => $originalTarget,
-                'visible' => true,
-                'fullview' => true,
-                'sourcePath' => $activeWorkPath,
-            ]);
-        }
-    }
-
-    $config['tree'] = $tree;
-    $config['treeHash'] = hash('sha256', json_encode($tree));
-    $config['updatedAt'] = date('c');
-    $work = is_array($config['work'] ?? null) ? $config['work'] : [];
-    $work['type'] = 'folder';
-    $work['template'] = 'folder';
-    $work['layout'] = [
+    $layout = [
         'name' => 'splitted',
         'mode' => 'custom-layout',
         'preset' => 'custom',
@@ -244,9 +202,56 @@ function cmsConfigureActiveWorkFolder(string $folderPath, string $folderName, st
         'css' => cmsUploadSplitFolderLayoutCss(),
         'js' => '',
     ];
-    $config['work'] = $work;
+    PoffConfig::updateFolderConfig(
+        $folderPath,
+        static function (array $config) use ($folderName, $title, $activeWorkName, $activeWorkPath, $activeWorkIsFile, $layout): array {
+            $config['folderName'] = $folderName;
+            $config['title'] = $title;
+            $config['slug'] = PoffConfig::slugify($title);
+            $config['type'] = 'folder';
 
-    file_put_contents(PoffConfig::configPath($folderPath), json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+            $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+            if ($activeWorkPath !== '') {
+                $originalTarget = $activeWorkIsFile
+                    ? '?view=1&file=' . rawurlencode($activeWorkPath)
+                    : '?view=1&path=' . rawurlencode($activeWorkPath);
+                $hasOriginal = false;
+                foreach ($tree as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    if (!empty($item['fullview']) || (string) ($item['path'] ?? '') === $originalTarget) {
+                        $hasOriginal = true;
+                        break;
+                    }
+                }
+                if (!$hasOriginal) {
+                    array_unshift($tree, [
+                        'name' => 'original-work',
+                        'title' => $title,
+                        'slug' => 'original-work',
+                        'type' => 'file',
+                        'kind' => 'link',
+                        'path' => $originalTarget,
+                        'visible' => true,
+                        'fullview' => true,
+                        'sourcePath' => $activeWorkPath,
+                    ]);
+                }
+            }
+
+            $config['tree'] = $tree;
+            $config['treeHash'] = hash('sha256', json_encode($tree));
+            $config['updatedAt'] = date('c');
+            $work = is_array($config['work'] ?? null) ? $config['work'] : [];
+            $work['type'] = 'folder';
+            $work['template'] = 'folder';
+            $work['layout'] = $layout;
+            $config['work'] = $work;
+
+            return ['config' => $config, 'error' => null];
+        }
+    );
 }
 
 function cmsResolveUploadTargetDir(string $targetDir, array $data, string $source): array

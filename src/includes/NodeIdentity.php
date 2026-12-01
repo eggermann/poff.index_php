@@ -5,6 +5,7 @@ final class PoffNodeIdentity
 {
     private const FILE_NAME = 'poff.node.json';
     private const LOCK_FILE_NAME = '.poff-node-identity.lock';
+    private const MAX_IDENTITY_BYTES = 4096;
 
     public static function path(string $rootDir): string
     {
@@ -43,6 +44,9 @@ final class PoffNodeIdentity
         }
 
         $lockPath = $resolvedRoot . DIRECTORY_SEPARATOR . self::LOCK_FILE_NAME;
+        if (is_link($lockPath)) {
+            throw new RuntimeException('Could not lock PageOff node identity.');
+        }
         $lockHandle = @fopen($lockPath, 'c');
         if (!is_resource($lockHandle)) {
             throw new RuntimeException('Could not lock PageOff node identity.');
@@ -81,6 +85,9 @@ final class PoffNodeIdentity
         }
 
         $lockPath = $resolvedRoot . DIRECTORY_SEPARATOR . self::LOCK_FILE_NAME;
+        if (is_link($lockPath)) {
+            throw new RuntimeException('Could not lock PageOff node identity.');
+        }
         $lockHandle = @fopen($lockPath, 'c');
         if (!is_resource($lockHandle)) {
             throw new RuntimeException('Could not lock PageOff node identity.');
@@ -96,8 +103,11 @@ final class PoffNodeIdentity
                 throw new RuntimeException('PageOff node identity file is missing or invalid.');
             }
 
-            $current = json_decode((string) file_get_contents($identityPath), true);
-            $previousId = self::readId($identityPath);
+            $current = self::readIdentity($identityPath);
+            $previousId = is_array($current) ? self::normalizeId($current['id'] ?? null) : '';
+            if ($previousId === '') {
+                throw new RuntimeException('PageOff node identity file is invalid.');
+            }
             $identity = [
                 'schemaVersion' => 1,
                 'id' => self::newId(),
@@ -150,12 +160,37 @@ final class PoffNodeIdentity
 
     private static function readId(string $identityPath): string
     {
-        $decoded = json_decode((string) file_get_contents($identityPath), true);
+        $decoded = self::readIdentity($identityPath);
         $id = is_array($decoded) ? self::normalizeId($decoded['id'] ?? null) : '';
         if ($id === '') {
             throw new RuntimeException('PageOff node identity file is invalid.');
         }
 
         return $id;
+    }
+
+    private static function readIdentity(string $identityPath): ?array
+    {
+        if (is_link($identityPath) || !is_file($identityPath)) {
+            throw new RuntimeException('PageOff node identity file is invalid.');
+        }
+        $stream = @fopen($identityPath, 'rb');
+        if (!is_resource($stream)) {
+            throw new RuntimeException('PageOff node identity file is invalid.');
+        }
+        try {
+            $stat = fstat($stream);
+            if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+                throw new RuntimeException('PageOff node identity file is invalid.');
+            }
+            $contents = stream_get_contents($stream, self::MAX_IDENTITY_BYTES + 1);
+        } finally {
+            fclose($stream);
+        }
+        if (!is_string($contents) || strlen($contents) > self::MAX_IDENTITY_BYTES) {
+            throw new RuntimeException('PageOff node identity file exceeds the safe read limit.');
+        }
+        $decoded = json_decode($contents, true);
+        return is_array($decoded) ? $decoded : null;
     }
 }

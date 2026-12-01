@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../helpers.php';
 require_once __DIR__ . '/../../includes/Converter.php';
+require_once __DIR__ . '/../../includes/worktypes/templates/converter/peer-auth.php';
 
 function mcpConverterNodeRouteUrl(string $nodeUrl, string $route): string
 {
@@ -28,6 +29,39 @@ function mcpConverterNodeRouteUrl(string $nodeUrl, string $route): string
         . '?mcp=1&route=' . rawurlencode($route);
 }
 
+function mcpConverterSensitiveFieldName(string $name): bool
+{
+    $normalized = strtolower(preg_replace('/[^a-z0-9]+/i', '', $name) ?? $name);
+    return preg_match('/(?:password|passwd|secret|token|apikey|accesskey|privatekey|credential|authorization)/', $normalized) === 1;
+}
+
+function mcpConverterPublicMetadata(mixed $value, bool $insideSensitiveField = false): mixed
+{
+    if (!is_array($value)) {
+        return $value;
+    }
+
+    $sensitiveField = $insideSensitiveField
+        || (is_string($value['name'] ?? null) && mcpConverterSensitiveFieldName($value['name']))
+        || (is_string($value['label'] ?? null) && mcpConverterSensitiveFieldName($value['label']));
+    $safe = [];
+    foreach ($value as $key => $child) {
+        $normalizedKey = strtolower(preg_replace('/[^a-z0-9]+/i', '', (string) $key) ?? (string) $key);
+        if (mcpConverterSensitiveFieldName((string) $key)) {
+            if (is_array($child)) {
+                $safe[$key] = mcpConverterPublicMetadata($child, true);
+            }
+            continue;
+        }
+        if ($sensitiveField && in_array($normalizedKey, ['value', 'default', 'placeholder'], true)) {
+            continue;
+        }
+        $safe[$key] = mcpConverterPublicMetadata($child, $insideSensitiveField);
+    }
+
+    return $safe;
+}
+
 function mcpConverterCurrentNodeUrl(): string
 {
     $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
@@ -38,125 +72,34 @@ function mcpConverterCurrentNodeUrl(): string
 
 function mcpConverterOfferDefinition(array $definition): array
 {
+    $identity = is_array($definition['workIdentity'] ?? null) ? $definition['workIdentity'] : null;
+    if ($identity !== null && (trim((string) ($identity['nodeId'] ?? '')) === '' || trim((string) ($identity['workId'] ?? '')) === '')) {
+        $identity = null;
+    }
     return [
         'id' => (string) ($definition['id'] ?? ''),
         'type' => 'converter',
         'name' => (string) ($definition['name'] ?? ''),
         'label' => (string) ($definition['label'] ?? ($definition['name'] ?? '')),
         'description' => (string) ($definition['description'] ?? ''),
+        'workIdentity' => $identity,
         'accepts' => array_values((array) ($definition['accepts'] ?? [])),
         'outputs' => array_values((array) ($definition['outputs'] ?? [])),
         'formats' => array_values((array) ($definition['formats'] ?? [])),
-        'defaults' => is_array($definition['defaults'] ?? null) ? $definition['defaults'] : [],
-        'ui' => is_array($definition['ui'] ?? null) ? $definition['ui'] : [],
+        'formatMimeTypes' => is_array($definition['formatMimeTypes'] ?? null) ? $definition['formatMimeTypes'] : [],
+        'defaults' => mcpConverterPublicMetadata(is_array($definition['defaults'] ?? null) ? $definition['defaults'] : []),
+        'ui' => mcpConverterPublicMetadata(is_array($definition['ui'] ?? null) ? $definition['ui'] : []),
     ];
 }
 
 function mcpConverterConsumePeerNonce(string $peerId, string $nonce): bool
 {
-    $configuredPath = getenv('POFF_CONVERTER_REPLAY_FILE');
-    if (is_string($configuredPath) && trim($configuredPath) !== '') {
-        $path = trim($configuredPath);
-    } else {
-        $directory = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
-            . DIRECTORY_SEPARATOR . 'pageoff-converter-replay-' . substr(hash('sha256', (string) gethostname()), 0, 20);
-        if (is_link($directory) || (!is_dir($directory) && !@mkdir($directory, 0700, true))) {
-            return false;
-        }
-        @chmod($directory, 0700);
-        $directoryMode = @fileperms($directory);
-        if (!is_int($directoryMode) || (($directoryMode & 0077) !== 0) || !is_writable($directory)) {
-            return false;
-        }
-        $path = $directory . DIRECTORY_SEPARATOR . 'nonces.json';
-    }
-    if (is_link($path)) {
-        return false;
-    }
-    $handle = @fopen($path, 'c+');
-    if (!is_resource($handle) || !flock($handle, LOCK_EX)) {
-        if (is_resource($handle)) {
-            fclose($handle);
-        }
-        return false;
-    }
-
-    rewind($handle);
-    $contents = stream_get_contents($handle, 2097153);
-    if (!is_string($contents) || strlen($contents) > 2097152) {
-        flock($handle, LOCK_UN);
-        fclose($handle);
-        return false;
-    }
-    $records = $contents !== '' ? json_decode($contents, true) : [];
-    if (!is_array($records)) {
-        flock($handle, LOCK_UN);
-        fclose($handle);
-        return false;
-    }
-
-    $now = time();
-    foreach ($records as $key => $record) {
-        $seenAt = is_array($record) ? (int) ($record['time'] ?? 0) : (int) $record;
-        // A request dated five minutes ahead can remain fresh for ten minutes
-        // after its first acceptance. Keep its nonce for that entire window.
-        if ($seenAt < $now - 600 || $seenAt > $now + 300) {
-            unset($records[$key]);
-        }
-    }
-    $recordKey = hash('sha256', $peerId . "\n" . $nonce);
-    if (isset($records[$recordKey]) || count($records) >= 5000) {
-        flock($handle, LOCK_UN);
-        fclose($handle);
-        return false;
-    }
-    $records[$recordKey] = ['time' => $now];
-    $encoded = json_encode($records, JSON_UNESCAPED_SLASHES);
-    if (!is_string($encoded)) {
-        flock($handle, LOCK_UN);
-        fclose($handle);
-        return false;
-    }
-    rewind($handle);
-    $written = fwrite($handle, $encoded);
-    $ok = $written === strlen($encoded) && ftruncate($handle, strlen($encoded)) && fflush($handle);
-    @chmod($path, 0600);
-    $fileMode = @fileperms($path);
-    $ok = $ok && is_int($fileMode) && (($fileMode & 0077) === 0);
-    flock($handle, LOCK_UN);
-    fclose($handle);
-    return $ok;
+    return PoffConverterPeerAuth::consumeNonce($peerId, $nonce);
 }
 
 function mcpConverterAuthenticatePeer(array $payload): bool
 {
-    if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? '')) !== 'POST') {
-        return false;
-    }
-    $peerId = trim((string) ($_SERVER['HTTP_X_POFF_NODE_ID'] ?? ''));
-    $timestamp = trim((string) ($_SERVER['HTTP_X_POFF_TIMESTAMP'] ?? ''));
-    $nonce = strtolower(trim((string) ($_SERVER['HTTP_X_POFF_NONCE'] ?? '')));
-    $signature = strtolower(trim((string) ($_SERVER['HTTP_X_POFF_SIGNATURE'] ?? '')));
-    if (
-        !preg_match('/^[A-Za-z0-9._:-]{1,128}$/', $peerId)
-        || !preg_match('/^\d{10}$/', $timestamp)
-        || abs(time() - (int) $timestamp) > 300
-        || !preg_match('/^[a-f0-9]{32}$/', $nonce)
-        || !preg_match('/^[a-f0-9]{64}$/', $signature)
-    ) {
-        return false;
-    }
-
-    $trustedJson = getenv('POFF_CONVERTER_TRUSTED_PEERS');
-    $trusted = is_string($trustedJson) ? json_decode($trustedJson, true) : null;
-    $secret = is_array($trusted) ? (string) ($trusted[$peerId] ?? '') : '';
-    if (strlen($secret) < 32) {
-        return false;
-    }
-    $expected = Converter::peerRequestSignature($payload, $timestamp, $nonce, $secret);
-    return $expected !== ''
-        && hash_equals($expected, $signature)
-        && mcpConverterConsumePeerNonce($peerId, $nonce);
+    return PoffConverterPeerAuth::authenticate($payload);
 }
 
 function handleConverterOffers(array $opts): array
@@ -164,7 +107,15 @@ function handleConverterOffers(array $opts): array
     $rootDir = (string) ($opts['rootDir'] ?? '');
     $input = is_array($opts['input'] ?? null) ? $opts['input'] : mcpReadRequestData();
     $nodeUrl = trim((string) ($opts['nodeUrl'] ?? mcpConverterCurrentNodeUrl()));
-    $nodeId = trim((string) ($opts['nodeId'] ?? parse_url($nodeUrl, PHP_URL_HOST) ?? 'poff-node'));
+    $stableNodeId = null;
+    if (class_exists('PoffNodeIdentity')) {
+        try {
+            $stableNodeId = PoffNodeIdentity::read($rootDir);
+        } catch (Throwable $error) {
+            $stableNodeId = null;
+        }
+    }
+    $nodeId = trim((string) ($opts['nodeId'] ?? $stableNodeId ?? parse_url($nodeUrl, PHP_URL_HOST) ?? 'poff-node'));
 
     $available = Converter::offerableFor(
         (string) ($input['mimeType'] ?? ''),
@@ -248,6 +199,10 @@ function handleRemoteConverters(array $opts): array
 
     $node = is_array($decoded['node'] ?? null) ? $decoded['node'] : [];
     $nodeId = trim((string) ($node['id'] ?? parse_url($nodeUrl, PHP_URL_HOST) ?? 'remote'));
+    $expectedNodeId = trim((string) ($input['nodeId'] ?? ''));
+    if ($expectedNodeId !== '' && $expectedNodeId !== $nodeId) {
+        return ['ok' => false, 'route' => 'remote-converters', 'error' => 'Remote converter provider identity does not match the selected Node.'];
+    }
     $endpoint = mcpConverterNodeRouteUrl($nodeUrl, 'convert-offered');
     if (Converter::validateRemoteEndpoint($endpoint) !== null) {
         return ['ok' => false, 'route' => 'remote-converters', 'error' => 'Remote Poff converter endpoint is invalid.'];
@@ -270,7 +225,12 @@ function handleRemoteConverters(array $opts): array
             $request['kind'],
             $request['extension']
         )) {
-            $definitions[] = $definition;
+            $identity = $definition['workIdentity'] ?? null;
+            $key = is_array($identity) ? 'work:' . json_encode($identity) : 'legacy:' . $definition['id'];
+            if (is_array($identity) && isset($definitions[$key])) {
+                return ['ok' => false, 'route' => 'remote-converters', 'error' => 'Remote converter Work identity is ambiguous.'];
+            }
+            $definitions[$key] ??= $definition;
         }
     }
 
@@ -283,7 +243,7 @@ function handleRemoteConverters(array $opts): array
             'url' => $nodeUrl,
             'endpoint' => $endpoint,
         ],
-        'available' => $definitions,
+        'available' => array_values($definitions),
     ];
 }
 
@@ -460,7 +420,20 @@ function handleConvertOffered(array $opts): array
     if (!mcpConverterAuthenticatePeer($payload)) {
         return ['ok' => false, 'route' => 'convert-offered', 'error' => 'Authenticated converter peer request required.'];
     }
-    $result = Converter::convertOffered($payload, $rootDir);
+    $executionSlots = PoffConverterPeerAuth::acquireExecutionSlots(PoffConverterPeerAuth::requestPeerId());
+    if ($executionSlots === false) {
+        return [
+            'ok' => false,
+            'route' => 'convert-offered',
+            'error' => 'Converter capacity is temporarily full.',
+            'retryAfterSeconds' => 5,
+        ];
+    }
+    try {
+        $result = Converter::convertOffered($payload, $rootDir);
+    } finally {
+        PoffConverterPeerAuth::releaseExecutionSlots($executionSlots);
+    }
     $result['route'] = 'convert-offered';
     return $result;
 }

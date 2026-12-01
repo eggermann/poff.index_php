@@ -4,6 +4,22 @@ declare(strict_types=1);
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/edit-mode.php';
 
+if (!defined('MCP_JSON_MAX_RESPONSE_BYTES')) {
+    define('MCP_JSON_MAX_RESPONSE_BYTES', 33554432);
+}
+if (!defined('MCP_FILE_TREE_MAX_ENTRIES')) {
+    define('MCP_FILE_TREE_MAX_ENTRIES', 5000);
+}
+if (!defined('MCP_FILE_TREE_MAX_DEPTH')) {
+    define('MCP_FILE_TREE_MAX_DEPTH', 24);
+}
+if (!defined('MCP_FILE_TREE_MAX_DIRECTORY_ENTRIES')) {
+    define('MCP_FILE_TREE_MAX_DIRECTORY_ENTRIES', 5000);
+}
+if (!defined('MCP_CONFIG_MAX_BYTES')) {
+    define('MCP_CONFIG_MAX_BYTES', 8388608);
+}
+
 function mcpPoffDirOverride(): ?string
 {
     $poffBase = getenv('POFF_BASE');
@@ -47,6 +63,77 @@ function mcpRouteDest(): string
     return mcpQueryString('dest', '') ?? '';
 }
 
+function mcpApplyEditorAuthTokenFromEnvironment(): bool
+{
+    if (PHP_SAPI !== 'cli') {
+        return false;
+    }
+
+    $token = trim((string) getenv('POFF_MCP_EDITOR_AUTH_TOKEN'));
+    if ($token === '') {
+        return false;
+    }
+
+    $_SERVER['HTTP_X_POFF_EDITOR_AUTH'] = $token;
+    return true;
+}
+
+function mcpHttpRouteMethodPolicy(string $route, string $method): array
+{
+    $postOnly = [
+        'workprompt',
+        'create',
+        'prompt-template',
+        'reconnect-node',
+        'import-remote',
+        'remote-work-presentation',
+        'convert',
+        'register-node',
+        'convert-offered',
+        'create-converter',
+        'save-converted-work',
+        'bulk-convert',
+    ];
+    $allowedMethods = in_array($route, $postOnly, true) ? ['POST'] : ['GET', 'POST'];
+    $normalizedMethod = strtoupper(trim($method));
+
+    return [
+        'allowed' => in_array($normalizedMethod, $allowedMethods, true),
+        'allowedMethods' => $allowedMethods,
+        'method' => $normalizedMethod,
+    ];
+}
+
+function mcpBuildInfoRouteResponse(string $mcpUrl, array $configState): array
+{
+    return [
+        'route' => 'info',
+        'mcpUrl' => $mcpUrl,
+        'configCreated' => (bool) ($configState['created'] ?? false),
+        'configUpdated' => (bool) ($configState['updated'] ?? false),
+        'configWouldCreate' => (bool) ($configState['wouldCreate'] ?? false),
+        'configWouldUpdate' => (bool) ($configState['wouldUpdate'] ?? false),
+        'config' => is_array($configState['config'] ?? null) ? $configState['config'] : [],
+    ];
+}
+
+function mcpEnforceHttpRouteMethod(string $route): void
+{
+    $policy = mcpHttpRouteMethodPolicy($route, (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    if (!empty($policy['allowed'])) {
+        return;
+    }
+
+    $allowedMethods = is_array($policy['allowedMethods'] ?? null) ? $policy['allowedMethods'] : ['POST'];
+    header('Allow: ' . implode(', ', $allowedMethods));
+    mcpJsonResponse([
+        'route' => $route,
+        'ok' => false,
+        'error' => 'HTTP method not allowed for this route.',
+        'allowedMethods' => $allowedMethods,
+    ], 405);
+}
+
 function mcpWorkPromptArgs(string $rootDir, string $file, string $style): array
 {
     return [
@@ -67,10 +154,42 @@ function mcpCreateArgs(string $rootDir, array $input): array
     ];
 }
 
-function mcpBuildFileTree(string $dir, string $base): array
+function mcpBuildFileTree(string $dir, string $base, ?array &$budget = null, int $depth = 0): array
 {
+    $budget ??= ['entries' => 0];
+    if ($depth > MCP_FILE_TREE_MAX_DEPTH) {
+        throw new LengthException('File tree exceeds the safe depth limit.');
+    }
+    $baseReal = realpath($base);
+    $dirReal = realpath($dir);
+    if (!is_string($baseReal) || !is_string($dirReal)) {
+        return [];
+    }
+    $basePrefix = rtrim($baseReal, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+    if ($dirReal !== $baseReal && strpos($dirReal, $basePrefix) !== 0) {
+        return [];
+    }
+
     $items = [];
-    $entries = @scandir($dir) ?: [];
+    $directoryHandle = @opendir($dirReal);
+    if (!is_resource($directoryHandle)) {
+        throw new RuntimeException('Could not read a directory while building the file tree.');
+    }
+    $entries = [];
+    try {
+        while (($entry = readdir($directoryHandle)) !== false) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $entries[] = $entry;
+            if (count($entries) > MCP_FILE_TREE_MAX_DIRECTORY_ENTRIES) {
+                throw new LengthException('A directory exceeds the safe entry limit.');
+            }
+        }
+    } finally {
+        closedir($directoryHandle);
+    }
+    sort($entries, SORT_STRING);
 
     foreach ($entries as $entry) {
         if ($entry === '.' || $entry === '..') {
@@ -80,15 +199,23 @@ function mcpBuildFileTree(string $dir, string $base): array
             continue;
         }
 
-        $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
-        $relPath = ltrim(str_replace($base, '', $fullPath), DIRECTORY_SEPARATOR);
+        $budget['entries']++;
+        if ($budget['entries'] > MCP_FILE_TREE_MAX_ENTRIES) {
+            throw new LengthException('File tree exceeds the safe entry limit.');
+        }
+
+        $fullPath = $dirReal . DIRECTORY_SEPARATOR . $entry;
+        if (is_link($fullPath)) {
+            continue;
+        }
+        $relPath = ltrim(substr($fullPath, strlen($baseReal)), DIRECTORY_SEPARATOR);
 
         if (is_dir($fullPath)) {
             $items[] = [
                 'type' => 'directory',
                 'name' => $entry,
                 'path' => $relPath,
-                'children' => mcpBuildFileTree($fullPath, $base),
+                'children' => mcpBuildFileTree($fullPath, $base, $budget, $depth + 1),
             ];
         } elseif (is_file($fullPath)) {
             $items[] = [
@@ -104,7 +231,7 @@ function mcpBuildFileTree(string $dir, string $base): array
     return $items;
 }
 
-function mcpEnsureConfig(string $path, array $tree): array
+function mcpEnsureConfig(string $path, array $tree, bool $persist = true): array
 {
     $treeHash = hash('sha256', json_encode($tree));
     $now = date('c');
@@ -120,8 +247,19 @@ function mcpEnsureConfig(string $path, array $tree): array
         'tree' => $tree,
     ];
 
-    if (file_exists($path)) {
-        $existing = json_decode((string) file_get_contents($path), true) ?: [];
+    if (!is_link($path) && file_exists($path)) {
+        try {
+            $existing = mcpReadJsonFileBounded($path, MCP_CONFIG_MAX_BYTES) ?? [];
+        } catch (LengthException $error) {
+            return [
+                'config' => $config,
+                'created' => false,
+                'updated' => false,
+                'wouldCreate' => false,
+                'wouldUpdate' => false,
+                'error' => 'Existing MCP config exceeds the safe read limit.',
+            ];
+        }
         $config['createdAt'] = $existing['createdAt'] ?? $now;
         if (($existing['treeHash'] ?? null) !== $treeHash) {
             $updated = true;
@@ -132,21 +270,55 @@ function mcpEnsureConfig(string $path, array $tree): array
         $created = true;
     }
 
-    if ($created || $updated) {
+    $wouldCreate = $created;
+    $wouldUpdate = $updated;
+    if ($wouldCreate || $wouldUpdate) {
         $config['updatedAt'] = $now;
         $config['treeHash'] = $treeHash;
         $config['tree'] = $tree;
-        $error = mcpWriteJsonFile($path, $config);
+        if ($persist) {
+            $error = mcpWriteJsonFile($path, $config);
+        }
     } else {
         $config['updatedAt'] = $existing['updatedAt'] ?? $now;
     }
 
     return [
         'config' => $config,
-        'created' => $created,
-        'updated' => $updated,
+        'created' => $persist && $wouldCreate && $error === null,
+        'updated' => $persist && $wouldUpdate && $error === null,
+        'wouldCreate' => $wouldCreate,
+        'wouldUpdate' => $wouldUpdate,
         'error' => $error,
     ];
+}
+
+function mcpReadJsonFileBounded(string $path, int $maxBytes): ?array
+{
+    if (is_link($path) || !is_file($path)) {
+        return null;
+    }
+    $stream = @fopen($path, 'rb');
+    if (!is_resource($stream)) {
+        return null;
+    }
+    try {
+        $stat = fstat($stream);
+        if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+            return null;
+        }
+        $contents = stream_get_contents($stream, max(0, $maxBytes) + 1);
+    } finally {
+        fclose($stream);
+    }
+    if (!is_string($contents)) {
+        return null;
+    }
+    if (strlen($contents) > max(0, $maxBytes)) {
+        throw new LengthException('JSON file exceeds the safe read limit.');
+    }
+    $decoded = json_decode($contents, true);
+    return is_array($decoded) ? $decoded : null;
 }
 
 function mcpJsonError(string $msg, array $extra = [], int $status = 400): void
@@ -166,8 +338,25 @@ function mcpWriteJsonFile(string $path, array $data): ?string
         return 'Failed to create directory.';
     }
 
-    if (file_put_contents($path, $json) === false) {
-        return 'Failed to write file.';
+    if (is_link($path)) {
+        return 'Refusing to read or write a linked metadata file.';
+    }
+
+    $temporaryPath = @tempnam($dir, '.poff-mcp-config-');
+    if (!is_string($temporaryPath) || $temporaryPath === '') {
+        return 'Failed to create temporary file.';
+    }
+    $existingPermissions = is_file($path) ? @fileperms($path) : false;
+    $permissions = is_int($existingPermissions)
+        ? ($existingPermissions & 0666)
+        : (0666 & ~umask());
+    $written = @file_put_contents($temporaryPath, $json, LOCK_EX);
+    $ok = $written === strlen($json)
+        && @chmod($temporaryPath, $permissions)
+        && @rename($temporaryPath, $path);
+    if (!$ok) {
+        @unlink($temporaryPath);
+        return 'Failed to atomically write file.';
     }
 
     return null;
@@ -175,7 +364,6 @@ function mcpWriteJsonFile(string $path, array $data): ?string
 
 function mcpJsonResponse(array $payload, int $status = 200): void
 {
-    http_response_code($status);
     $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     if ($json === false) {
         http_response_code(500);
@@ -185,6 +373,18 @@ function mcpJsonResponse(array $payload, int $status = 200): void
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         exit;
     }
+
+    if (strlen($json) > MCP_JSON_MAX_RESPONSE_BYTES) {
+        http_response_code(413);
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Response exceeds the allowed size.',
+            'maxBytes' => MCP_JSON_MAX_RESPONSE_BYTES,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+
+    http_response_code($status);
     echo $json;
     exit;
 }
@@ -197,30 +397,49 @@ function mcpQueryString(string $key, ?string $default = ''): ?string
     return trim((string) $_GET[$key]);
 }
 
-function mcpReadRequestData(): array
+function mcpDecodeRequestData(string $raw, array $post, int $maxBytes): array
 {
-    $raw = (string) file_get_contents('php://input');
-    $data = $raw !== '' ? json_decode($raw, true) : [];
-    if (!is_array($data) || $data === []) {
-        $data = $_POST;
-    }
-    return is_array($data) ? $data : [];
-}
-
-function mcpReadLimitedRequestData(int $maxBytes): array
-{
-    $raw = file_get_contents('php://input', false, null, 0, max(0, $maxBytes) + 1);
-    if (!is_string($raw)) {
-        return [];
-    }
-    if (strlen($raw) > $maxBytes) {
+    if (strlen($raw) > max(0, $maxBytes)) {
         return ['__poffRequestTooLarge' => true];
     }
     $data = $raw !== '' ? json_decode($raw, true) : [];
     if (!is_array($data) || $data === []) {
-        $data = $_POST;
+        $data = $post;
     }
     return is_array($data) ? $data : [];
+}
+
+function mcpRequireRequestDataWithinLimit(array $data): array
+{
+    if (($data['__poffRequestTooLarge'] ?? false) === true) {
+        mcpJsonResponse(['ok' => false, 'error' => 'Request body exceeds the allowed size.'], 413);
+    }
+
+    return $data;
+}
+
+function mcpReadRequestData(int $maxBytes = 33554432): array
+{
+    $maxBytes = max(0, $maxBytes);
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+    if (!is_string($raw)) {
+        return [];
+    }
+    return mcpRequireRequestDataWithinLimit(
+        mcpDecodeRequestData($raw, is_array($_POST) ? $_POST : [], $maxBytes)
+    );
+}
+
+function mcpReadLimitedRequestData(int $maxBytes): array
+{
+    $maxBytes = max(0, $maxBytes);
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+    if (!is_string($raw)) {
+        return [];
+    }
+    return mcpRequireRequestDataWithinLimit(
+        mcpDecodeRequestData($raw, is_array($_POST) ? $_POST : [], $maxBytes)
+    );
 }
 
 function mcpResolvePathInsideRoot(string $rootDir, string $relativePath): ?string
@@ -230,6 +449,9 @@ function mcpResolvePathInsideRoot(string $rootDir, string $relativePath): ?strin
         return null;
     }
     $trimmed = trim($relativePath, "/\\");
+    if (mcpPathHasSymlinkComponent($base, $trimmed)) {
+        return null;
+    }
     $candidate = $trimmed === ''
         ? $base
         : realpath($base . DIRECTORY_SEPARATOR . $trimmed);
@@ -241,6 +463,31 @@ function mcpResolvePathInsideRoot(string $rootDir, string $relativePath): ?strin
         return null;
     }
     return $candidate;
+}
+
+function mcpPathHasSymlinkComponent(string $rootDir, string $relativePath): bool
+{
+    $base = realpath($rootDir);
+    if (!is_string($base) || !is_dir($base)) {
+        return true;
+    }
+
+    $normalized = str_replace('\\', '/', trim($relativePath, "/\\"));
+    $current = $base;
+    foreach (explode('/', $normalized) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            return true;
+        }
+        $current .= DIRECTORY_SEPARATOR . $segment;
+        if (is_link($current)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 function mcpResolveDirectoryInsideRoot(string $rootDir, string $relativePath): ?string
@@ -259,17 +506,52 @@ function mcpEditorAccessState(string $rootDir, ?string $path = null): array
 {
     $candidateDir = $rootDir;
     if (is_string($path) && trim($path) !== '') {
-        $resolved = mcpResolvePathInsideRoot($rootDir, $path);
-        if (is_string($resolved) && $resolved !== '') {
-            $candidateDir = is_dir($resolved) ? $resolved : dirname($resolved);
+        $normalizedPath = str_replace('\\', '/', trim($path, "/\\"));
+        if (mcpPathHasSymlinkComponent($rootDir, $normalizedPath)) {
+            return [
+                'allowed' => false,
+                'editModeAllowed' => false,
+                'auth' => cmsBuildEditorAuthView($rootDir, false),
+                'error' => 'Invalid target path.',
+            ];
         }
+        $resolved = mcpResolvePathInsideRoot($rootDir, $normalizedPath);
+        if (!is_string($resolved) || $resolved === '') {
+            // Missing leaf is still scoped to its existing parent directory.
+            // This lets routes report "source not found" without permitting
+            // traversal, symlink escapes, or nonexistent parent chains.
+            $parentPath = dirname($normalizedPath);
+            $parentPath = $parentPath === '.' ? '' : $parentPath;
+            $resolved = mcpResolvePathInsideRoot($rootDir, $parentPath);
+            if (!is_string($resolved) || !is_dir($resolved)) {
+                $resolved = null;
+            }
+        }
+        if (!is_string($resolved) || $resolved === '') {
+            return [
+                'allowed' => false,
+                'editModeAllowed' => false,
+                'auth' => cmsBuildEditorAuthView($rootDir, false),
+                'error' => 'Invalid target path.',
+            ];
+        }
+        $candidateDir = is_dir($resolved) ? $resolved : dirname($resolved);
     }
 
     $editModeAllowed = cmsEditModeAllowedForDirectory($candidateDir, $rootDir);
+    $originAllowed = cmsRequestOriginIsAllowed();
+    $scoped = function_exists('mcpStreamableScopedAccess') ? mcpStreamableScopedAccess($rootDir, $path) : null;
+    $authenticated = $scoped ?? cmsIsEditorAuthenticated($rootDir);
+    $authView = $scoped === null ? cmsBuildEditorAuthView($rootDir, $editModeAllowed) : [
+        'configured' => true, 'authenticated' => $scoped, 'editModeAllowed' => $editModeAllowed,
+        'canEdit' => $scoped && $editModeAllowed, 'configPath' => null,
+    ];
     return [
-        'allowed' => $editModeAllowed && cmsIsEditorAuthenticated($rootDir),
+        'allowed' => $originAllowed && $editModeAllowed && $authenticated,
         'editModeAllowed' => $editModeAllowed,
-        'auth' => cmsBuildEditorAuthView($rootDir, $editModeAllowed),
-        'error' => cmsEditorAuthError($rootDir, $editModeAllowed),
+        'auth' => $authView,
+        'error' => $originAllowed
+            ? cmsEditorAuthError($rootDir, $editModeAllowed)
+            : 'Cross-origin request denied.',
     ];
 }

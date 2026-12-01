@@ -57,45 +57,48 @@ function mcpHideMatchingThumbnailEntries(string $folderDir): array
         return ['count' => 0, 'error' => 'Poff config unavailable.'];
     }
 
-    $config = PoffConfig::ensure($folderDir);
-    $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
-    $mainStems = [];
-    foreach ($tree as $item) {
-        if (!is_array($item) || (string) ($item['type'] ?? 'file') === 'folder') {
-            continue;
-        }
-        $stem = strtolower(pathinfo((string) ($item['name'] ?? ''), PATHINFO_FILENAME));
-        if ($stem !== '' && preg_match('/^thumb(?:[._ -]+)?(.+)$/i', $stem) !== 1) {
-            $mainStems[$stem] = true;
-        }
-    }
-
     $count = 0;
-    foreach ($tree as &$item) {
-        if (!is_array($item) || (string) ($item['type'] ?? 'file') === 'folder') {
-            continue;
-        }
-        $stem = strtolower(pathinfo((string) ($item['name'] ?? ''), PATHINFO_FILENAME));
-        if ($stem === '' || preg_match('/^thumb(?:[._ -]+)?(.+)$/i', $stem, $matches) !== 1) {
-            continue;
-        }
-        $mainStem = strtolower(trim((string) ($matches[1] ?? ''), "._- "));
-        if ($mainStem === '' || !isset($mainStems[$mainStem])) {
-            continue;
-        }
-        $item['visible'] = false;
-        $count++;
-    }
-    unset($item);
+    $update = PoffConfig::updateFolderConfig(
+        $folderDir,
+        static function (array $config) use (&$count): array {
+            $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+            $mainStems = [];
+            foreach ($tree as $item) {
+                if (!is_array($item) || (string) ($item['type'] ?? 'file') === 'folder') {
+                    continue;
+                }
+                $stem = strtolower(pathinfo((string) ($item['name'] ?? ''), PATHINFO_FILENAME));
+                if ($stem !== '' && preg_match('/^thumb(?:[._ -]+)?(.+)$/i', $stem) !== 1) {
+                    $mainStems[$stem] = true;
+                }
+            }
 
-    if ($count === 0) {
-        return ['count' => 0, 'error' => null];
-    }
-    $config['tree'] = $tree;
-    $config['treeHash'] = hash('sha256', json_encode($tree));
-    $config['updatedAt'] = date('c');
-    $error = mcpWriteJsonFile(PoffConfig::configPath($folderDir), $config);
-    return ['count' => $count, 'error' => $error];
+            foreach ($tree as &$item) {
+                if (!is_array($item) || (string) ($item['type'] ?? 'file') === 'folder') {
+                    continue;
+                }
+                $stem = strtolower(pathinfo((string) ($item['name'] ?? ''), PATHINFO_FILENAME));
+                if ($stem === '' || preg_match('/^thumb(?:[._ -]+)?(.+)$/i', $stem, $matches) !== 1) {
+                    continue;
+                }
+                $mainStem = strtolower(trim((string) ($matches[1] ?? ''), "._- "));
+                if ($mainStem === '' || !isset($mainStems[$mainStem])) {
+                    continue;
+                }
+                $count++;
+                $item['visible'] = false;
+            }
+            unset($item);
+
+            $config['tree'] = $tree;
+            $config['treeHash'] = hash('sha256', json_encode($tree));
+            $config['updatedAt'] = date('c');
+
+            return ['config' => $config, 'error' => null];
+        }
+    );
+
+    return ['count' => $count, 'error' => $update['error'] ?? null];
 }
 
 function handleBulkConvert(array $opts): array
@@ -127,7 +130,11 @@ function handleBulkConvert(array $opts): array
         return ['route' => 'bulk-convert', 'ok' => false, 'error' => 'Invalid visibility mode.'];
     }
 
-    $folderConfig = class_exists('PoffConfig') ? PoffConfig::ensure($folderDir) : [];
+    try {
+        $folderConfig = class_exists('PoffConfig') ? PoffConfig::ensure($folderDir) : [];
+    } catch (LengthException $exception) {
+        return ['route' => 'bulk-convert', 'ok' => false, 'error' => $exception->getMessage()];
+    }
     $tree = is_array($folderConfig['tree'] ?? null) ? $folderConfig['tree'] : [];
     $generatedNames = [];
     foreach ($tree as $item) {
@@ -136,14 +143,33 @@ function handleBulkConvert(array $opts): array
         }
     }
 
-    $names = array_values(array_filter(
-        scandir($folderDir) ?: [],
-        static fn(string $name): bool => $name !== ''
-            && $name[0] !== '.'
-            && !in_array(strtolower($name), ['poff.config.json', 'poff.config.toon'], true)
-            && is_file($folderDir . DIRECTORY_SEPARATOR . $name)
-            && !isset($generatedNames[$name])
-    ));
+    try {
+        $directory = new FilesystemIterator($folderDir, FilesystemIterator::SKIP_DOTS);
+    } catch (Throwable) {
+        return ['route' => 'bulk-convert', 'ok' => false, 'error' => 'Could not read conversion folder.'];
+    }
+    $entryLimit = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+    $entriesSeen = 0;
+    $names = [];
+    try {
+        foreach ($directory as $fileInfo) {
+            $entriesSeen++;
+            if ($entriesSeen > $entryLimit) {
+                return ['route' => 'bulk-convert', 'ok' => false, 'error' => 'Folder exceeds the bulk conversion entry limit.'];
+            }
+            $name = $fileInfo->getFilename();
+            if ($name === ''
+                || $name[0] === '.'
+                || in_array(strtolower($name), ['poff.config.json', 'poff.config.toon'], true)
+                || !$fileInfo->isFile()
+                || isset($generatedNames[$name])) {
+                continue;
+            }
+            $names[] = $name;
+        }
+    } catch (Throwable) {
+        return ['route' => 'bulk-convert', 'ok' => false, 'error' => 'Could not read conversion folder.'];
+    }
     natcasesort($names);
     $names = array_slice(array_values($names), 0, 100);
 

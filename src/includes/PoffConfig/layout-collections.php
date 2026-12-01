@@ -70,15 +70,25 @@ trait PoffConfigLayoutCollectionHelpers
         if ($root === null) {
             return [];
         }
+        $root = realpath($root);
+        if (!is_string($root) || !is_dir($root)) {
+            return [];
+        }
 
         $currentLayoutDir = realpath($section === 'works' ? self::folderLayoutDir($dir) : $dir);
         $choices = [];
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::SELF_FIRST
+            RecursiveIteratorIterator::SELF_FIRST,
+            RecursiveIteratorIterator::CATCH_GET_CHILD
         );
+        $entriesSeen = 0;
 
         foreach ($iterator as $fileInfo) {
+            $entriesSeen++;
+            if ($entriesSeen > self::MAX_FOLDER_TREE_ITEMS || $iterator->getDepth() > self::MAX_FOLDER_TREE_DEPTH) {
+                return [];
+            }
             if (!$fileInfo->isDir() || $fileInfo->getFilename() !== self::DEFAULT_LAYOUT_FOLDER) {
                 continue;
             }
@@ -103,6 +113,10 @@ trait PoffConfigLayoutCollectionHelpers
         if ($root === null) {
             return null;
         }
+        $root = realpath($root);
+        if (!is_string($root) || !is_dir($root)) {
+            return null;
+        }
 
         $relativeName = str_replace('\\', '/', trim($name, "/\\"));
         if ($relativeName === '' || !str_ends_with($relativeName, '/' . self::DEFAULT_LAYOUT_FOLDER) && $relativeName !== self::DEFAULT_LAYOUT_FOLDER) {
@@ -115,12 +129,12 @@ trait PoffConfigLayoutCollectionHelpers
 
     private static function filesystemLayoutPackageFromDirectory(string $root, string $layoutDir, string $section): ?array
     {
-        if (!is_dir($layoutDir)) {
+        if (!self::layoutDirectoryIsContainedWithoutSymlinks($root, $layoutDir)) {
             return null;
         }
 
-        $templatePath = $layoutDir . DIRECTORY_SEPARATOR . self::LAYOUT_TEMPLATE_FILE;
-        if (!is_file($templatePath)) {
+        $template = self::readSafeLayoutFileContents($layoutDir, self::LAYOUT_TEMPLATE_FILE);
+        if (!is_string($template)) {
             return null;
         }
 
@@ -137,13 +151,39 @@ trait PoffConfigLayoutCollectionHelpers
             'source' => 'collection',
             'section' => $section,
             'directory' => $relativeDirectory,
-            'template' => (string) file_get_contents($templatePath),
+            'template' => $template,
             'css' => self::readOptionalLayoutFile($layoutDir, self::LAYOUT_STYLE_FILE) ?? '',
             'js' => self::readOptionalLayoutFile($layoutDir, self::LAYOUT_SCRIPT_FILE) ?? '',
             'sectionTemplate' => $sectionTemplate,
             'assets' => $assets,
             'files' => $files,
         ];
+    }
+
+    private static function layoutDirectoryIsContainedWithoutSymlinks(string $root, string $layoutDir): bool
+    {
+        $resolvedRoot = realpath($root);
+        $resolvedLayout = realpath($layoutDir);
+        if (!is_string($resolvedRoot) || !is_dir($resolvedRoot)
+            || !is_string($resolvedLayout) || !is_dir($resolvedLayout)) {
+            return false;
+        }
+        $rootPrefix = rtrim($resolvedRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (!str_starts_with($resolvedLayout, $rootPrefix)) {
+            return false;
+        }
+        $relativePath = substr($resolvedLayout, strlen($rootPrefix));
+        $cursor = $resolvedRoot;
+        foreach (explode(DIRECTORY_SEPARATOR, $relativePath) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                return false;
+            }
+            $cursor .= DIRECTORY_SEPARATOR . $segment;
+            if (is_link($cursor)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static function layoutCollectionRoot(string $dir): ?string
@@ -189,7 +229,6 @@ trait PoffConfigLayoutCollectionHelpers
 
     private static function readOptionalLayoutFile(string $layoutDir, string $file): ?string
     {
-        $path = $layoutDir . DIRECTORY_SEPARATOR . $file;
-        return is_file($path) ? (string) file_get_contents($path) : null;
+        return self::readSafeLayoutFileContents($layoutDir, $file);
     }
 }

@@ -9,6 +9,7 @@ require_once __DIR__ . '/../../includes/viewer/render/data.php';
 require_once __DIR__ . '/../helpers.php';
 
 const MCP_PROMPT_HTTP_TIMEOUT_SECONDS = 300;
+const MCP_PROMPT_HTTP_MAX_RESPONSE_BYTES = 16777216;
 
 function mcpPromptResponseCandidates(string $raw): array
 {
@@ -314,8 +315,39 @@ function mcpPromptEnvValue(array $env, string $key): ?string
     return $env[$key] ?? null;
 }
 
+function mcpPromptReadBoundedStream(mixed $stream, int $maxBytes): array
+{
+    if (!is_resource($stream)) {
+        return ['body' => false, 'tooLarge' => false];
+    }
+
+    $body = '';
+    $maxBytes = max(1, $maxBytes);
+    while (!feof($stream)) {
+        $remaining = $maxBytes + 1 - strlen($body);
+        $chunk = fread($stream, min(8192, $remaining));
+        if ($chunk === false) {
+            return ['body' => false, 'tooLarge' => false];
+        }
+        if ($chunk === '') {
+            break;
+        }
+        $body .= $chunk;
+        if (strlen($body) > $maxBytes) {
+            return ['body' => '', 'tooLarge' => true];
+        }
+    }
+
+    return ['body' => $body, 'tooLarge' => false];
+}
+
 function mcpPromptHttpPost(string $url, array $headers, array $payload): array
 {
+    $url = cmsHttpNormalizeEndpoint($url) ?? '';
+    if ($url === '') {
+        return cmsHttpEndpointRejectedResponse();
+    }
+
     $override = $GLOBALS['__poff_mcp_prompt_http_post'] ?? null;
     if (is_callable($override)) {
         $response = $override($url, $headers, $payload);
@@ -334,17 +366,26 @@ function mcpPromptHttpPost(string $url, array $headers, array $payload): array
     }
 
     $headerLines = array_merge(['Content-Type: application/json'], $headers);
+    $payloadJson = json_encode($payload);
     try {
         $context = stream_context_create([
             'http' => [
                 'method' => 'POST',
                 'header' => implode("\r\n", $headerLines),
-                'content' => json_encode($payload),
+                'content' => is_string($payloadJson) ? $payloadJson : '',
                 'timeout' => MCP_PROMPT_HTTP_TIMEOUT_SECONDS,
                 'ignore_errors' => true,
+                'follow_location' => 0,
+                'max_redirects' => 0,
             ],
         ]);
-        $response = @file_get_contents($url, false, $context);
+        unset($http_response_header);
+        $stream = @fopen($url, 'rb', false, $context);
+        $responseHeaders = is_array($http_response_header ?? null) ? $http_response_header : [];
+        $read = mcpPromptReadBoundedStream($stream, MCP_PROMPT_HTTP_MAX_RESPONSE_BYTES);
+        if (is_resource($stream)) {
+            fclose($stream);
+        }
     } finally {
         if ($previousSocketTimeout !== false && function_exists('ini_set')) {
             @ini_set('default_socket_timeout', (string) $previousSocketTimeout);
@@ -352,15 +393,16 @@ function mcpPromptHttpPost(string $url, array $headers, array $payload): array
     }
     $status = 0;
     $statusLine = '';
-    if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $matches)) {
+    if (isset($responseHeaders[0]) && preg_match('/\s(\d{3})\s/', $responseHeaders[0], $matches)) {
         $status = (int) $matches[1];
-        $statusLine = (string) $http_response_header[0];
+        $statusLine = (string) $responseHeaders[0];
     }
     return [
-        'ok' => $response !== false && $status >= 200 && $status < 400,
+        'ok' => !$read['tooLarge'] && $read['body'] !== false && $status >= 200 && $status < 300,
         'status' => $status,
         'statusLine' => $statusLine,
-        'body' => $response !== false ? $response : '',
+        'body' => is_string($read['body']) ? $read['body'] : '',
+        'error' => $read['tooLarge'] ? 'Provider response exceeds the allowed size.' : '',
     ];
 }
 
@@ -758,7 +800,19 @@ function mcpPromptFolderViewData(string $relativePath, string $fullPath, array $
         return [];
     }
 
-    return buildFolderViewerData($relativePath, $fullPath, $config, $rootMeta);
+    $configPath = class_exists('PoffConfig') ? PoffConfig::configPath($fullPath) : '';
+    $configBytes = $configPath !== '' && is_file($configPath)
+        ? (int) (@filesize($configPath) ?: 0)
+        : 0;
+    return buildFolderViewerData(
+        $relativePath,
+        $fullPath,
+        $config,
+        $rootMeta,
+        function_exists('cmsFolderViewerResourceOptions')
+            ? cmsFolderViewerResourceOptions($relativePath, $configBytes)
+            : []
+    );
 }
 
 function mcpPromptTrimText(string $text, int $maxLength = 240): string
@@ -1040,8 +1094,8 @@ function mcpPromptGenerateGemini(array $env, string $model, string $apiKey, stri
             ],
         ],
     ];
-    $url = sprintf('https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s', rawurlencode($usedModel), $key);
-    $response = mcpPromptHttpPost($url, [], $payload);
+    $url = sprintf('https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent', rawurlencode($usedModel));
+    $response = mcpPromptHttpPost($url, ['x-goog-api-key: ' . $key], $payload);
     if (!$response['ok']) {
         return mcpPromptProviderResult('', $usedModel, false, mcpPromptFormatHttpError('Gemini', $response));
     }
@@ -1147,19 +1201,23 @@ function handlePromptTemplate(array $opts): array
         return mcpPromptError('Missing prompt or image.');
     }
 
-    $config = PoffConfig::ensure($targetDir);
-    $configJson = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    $systemPrompt = mcpPromptSystemPrompt();
-    $folderViewData = mcpPromptFolderViewData(
-        (string) $path,
-        $targetDir,
-        $config,
-        [
-            'name' => (string) ($config['folderName'] ?? basename((string) $path)),
-            'title' => (string) ($config['title'] ?? $config['folderName'] ?? basename((string) $path)),
-            'slug' => (string) ($config['slug'] ?? PoffConfig::slugify((string) ($config['folderName'] ?? basename((string) $path)))),
-        ]
-    );
+    try {
+        $config = PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
+        $configJson = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        $systemPrompt = mcpPromptSystemPrompt();
+        $folderViewData = mcpPromptFolderViewData(
+            (string) $path,
+            $targetDir,
+            $config,
+            [
+                'name' => (string) ($config['folderName'] ?? basename((string) $path)),
+                'title' => (string) ($config['title'] ?? $config['folderName'] ?? basename((string) $path)),
+                'slug' => (string) ($config['slug'] ?? PoffConfig::slugify((string) ($config['folderName'] ?? basename((string) $path)))),
+            ]
+        );
+    } catch (LengthException) {
+        return mcpPromptError('Folder context exceeds the safe tree limits.');
+    }
     $promptContext = mcpPromptCompactContext(mcpBuildPromptContext((string) $path, $config, $folderViewData));
     $promptContextJson = json_encode($promptContext, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     $userPrompt = "Config JSON:\n" . $configJson . "\n\nPrompt context JSON:\n" . $promptContextJson . "\n\nUSER: " . $prompt;

@@ -140,7 +140,13 @@ trait PoffConfigLayoutViewHelpers
         $hasLocalWrapperFiles = self::hasWrapperFiles($localLayoutDir);
         if (self::isImplicitDefaultLayoutValue($layout, $section) && !$hasLocalWrapperFiles) {
             $inheritedConfiguredLayout = self::resolveInheritedConfiguredLayout($dir, $section, $fileName !== null);
-            if (is_array($inheritedConfiguredLayout)) $resolved = $inheritedConfiguredLayout;
+            if (is_array($inheritedConfiguredLayout)) {
+                $inheritActualLayout = ($resolved['preset'] ?? '') === 'actual';
+                $resolved = $inheritedConfiguredLayout;
+                if ($inheritActualLayout) {
+                    $resolved['preset'] = 'actual';
+                }
+            }
         }
         $mode = trim((string) ($resolved['mode'] ?? ''));
         $name = trim((string) ($resolved['name'] ?? ''));
@@ -228,21 +234,27 @@ trait PoffConfigLayoutViewHelpers
             $resolved['directory'] = $inheritedLayout['relative'];
         }
 
-        if ($layoutDir !== null && is_dir($layoutDir)) {
+        if ($layoutDir !== null && self::isSafeLayoutDirectory($layoutDir) && is_dir($layoutDir)) {
             $resolved['storage'] = 'filesystem';
             if (in_array($resolved['name'] ?? '', [Worktype::defaultLayoutName(), Worktype::filesystemLayoutName()], true)) {
                 $resolved['mode'] = Worktype::filesystemLayoutName();
                 $resolved['name'] = Worktype::filesystemLayoutName();
             }
 
-            $templatePath = $layoutDir . DIRECTORY_SEPARATOR . self::LAYOUT_TEMPLATE_FILE;
-            if (is_file($templatePath)) $resolved['template'] = self::sanitizeStoredPromptTemplate((string) file_get_contents($templatePath), true);
+            $templateContents = self::readSafeLayoutFileContents($layoutDir, self::LAYOUT_TEMPLATE_FILE);
+            if (is_string($templateContents)) {
+                $resolved['template'] = self::sanitizeStoredPromptTemplate($templateContents, true);
+            }
 
-            $stylePath = $layoutDir . DIRECTORY_SEPARATOR . self::LAYOUT_STYLE_FILE;
-            if (is_file($stylePath)) $resolved['css'] = (string) file_get_contents($stylePath);
+            $styleContents = self::readSafeLayoutFileContents($layoutDir, self::LAYOUT_STYLE_FILE);
+            if (is_string($styleContents)) {
+                $resolved['css'] = $styleContents;
+            }
 
-            $scriptPath = $layoutDir . DIRECTORY_SEPARATOR . self::LAYOUT_SCRIPT_FILE;
-            if (is_file($scriptPath)) $resolved['js'] = (string) file_get_contents($scriptPath);
+            $scriptContents = self::readSafeLayoutFileContents($layoutDir, self::LAYOUT_SCRIPT_FILE);
+            if (is_string($scriptContents)) {
+                $resolved['js'] = $scriptContents;
+            }
             if (array_key_exists('js', $resolved) && trim((string) $resolved['js']) !== '') {
                 $bundleJs = Worktype::layoutBundleAsset(Worktype::defaultLayoutName(), self::LAYOUT_SCRIPT_FILE);
                 if (is_string($bundleJs) && trim($bundleJs) !== '') $resolved['jsInlineAfterHref'] = $bundleJs;
@@ -265,19 +277,22 @@ trait PoffConfigLayoutViewHelpers
 
         $localSectionPath = $localLayoutDir . DIRECTORY_SEPARATOR . $sectionTemplateFile;
         $canUseLocalSectionTemplate = $fileName === null || $hasLocalWrapperFiles;
-        if ($canUseLocalSectionTemplate && is_file($localSectionPath)) {
+        if ($canUseLocalSectionTemplate && self::isSafeLayoutFile($localLayoutDir, $sectionTemplateFile)) {
             $sectionTemplatePath = $localSectionPath;
             $resolved['sectionDirectory'] = $localRelativeDir;
         } elseif ($layoutDir !== null) {
             $layoutSectionPath = $layoutDir . DIRECTORY_SEPARATOR . $sectionTemplateFile;
-            if (is_file($layoutSectionPath)) {
+            if (self::isSafeLayoutFile($layoutDir, $sectionTemplateFile)) {
                 $sectionTemplatePath = $layoutSectionPath;
                 $resolved['sectionDirectory'] = $resolved['directory'];
             }
         }
 
         if (is_string($sectionTemplatePath) && $sectionTemplatePath !== '') {
-            $resolved['sectionTemplate'] = self::sanitizeStoredPromptTemplate((string) file_get_contents($sectionTemplatePath), false);
+            $sectionContents = self::readSafeLayoutFileContents(dirname($sectionTemplatePath), basename($sectionTemplatePath));
+            if (is_string($sectionContents)) {
+                $resolved['sectionTemplate'] = self::sanitizeStoredPromptTemplate($sectionContents, false);
+            }
         } elseif ($section === 'work') {
             $sharedLayout = Worktype::sharedLayoutPackage($section, (string) ($resolved['name'] ?? Worktype::defaultLayoutName()));
             if (is_array($sharedLayout) && isset($sharedLayout['sectionTemplate']) && is_string($sharedLayout['sectionTemplate']) && trim($sharedLayout['sectionTemplate']) !== '') {

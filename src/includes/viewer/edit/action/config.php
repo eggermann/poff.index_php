@@ -7,7 +7,8 @@ function cmsHandleEditConfigAction(array $ctx): void
         $ctx['subjectType'],
         $ctx['targetDir'],
         $ctx['targetFile'],
-        $ctx['folderViewData']
+        $ctx['folderViewData'],
+        $ctx['rootDir']
     );
 
     cmsJsonResponse([

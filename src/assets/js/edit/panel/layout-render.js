@@ -102,6 +102,7 @@ function renderLayoutEditorFields({ sectionWasLocal, sectionName, sectionTemplat
                 </div>
                 <div>
                     <label class="edit-label" for="edit-layout-primary-js">Layout JS</label>
+                    <div class="small-note">Saved JavaScript runs on public pages with this Node's browser permissions. Review before saving.</div>
                     <textarea class="form-textarea" id="edit-layout-primary-js" name="layout_primary_js"></textarea>
                 </div>
             </div>

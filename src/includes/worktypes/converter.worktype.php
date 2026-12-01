@@ -5,14 +5,14 @@ return [
         'name' => 'Converter',
         'accepts' => ['image/tiff', 'image/*'],
         'outputs' => ['image/webp', 'image/jpeg', 'image/png'],
+        'formats' => ['webp', 'jpeg', 'png'],
         'engine' => 'imagemagick',
-        'templateFolder' => '.layout/converters/default',
+        'description' => 'Converts incoming files into browser-readable PageOff Works.',
         'defaults' => [
-            'quality' => 82,
+            'quality' => 'default',
             'format' => 'webp',
-            'resize' => null,
-            'stripMetadata' => true,
-            'background' => 'white',
+            'saveMode' => 'new-hidden-work',
+            'hiddenByDefault' => true,
         ],
         'ui' => [
             'quality' => [
@@ -24,6 +24,11 @@ return [
                 'type' => 'select',
                 'label' => 'Output format',
                 'options' => ['webp', 'jpeg', 'png'],
+            ],
+            'saveMode' => [
+                'type' => 'select',
+                'label' => 'Save mode',
+                'options' => ['new-hidden-work', 'temporary-preview-only'],
             ],
         ],
     ],

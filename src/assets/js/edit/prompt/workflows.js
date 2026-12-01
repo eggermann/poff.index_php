@@ -5,7 +5,7 @@ import { readPromptEditorDraft } from './draft.js';
 import { summarizePromptError, summarizePromptRequest, summarizePromptResponse } from './summary.js';
 import { debugPromptLog } from './log.js';
 import { materializeWorkFields } from '../work-fields.js';
-import { buildPromptLayoutPayload } from './layout-payload.js';
+import { buildPromptLayoutPayload, separatePromptGeneratedScript } from './layout-payload.js';
 import { appendStreamingChunk, beginStreaming, finishStreaming, stopStreaming } from './stream.js';
 
 export function buildPromptResetSavePayload(path, layoutPayload) {
@@ -47,6 +47,7 @@ export function createPromptWindowWorkflows({
     updatePromptEditorFields,
     syncWorkFieldEditors,
     focusPromptTemplateField,
+    focusPromptScriptField,
     reloadViewer,
     state,
     stream,
@@ -262,6 +263,7 @@ export function createPromptWindowWorkflows({
             const nextCss = typeof response.css === 'string' ? response.css : null;
             const nextJs = typeof response.js === 'string' ? response.js : null;
             const isLayoutTarget = !!selection.isLayout;
+            const promptScript = separatePromptGeneratedScript(isLayoutTarget, nextJs);
             const currentConfig = getConfig ? getConfig() : null;
             const layoutSectionKey = isLayoutTarget
                 ? ((selection?.previewIsFile || selection?.layoutIsFile) ? 'work.hbs' : 'works.hbs')
@@ -346,7 +348,7 @@ export function createPromptWindowWorkflows({
                 nextWork,
                 isLayoutTarget,
                 nextCss,
-                nextJs,
+                nextJs: promptScript.editorScript,
             });
             syncWorkFieldEditors(nextWork);
             focusPromptTemplateField(isLayoutTarget);
@@ -378,7 +380,7 @@ export function createPromptWindowWorkflows({
                 responseWorkTemplate,
                 responseWorksTemplate,
                 nextCss,
-                nextJs,
+                nextJs: promptScript.saveScript,
                 nextLayoutValue,
                 responseModel: response.model || '',
                 layoutPreset: effectiveLayoutPreset,
@@ -411,11 +413,15 @@ export function createPromptWindowWorkflows({
             if (persistedWork && Object.keys(persistedWork).length) extra.push(`work: ${Object.keys(persistedWork).join(', ')}`);
             if (nextLayoutValue) extra.push('layout');
             if (isLayoutTarget && nextCss !== null) extra.push('css');
-            if (isLayoutTarget && nextJs !== null) extra.push('js');
+            if (promptScript.requiresReview) extra.push('JavaScript pending review');
             const summaryText = `Saved ${templateText.length} ${isLayoutTarget ? 'layout ' : ''}HBS chars via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}${extra.length ? ` · updated ${extra.join('; ')}` : ''}`;
             renderSummary(summaryText);
             clearAttachment();
             reloadViewer();
+            if (promptScript.requiresReview) {
+                focusPromptScriptField();
+                setPromptStatus('Layout saved. AI JavaScript is shown for review but was not saved or activated. Use Save Layout after reviewing it.', true);
+            }
         } catch (err) {
             settled = true;
             stopStreaming(stream);
@@ -470,6 +476,7 @@ export function createPromptWindowWorkflows({
             const restoredWork = snapshot.workSnapshot && typeof snapshot.workSnapshot === 'object'
                 ? snapshot.workSnapshot
                 : {};
+            const promptScript = separatePromptGeneratedScript(isLayoutTarget, typeof snapshot.js === 'string' ? snapshot.js : null);
 
             updatePromptEditorFields({
                 templateText,
@@ -478,7 +485,7 @@ export function createPromptWindowWorkflows({
                 nextWork: restoredWork,
                 isLayoutTarget,
                 nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
-                nextJs: typeof snapshot.js === 'string' ? snapshot.js : null,
+                nextJs: promptScript.editorScript,
             });
             renderContext();
             const selection = currentSelection({ path: state.activePath, previewPath: state.activePath, previewIsFile: false, isLayout: isLayoutTarget });
@@ -489,7 +496,7 @@ export function createPromptWindowWorkflows({
                 drawerForm,
                 templateText,
                 nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
-                nextJs: typeof snapshot.js === 'string' ? snapshot.js : null,
+                nextJs: promptScript.saveScript,
                 layoutPreset: isLayoutTarget ? forceLayoutPromptToCustom() : getLayoutPreset(),
             });
             const savePayload = {
@@ -505,8 +512,13 @@ export function createPromptWindowWorkflows({
             await saveConfig(savePayload, statusEl);
             renderSummary(`Restored ${isLayoutTarget ? 'layout' : 'template'} from assistant stage.`);
             reloadViewer();
-            focusPromptTemplateField(isLayoutTarget);
-            setPromptStatus('Restored template from assistant stage.', true);
+            if (promptScript.requiresReview) {
+                focusPromptScriptField();
+                setPromptStatus('Restored layout. AI JavaScript is shown for review but was not saved or activated. Use Save Layout after reviewing it.', true);
+            } else {
+                focusPromptTemplateField(isLayoutTarget);
+                setPromptStatus('Restored template from assistant stage.', true);
+            }
             return true;
         },
     };

@@ -8,14 +8,25 @@ function isNewerFile(localModifiedSeconds, remoteModifiedSeconds) {
 
 const converterDirectory = 'worktypes/templates/converter';
 const releaseProfileImage = '.layout/poff.profile.jpg';
-const protectedNames = new Set(['index.php', 'poff.node.json', 'poff.config.json', 'poff.config.toon', 'node_modules']);
+const protectedNames = new Set([
+    'index.php',
+    'poff.node.json',
+    'poff.config.json',
+    'poff.config.toon',
+    'auth.config.php',
+    '.poff-auth.php',
+    'node_modules',
+]);
 
 function isDeployableContent(relativePath) {
     if (relativePath === converterDirectory || relativePath.startsWith(converterDirectory + '/')) {
         return false;
     }
+    if (relativePath === '.htaccess') {
+        return true;
+    }
     return relativePath.split('/').every(part =>
-        (!part.startsWith('.') || part === '.layout') && !protectedNames.has(part)
+        (!part.startsWith('.') || part === '.layout') && !protectedNames.has(part.toLowerCase())
     );
 }
 
@@ -47,6 +58,14 @@ function releaseFiles(root) {
     if (fs.lstatSync(profile, { throwIfNoEntry: false })?.isFile()
         && fs.realpathSync(profile) === path.join(fs.realpathSync(root), releaseProfileImage)) {
         files.push(releaseProfileImage);
+    }
+    const nodePolicy = path.join(root, '.htaccess');
+    const nodePolicyStat = fs.lstatSync(nodePolicy, { throwIfNoEntry: false });
+    if (nodePolicyStat?.isSymbolicLink()) {
+        throw new Error('Node access policy must not be a symlink.');
+    }
+    if (nodePolicyStat?.isFile()) {
+        files.push('.htaccess');
     }
     return files.sort();
 }

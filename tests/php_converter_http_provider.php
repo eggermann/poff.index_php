@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/includes/functions.php';
 require_once __DIR__ . '/../src/includes/MediaType.php';
 require_once __DIR__ . '/../src/includes/Worktype.php';
 require_once __DIR__ . '/../src/includes/PoffConfig.php';
+require_once __DIR__ . '/../src/includes/NodeIdentity.php';
 require_once __DIR__ . '/../src/includes/Converter.php';
 require_once __DIR__ . '/../src/mcp/helpers.php';
 require_once __DIR__ . '/../src/mcp/routes/converter-network.php';
@@ -25,7 +26,7 @@ if ($root === '' || !is_dir($root)) {
 $payload = mcpReadLimitedRequestData(Converter::MAX_REMOTE_REQUEST_BYTES);
 if (($_GET['route'] ?? '') === 'converter-offers') {
     $url = 'http://' . $_SERVER['HTTP_HOST'] . '/worktypes/templates/converter/convert-text-editor/converter.php';
-    $result = handleConverterOffers(['rootDir' => $root, 'input' => $payload, 'nodeUrl' => $url, 'nodeId' => 'test-provider']);
+    $result = handleConverterOffers(['rootDir' => $root, 'input' => $payload, 'nodeUrl' => $url]);
 } elseif (($_GET['route'] ?? '') === 'convert-offered') {
     $result = handleConvertOffered(['rootDir' => $root, 'payload' => $payload]);
 } else {

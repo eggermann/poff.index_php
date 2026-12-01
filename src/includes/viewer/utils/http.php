@@ -1,5 +1,9 @@
 <?php
 
+if (!defined('CMS_HTTP_MAX_RESPONSE_BYTES')) {
+    define('CMS_HTTP_MAX_RESPONSE_BYTES', 16777216);
+}
+
 function cmsHttpOverrideResponse(string $globalKey, mixed ...$args): ?array
 {
     $override = $GLOBALS[$globalKey] ?? null;
@@ -21,6 +25,30 @@ function cmsHttpRestoreTimeout(string|false $previous): void
     if ($previous !== false && function_exists('ini_set')) @ini_set('default_socket_timeout', (string) $previous);
 }
 
+function cmsHttpNormalizeEndpoint(string $url): ?string
+{
+    $url = trim($url);
+    $parts = parse_url($url);
+    if (!is_array($parts)
+        || !in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+        || trim((string) ($parts['host'] ?? '')) === '') {
+        return null;
+    }
+
+    return $url;
+}
+
+function cmsHttpEndpointRejectedResponse(): array
+{
+    return [
+        'ok' => false,
+        'status' => 0,
+        'statusLine' => '',
+        'body' => '',
+        'error' => 'Only HTTP and HTTPS endpoints are allowed.',
+    ];
+}
+
 function cmsHttpStatusFromResponseHeaders(?array $headers): array
 {
     $statusLine = (string) ($headers[0] ?? '');
@@ -28,40 +56,80 @@ function cmsHttpStatusFromResponseHeaders(?array $headers): array
     return [$status, $statusLine];
 }
 
+function cmsHttpReadBoundedStream(string $url, mixed $context, int $maxBytes): array
+{
+    unset($http_response_header);
+    $stream = @fopen($url, 'rb', false, $context);
+    $headers = is_array($http_response_header ?? null) ? $http_response_header : [];
+    if (!is_resource($stream)) {
+        return ['body' => false, 'headers' => $headers, 'tooLarge' => false];
+    }
+
+    $body = '';
+    $maxBytes = max(1, $maxBytes);
+    while (!feof($stream)) {
+        $remaining = $maxBytes + 1 - strlen($body);
+        $chunk = fread($stream, min(8192, $remaining));
+        if ($chunk === false) {
+            fclose($stream);
+            return ['body' => false, 'headers' => $headers, 'tooLarge' => false];
+        }
+        if ($chunk === '') {
+            break;
+        }
+        $body .= $chunk;
+        if (strlen($body) > $maxBytes) {
+            fclose($stream);
+            return ['body' => '', 'headers' => $headers, 'tooLarge' => true];
+        }
+    }
+
+    fclose($stream);
+    return ['body' => $body, 'headers' => $headers, 'tooLarge' => false];
+}
+
 function cmsHttpPost(string $url, array $headers, array $payload): array
 {
+    $url = cmsHttpNormalizeEndpoint($url) ?? '';
+    if ($url === '') return cmsHttpEndpointRejectedResponse();
     $override = cmsHttpOverrideResponse('__poff_prompt_http_post', $url, $headers, $payload);
     if ($override !== null) return $override;
     $previousSocketTimeout = cmsHttpPrepareTimeout();
 
     $headerLines = array_merge(['Content-Type: application/json'], $headers);
+    $payloadJson = json_encode($payload);
     try {
         $context = stream_context_create([
             'http' => [
                 'method' => 'POST',
                 'header' => implode("\r\n", $headerLines),
-                'content' => json_encode($payload),
+                'content' => is_string($payloadJson) ? $payloadJson : '',
                 'timeout' => CMS_HTTP_TIMEOUT_SECONDS,
                 'ignore_errors' => true,
+                'follow_location' => 0,
+                'max_redirects' => 0,
             ],
         ]);
-        $response = @file_get_contents($url, false, $context);
+        $read = cmsHttpReadBoundedStream($url, $context, CMS_HTTP_MAX_RESPONSE_BYTES);
     } finally {
         cmsHttpRestoreTimeout($previousSocketTimeout);
     }
 
-    [$status, $statusLine] = cmsHttpStatusFromResponseHeaders($http_response_header ?? null);
+    [$status, $statusLine] = cmsHttpStatusFromResponseHeaders($read['headers']);
 
     return [
-        'ok' => $response !== false && $status >= 200 && $status < 400,
+        'ok' => !$read['tooLarge'] && $read['body'] !== false && $status >= 200 && $status < 300,
         'status' => $status,
         'statusLine' => $statusLine,
-        'body' => $response !== false ? $response : '',
+        'body' => is_string($read['body']) ? $read['body'] : '',
+        'error' => $read['tooLarge'] ? 'Provider response exceeds the allowed size.' : '',
     ];
 }
 
 function cmsHttpGet(string $url, array $headers = []): array
 {
+    $url = cmsHttpNormalizeEndpoint($url) ?? '';
+    if ($url === '') return cmsHttpEndpointRejectedResponse();
     $override = cmsHttpOverrideResponse('__poff_prompt_http_get', $url, $headers);
     if ($override !== null) return $override;
     $previousSocketTimeout = cmsHttpPrepareTimeout();
@@ -72,15 +140,25 @@ function cmsHttpGet(string $url, array $headers = []): array
             if ($curl === false) return ['ok' => false, 'status' => 0, 'statusLine' => '', 'body' => ''];
 
             $responseBody = '';
+            $tooLarge = false;
             $status = 0;
             $statusLine = '';
             curl_setopt_array($curl, [
                 CURLOPT_HTTPGET => true,
                 CURLOPT_HTTPHEADER => $headers,
-                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_RETURNTRANSFER => false,
                 CURLOPT_HEADER => false,
                 CURLOPT_TIMEOUT => CMS_HTTP_TIMEOUT_SECONDS,
-                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_MAXREDIRS => 0,
+                CURLOPT_WRITEFUNCTION => function ($curlHandle, $chunk) use (&$responseBody, &$tooLarge) {
+                    if (strlen($responseBody) + strlen($chunk) > CMS_HTTP_MAX_RESPONSE_BYTES) {
+                        $tooLarge = true;
+                        return 0;
+                    }
+                    $responseBody .= $chunk;
+                    return strlen($chunk);
+                },
                 CURLOPT_HEADERFUNCTION => function ($curlHandle, $headerLine) use (&$status, &$statusLine) {
                     $trimmed = trim($headerLine);
                     if ($trimmed !== '' && preg_match('/^HTTP\/\S+\s+(\d{3})\s*(.*)$/i', $trimmed, $matches)) {
@@ -92,9 +170,6 @@ function cmsHttpGet(string $url, array $headers = []): array
             ]);
 
             $result = curl_exec($curl);
-            if (is_string($result)) {
-                $responseBody = $result;
-            }
             if ($status === 0) {
                 $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
             }
@@ -105,11 +180,11 @@ function cmsHttpGet(string $url, array $headers = []): array
             curl_close($curl);
 
             return [
-                'ok' => $result !== false && $status >= 200 && $status < 400,
+                'ok' => $result !== false && !$tooLarge && $status >= 200 && $status < 300,
                 'status' => $status,
                 'statusLine' => $statusLine,
                 'body' => $responseBody,
-                'error' => $error,
+                'error' => $tooLarge ? 'Provider response exceeds the allowed size.' : $error,
             ];
         }
 
@@ -119,30 +194,61 @@ function cmsHttpGet(string $url, array $headers = []): array
                 'header' => implode("\r\n", $headers),
                 'timeout' => CMS_HTTP_TIMEOUT_SECONDS,
                 'ignore_errors' => true,
+                'follow_location' => 0,
+                'max_redirects' => 0,
             ],
         ]);
-        $response = @file_get_contents($url, false, $context);
-        [$status, $statusLine] = cmsHttpStatusFromResponseHeaders($http_response_header ?? null);
+        $read = cmsHttpReadBoundedStream($url, $context, CMS_HTTP_MAX_RESPONSE_BYTES);
+        [$status, $statusLine] = cmsHttpStatusFromResponseHeaders($read['headers']);
 
         return [
-            'ok' => $response !== false && $status >= 200 && $status < 400,
+            'ok' => !$read['tooLarge'] && $read['body'] !== false && $status >= 200 && $status < 300,
             'status' => $status,
             'statusLine' => $statusLine,
-            'body' => $response !== false ? $response : '',
+            'body' => is_string($read['body']) ? $read['body'] : '',
+            'error' => $read['tooLarge'] ? 'Provider response exceeds the allowed size.' : '',
         ];
     } finally {
         cmsHttpRestoreTimeout($previousSocketTimeout);
     }
 }
 
+function cmsHttpGetPublic(string $url, array $headers = [], int $maxResponseBytes = 8388608): array
+{
+    $override = cmsHttpOverrideResponse('__poff_public_http_get', $url, $headers, $maxResponseBytes);
+    if ($override !== null) return $override;
+
+    require_once __DIR__ . '/../../Converter.php';
+    $response = Converter::httpRequestPinned(
+        'GET',
+        $url,
+        null,
+        $headers,
+        10,
+        max(1, $maxResponseBytes)
+    );
+
+    $status = (int) ($response['status'] ?? 0);
+    return [
+        'ok' => (bool) ($response['ok'] ?? false),
+        'status' => $status,
+        'statusLine' => 'HTTP ' . $status,
+        'body' => (string) ($response['body'] ?? ''),
+        'error' => (string) ($response['error'] ?? ''),
+    ];
+}
+
 function cmsHttpPostStream(string $url, array $headers, array $payload, ?callable $onChunk = null): array
 {
+    $url = cmsHttpNormalizeEndpoint($url) ?? '';
+    if ($url === '') return cmsHttpEndpointRejectedResponse();
     $override = cmsHttpOverrideResponse('__poff_prompt_http_post_stream', $url, $headers, $payload, $onChunk);
     if ($override !== null) return $override;
     $previousSocketTimeout = cmsHttpPrepareTimeout();
 
     $headerLines = array_merge(['Content-Type: application/json'], $headers);
     $responseBody = '';
+    $tooLarge = false;
     $status = 0;
     $statusLine = '';
     try {
@@ -163,8 +269,13 @@ function cmsHttpPostStream(string $url, array $headers, array $payload, ?callabl
             CURLOPT_RETURNTRANSFER => false,
             CURLOPT_HEADER => false,
             CURLOPT_TIMEOUT => CMS_HTTP_TIMEOUT_SECONDS,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_WRITEFUNCTION => function ($curlHandle, $chunk) use (&$responseBody, $onChunk) {
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_MAXREDIRS => 0,
+            CURLOPT_WRITEFUNCTION => function ($curlHandle, $chunk) use (&$responseBody, &$tooLarge, $onChunk) {
+                if (strlen($responseBody) + strlen($chunk) > CMS_HTTP_MAX_RESPONSE_BYTES) {
+                    $tooLarge = true;
+                    return 0;
+                }
                 $responseBody .= $chunk;
                 if (is_callable($onChunk)) {
                     $onChunk($chunk);
@@ -192,11 +303,11 @@ function cmsHttpPostStream(string $url, array $headers, array $payload, ?callabl
         curl_close($curl);
 
         return [
-            'ok' => $ok !== false && $status >= 200 && $status < 400,
+            'ok' => $ok !== false && !$tooLarge && $status >= 200 && $status < 300,
             'status' => $status,
             'statusLine' => $statusLine,
             'body' => $responseBody,
-            'error' => $error,
+            'error' => $tooLarge ? 'Provider response exceeds the allowed size.' : $error,
         ];
     } finally {
         cmsHttpRestoreTimeout($previousSocketTimeout);
@@ -205,18 +316,47 @@ function cmsHttpPostStream(string $url, array $headers, array $payload, ?callabl
 
 function cmsPromptDebugCapture(string $rootDir, array $entry): string
 {
-    $baseDir = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'poff-prompt-debug';
-    if (!is_dir($baseDir)) {
-        @mkdir($baseDir, 0755, true);
+    $rootIdentity = realpath($rootDir) ?: $rootDir;
+    $rootKey = substr(hash('sha256', $rootIdentity), 0, 16);
+    $baseDir = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'poff-prompt-debug-' . $rootKey;
+    if (is_link($baseDir)) {
+        return '';
+    }
+    if (!is_dir($baseDir) && !@mkdir($baseDir, 0700)) {
+        return '';
+    }
+    if (!is_dir($baseDir) || is_link($baseDir) || !@chmod($baseDir, 0700)) {
+        return '';
     }
 
     $workspace = basename(rtrim($rootDir, DIRECTORY_SEPARATOR));
     $workspace = preg_replace('/[^a-z0-9._-]+/i', '-', (string) $workspace) ?: 'workspace';
     $targetPath = $baseDir . DIRECTORY_SEPARATOR . $workspace . '-last-local-prompt.json';
     $entry['capturedAt'] = date('c');
-    @file_put_contents($targetPath, json_encode($entry, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    $encoded = json_encode($entry, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    if (!is_string($encoded)) {
+        return '';
+    }
 
-    return $targetPath;
+    $temporaryPath = @tempnam($baseDir, '.prompt-');
+    if (!is_string($temporaryPath) || $temporaryPath === '') {
+        return '';
+    }
+    try {
+        if (realpath(dirname($temporaryPath)) !== realpath($baseDir)
+            || !@chmod($temporaryPath, 0600)
+            || @file_put_contents($temporaryPath, $encoded, LOCK_EX) !== strlen($encoded)
+            || !@rename($temporaryPath, $targetPath)) {
+            return '';
+        }
+        @chmod($targetPath, 0600);
+        return $targetPath;
+    } finally {
+        if (is_file($temporaryPath)) {
+            @unlink($temporaryPath);
+        }
+    }
+
 }
 
 function cmsPromptNormalizeErrorText(string $text): string

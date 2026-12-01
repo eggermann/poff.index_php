@@ -320,8 +320,11 @@ function cmsRemoteAbsoluteUrl(string $baseUrl, string $value): string
 function cmsSanitizeRemoteRenderedHtml(string $html): string
 {
     $html = trim($html);
-    if ($html === '' || !class_exists('DOMDocument') || !class_exists('DOMXPath')) {
+    if ($html === '') {
         return $html;
+    }
+    if (!class_exists('DOMDocument') || !class_exists('DOMXPath')) {
+        return '';
     }
 
     $previous = libxml_use_internal_errors(true);
@@ -331,17 +334,27 @@ function cmsSanitizeRemoteRenderedHtml(string $html): string
             '<?xml encoding="UTF-8"><!doctype html><html><body>' . $html . '</body></html>',
             LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD
         )) {
-            return $html;
+            return '';
         }
 
         $xpath = new DOMXPath($document);
-        foreach (['script', 'object', 'embed'] as $tagName) {
+        foreach (['script', 'object', 'embed', 'base', 'meta', 'form', 'button', 'input', 'select', 'option', 'textarea'] as $tagName) {
             $nodes = $document->getElementsByTagName($tagName);
             for ($index = $nodes->length - 1; $index >= 0; $index--) {
                 $node = $nodes->item($index);
                 if ($node instanceof DOMNode && $node->parentNode instanceof DOMNode) {
                     $node->parentNode->removeChild($node);
                 }
+            }
+        }
+
+        foreach ($document->getElementsByTagName('iframe') as $iframe) {
+            if (!($iframe instanceof DOMElement)) {
+                continue;
+            }
+            $iframe->setAttribute('sandbox', '');
+            foreach (['allow', 'allowfullscreen', 'allowpaymentrequest', 'credentialless'] as $attributeName) {
+                $iframe->removeAttribute($attributeName);
             }
         }
 
@@ -353,11 +366,16 @@ function cmsSanitizeRemoteRenderedHtml(string $html): string
             foreach ($node->attributes as $attribute) {
                 $name = strtolower((string) $attribute->name);
                 $value = trim((string) $attribute->value);
+                if ($name === 'srcdoc') {
+                    $removeAttributes[] = $attribute->name;
+                    continue;
+                }
                 if (str_starts_with($name, 'on')) {
                     $removeAttributes[] = $attribute->name;
                     continue;
                 }
-                if (in_array($name, ['href', 'src', 'poster', 'xlink:href'], true) && preg_match('/^\s*javascript:/i', $value) === 1) {
+                if (in_array($name, ['href', 'src', 'poster', 'xlink:href', 'action', 'formaction'], true)
+                    && preg_match('/^\s*javascript:/i', $value) === 1) {
                     $removeAttributes[] = $attribute->name;
                 }
             }

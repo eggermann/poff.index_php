@@ -47,7 +47,8 @@ function cmsEditPromptRunLocal(array $request): array
         $response = cmsHttpPostStream($endpoint, [], $payload, $request['streamChunkParser']);
         if (!$response['ok']) {
             $debugPath = cmsPromptDebugCapture($request['rootDir'], array_merge($debugEntry, ['failure' => 'http', 'response' => $response]));
-            cmsPromptSendSseEvent('final', ['allowed' => true, 'error' => cmsFormatPromptHttpError('Local endpoint', $response) . ' Debug saved to ' . $debugPath . '.']);
+            $debugHint = $debugPath !== '' ? ' Debug saved to ' . $debugPath . '.' : ' Debug capture unavailable.';
+            cmsPromptSendSseEvent('final', ['allowed' => true, 'error' => cmsFormatPromptHttpError('Local endpoint', $response) . $debugHint]);
             exit;
         }
         return ['template' => $request['streamTemplate'], 'usedModel' => $usedModel, 'modelReturnedReasoningOnly' => false];
@@ -55,14 +56,16 @@ function cmsEditPromptRunLocal(array $request): array
     $response = cmsHttpPost($endpoint, [], $payload);
     if (!$response['ok']) {
         $debugPath = cmsPromptDebugCapture($request['rootDir'], array_merge($debugEntry, ['failure' => 'http', 'response' => $response]));
-        cmsJsonResponse(['allowed' => true, 'error' => cmsFormatPromptHttpError('Local endpoint', $response) . ' Debug saved to ' . $debugPath . '.']);
+        $debugHint = $debugPath !== '' ? ' Debug saved to ' . $debugPath . '.' : ' Debug capture unavailable.';
+        cmsJsonResponse(['allowed' => true, 'error' => cmsFormatPromptHttpError('Local endpoint', $response) . $debugHint]);
     }
     $decoded = json_decode($response['body'], true);
     $template = '';
     $modelReturnedReasoningOnly = false;
     if ($promptIsOpenAiCompatible && !is_array($decoded)) {
         $debugPath = cmsPromptDebugCapture($request['rootDir'], array_merge($debugEntry, ['failure' => 'invalid_json_envelope', 'response' => $response]));
-        cmsJsonResponse(['allowed' => true, 'error' => 'Local endpoint returned an invalid JSON chat envelope. Debug saved to ' . $debugPath . '.'], 502);
+        $debugHint = $debugPath !== '' ? ' Debug saved to ' . $debugPath . '.' : ' Debug capture unavailable.';
+        cmsJsonResponse(['allowed' => true, 'error' => 'Local endpoint returned an invalid JSON chat envelope.' . $debugHint], 502);
     }
     if (is_array($decoded)) {
         $message = $decoded['choices'][0]['message'] ?? null;

@@ -42,13 +42,14 @@ function handleEditConfig(array $opts): array
         return array_merge(['route' => 'edit-config'], $access);
     }
 
-    $config = PoffConfig::ensure($targetDir);
     $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-
     if ($method === 'POST') {
         $data = mcpReadRequestData();
         $payload = mcpParseEditConfigPayload($data);
-        $result = mcpApplyEditConfigPayload($config, $payload, $targetDir);
+        $result = PoffConfig::updateFolderConfig(
+            $targetDir,
+            static fn(array $config): array => mcpApplyEditConfigPayload($config, $payload, $targetDir)
+        );
 
         if ($result['error'] !== null) {
             return [
@@ -59,24 +60,15 @@ function handleEditConfig(array $opts): array
         }
 
         $config = $result['config'];
-        $configPath = PoffConfig::configPath($targetDir);
-        $writeError = mcpWriteJsonFile($configPath, $config);
-        if ($writeError !== null) {
-            return [
-                'route' => 'edit-config',
-                'allowed' => true,
-                'error' => $writeError,
-            ];
-        }
-
         return [
             'route' => 'edit-config',
             'allowed' => true,
             'saved' => true,
-            'config' => PoffConfig::hydrateConfigLayout($config, $targetDir),
+            'config' => $config,
         ];
     }
 
+    $config = PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
     return [
         'route' => 'edit-config',
         'allowed' => true,

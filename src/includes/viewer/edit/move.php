@@ -77,37 +77,46 @@ function cmsMoveApplyTreeMetadata(string $destinationParent, string $newName, st
         return true;
     }
 
-    PoffConfig::ensure($destinationParent);
-    $destinationConfig = json_decode((string) @file_get_contents(PoffConfig::configPath($destinationParent)), true);
-    if (!is_array($destinationConfig)) {
-        return false;
-    }
-    $tree = is_array($destinationConfig['tree'] ?? null) ? $destinationConfig['tree'] : [];
-    $matchIndex = null;
-    foreach ($tree as $index => $item) {
-        if (is_array($item) && (string) ($item['name'] ?? '') === $newName) {
-            $matchIndex = $index;
-            break;
-        }
-    }
-    if ($matchIndex === null) {
-        return false;
-    }
+    $configPath = PoffConfig::configPath($destinationParent);
+    $update = PoffConfig::updateFolderConfig(
+        $destinationParent,
+        static function (array $destinationConfig) use ($configPath, $newName, $sourceName, $sourceEntry): array {
+            $tree = is_array($destinationConfig['tree'] ?? null) ? $destinationConfig['tree'] : [];
+            $matchIndex = null;
+            foreach ($tree as $index => $item) {
+                if (is_array($item) && (string) ($item['name'] ?? '') === $newName) {
+                    $matchIndex = $index;
+                    break;
+                }
+            }
+            if ($matchIndex === null) {
+                return ['config' => $destinationConfig, 'error' => 'Moved Work is missing from destination tree.'];
+            }
 
-    $physicalFields = ['name', 'type', 'path', 'modifiedAt'];
-    foreach ($sourceEntry as $key => $value) {
-        if (!in_array($key, $physicalFields, true)) {
-            $tree[$matchIndex][$key] = $value;
-        }
-    }
-    if ((string) ($sourceEntry['slug'] ?? '') === PoffConfig::slugify($sourceName)) {
-        $tree[$matchIndex]['slug'] = PoffConfig::slugify($newName);
-    }
+            $physicalFields = ['name', 'type', 'path', 'modifiedAt'];
+            foreach ($sourceEntry as $key => $value) {
+                if (!in_array($key, $physicalFields, true)) {
+                    $tree[$matchIndex][$key] = $value;
+                }
+            }
+            if ((string) ($sourceEntry['slug'] ?? '') === PoffConfig::slugify($sourceName)) {
+                $tree[$matchIndex]['slug'] = PoffConfig::slugify($newName);
+            }
 
-    $destinationConfig['tree'] = $tree;
-    $destinationConfig['treeHash'] = hash('sha256', json_encode($tree));
-    $destinationConfig['updatedAt'] = date('c');
-    return cmsMoveWriteConfig(PoffConfig::configPath($destinationParent), $destinationConfig);
+            $destinationConfig['tree'] = $tree;
+            $destinationConfig['treeHash'] = hash('sha256', json_encode($tree));
+            $destinationConfig['updatedAt'] = date('c');
+
+            // Keep the move failure seam while the real write stays under the config transaction lock.
+            $writeGuard = $GLOBALS['__poff_move_write_guard'] ?? null;
+            if (is_callable($writeGuard) && !$writeGuard($configPath, $destinationConfig)) {
+                return ['config' => $destinationConfig, 'error' => 'Could not update destination tree.'];
+            }
+
+            return ['config' => $destinationConfig, 'error' => null];
+        }
+    );
+    return ($update['error'] ?? null) === null;
 }
 
 function cmsMoveTarget(string $rootDir, string $relativePath, string $destinationDirectory, string $newName = ''): array
@@ -144,8 +153,7 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
         return ['errors' => ['Move source or destination leaves the workspace.']];
     }
     $sourceName = basename($sourcePath);
-    PoffConfig::ensure($sourceParent);
-    $sourceParentConfigBefore = json_decode((string) @file_get_contents(PoffConfig::configPath($sourceParent)), true);
+    $sourceParentConfigBefore = PoffConfig::ensure($sourceParent);
     $sourceTreeEntry = null;
     foreach (is_array($sourceParentConfigBefore['tree'] ?? null) ? $sourceParentConfigBefore['tree'] : [] as $treeEntry) {
         if (is_array($treeEntry) && (string) ($treeEntry['name'] ?? '') === $sourceName) {
@@ -204,7 +212,7 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
     $sourceMetadataPath = $type === 'folder'
         ? PoffConfig::configPath($sourcePath)
         : PoffConfig::fileConfigPath($sourceParent, $sourceName);
-    $sourceMetadataSnapshot = json_decode((string) @file_get_contents($sourceMetadataPath), true);
+    $sourceMetadataSnapshot = $sourceConfig;
     if (!is_array($sourceMetadataSnapshot)) {
         return ['errors' => ['Source Work metadata is unavailable.']];
     }
@@ -225,7 +233,7 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
 
     if ($type === 'folder') {
         $movedConfigPath = PoffConfig::configPath($destinationPath);
-        $movedConfig = json_decode((string) @file_get_contents($movedConfigPath), true);
+        $movedConfig = PoffConfig::read($destinationPath);
         if (!is_array($movedConfig)) {
             $movedConfig = $sourceConfig;
         }
@@ -237,7 +245,7 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
         $metadataUpdated = cmsMoveWriteConfig($movedConfigPath, $movedConfig);
     } else {
         $movedConfigPath = PoffConfig::fileConfigPath((string) $destination['dir'], $newName);
-        $movedConfig = json_decode((string) @file_get_contents($movedConfigPath), true);
+        $movedConfig = PoffConfig::readFileConfig((string) $destination['dir'], $newName);
         $movedConfig = is_array($movedConfig) ? $movedConfig : $sourceConfig;
         $newDefaults = PoffConfig::defaultFileConfig((string) $destination['dir'], $newName);
         $movedConfig['name'] = $newName;

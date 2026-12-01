@@ -24,7 +24,7 @@ if ($relativePath !== '') {
 }
 
 $folderPoffConfig = is_dir($currentAbsolutePath) && class_exists('PoffConfig')
-    ? PoffConfig::ensure($currentAbsolutePath)
+    ? PoffConfig::read($currentAbsolutePath)
     : null;
 
 echo '<ul id="navList" class="nav-list">';

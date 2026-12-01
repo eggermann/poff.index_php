@@ -99,56 +99,34 @@ function mcpRemoteAbsoluteUrl(string $baseUrl, string $value): string
     return $scheme . '://' . $host . $port . $baseDir . ltrim($trimmed, '/');
 }
 
-function mcpRemoteHttpGet(string $url, array $headers = []): array
+function mcpRemoteHttpGet(
+    string $url,
+    array $headers = [],
+    int $maxResponseBytes = 8388608,
+    bool $allowPrivate = false
+): array
 {
     $override = $GLOBALS['__poff_mcp_remote_http_get'] ?? null;
     if (is_callable($override)) {
-        return $override($url, $headers);
+        return $override($url, $headers, $maxResponseBytes, $allowPrivate);
     }
 
-    $context = stream_context_create([
-        'http' => [
-            'method' => 'GET',
-            'header' => implode("\r\n", $headers),
-            'ignore_errors' => true,
-            'timeout' => MCP_REMOTE_HTTP_TIMEOUT_SECONDS,
-            'follow_location' => 0,
-            'max_redirects' => 0,
-        ],
-        'ssl' => [
-            'verify_peer' => true,
-            'verify_peer_name' => true,
-        ],
-    ]);
-
-    @set_time_limit(MCP_REMOTE_HTTP_TIMEOUT_SECONDS + 5);
-    @ini_set('default_socket_timeout', (string) MCP_REMOTE_HTTP_TIMEOUT_SECONDS);
-
-    $body = @file_get_contents($url, false, $context);
-    $responseHeaders = isset($http_response_header) && is_array($http_response_header)
-        ? $http_response_header
-        : [];
-
-    $status = 0;
-    foreach ($responseHeaders as $line) {
-        if (preg_match('#^HTTP/\S+\s+(\d{3})#i', $line, $matches)) {
-            $status = (int) $matches[1];
-            break;
-        }
-    }
-
-    if ($body === false) {
-        return [
-            'status' => $status > 0 ? $status : 0,
-            'headers' => $responseHeaders,
-            'body' => '',
-        ];
-    }
+    require_once __DIR__ . '/../../includes/Converter.php';
+    $response = Converter::httpRequestPinned(
+        'GET',
+        $url,
+        null,
+        $headers,
+        MCP_REMOTE_HTTP_TIMEOUT_SECONDS,
+        max(1, $maxResponseBytes),
+        $allowPrivate
+    );
 
     return [
-        'status' => $status > 0 ? $status : 200,
-        'headers' => $responseHeaders,
-        'body' => $body,
+        'status' => (int) ($response['status'] ?? 0),
+        'headers' => [],
+        'body' => (string) ($response['body'] ?? ''),
+        'error' => (string) ($response['error'] ?? ''),
     ];
 }
 
@@ -205,14 +183,31 @@ function mcpRemoteWorkIdentityForExport(array $item, string $nodeRootDir): array
     }
 
     if (is_dir($absolutePath)) {
-        $config = PoffConfig::ensure($absolutePath);
+        $workId = PoffConfig::storedWorkId(
+            $absolutePath,
+            null,
+            PoffConfig::MAX_FOLDER_CONFIG_BYTES
+        );
+        if ($workId === '') {
+            $workId = PoffConfig::ensureStoredWorkId(
+                $absolutePath,
+                PoffConfig::MAX_FOLDER_CONFIG_BYTES
+            );
+        }
     } elseif (is_file($absolutePath)) {
-        $config = PoffConfig::ensureFileConfig(dirname($absolutePath), basename($absolutePath));
+        $workId = PoffConfig::storedWorkId(
+            dirname($absolutePath),
+            basename($absolutePath),
+            PoffConfig::MAX_FOLDER_CONFIG_BYTES
+        );
+        if ($workId === '') {
+            $config = PoffConfig::ensureFileConfig(dirname($absolutePath), basename($absolutePath));
+            $workId = trim((string) ($config['id'] ?? ''));
+        }
     } else {
         return [];
     }
 
-    $workId = trim((string) ($config['id'] ?? ''));
     return $workId !== '' ? ['workId' => $workId] : [];
 }
 
@@ -464,7 +459,15 @@ function mcpRemoteCopyExport(
             if (mcpRemotePublicHttpUrl($srcUrl, $sourceHost) === null) {
                 throw new RuntimeException('A remote asset URL is not allowed.');
             }
-            $response = mcpRemoteHttpGet($srcUrl, ['Accept: application/octet-stream,*/*;q=0.8']);
+            $name = mcpRemoteSafeCopyName($item, $index);
+            if (PoffRemoteFeedImport::isUnsafePublicServerFilename($name)) {
+                throw new RuntimeException('Remote Work contains a server-executable, active-content, or server-configuration file.');
+            }
+            $response = mcpRemoteHttpGet(
+                $srcUrl,
+                ['Accept: application/octet-stream,*/*;q=0.8'],
+                MCP_REMOTE_COPY_MAX_FILE_BYTES
+            );
             $status = (int) ($response['status'] ?? 0);
             if ($status < 200 || $status >= 300) {
                 throw new RuntimeException('A remote asset request failed.');
@@ -479,7 +482,7 @@ function mcpRemoteCopyExport(
                 throw new RuntimeException('The remote work exceeds the total copy limit.');
             }
 
-            $name = mcpRemoteUniqueCopyName(mcpRemoteSafeCopyName($item, $index), $usedNames);
+            $name = mcpRemoteUniqueCopyName($name, $usedNames);
             if (file_put_contents($temporaryDir . DIRECTORY_SEPARATOR . $name, $body) === false) {
                 throw new RuntimeException('Failed to store a copied remote asset.');
             }
@@ -601,7 +604,24 @@ function handleExportContent(array $opts): array
         ], mcpRemoteContentError('Invalid folder path.'));
     }
 
-    $config = PoffConfig::ensure($targetDir);
+    $rootConfigPath = PoffConfig::configPath($targetDir);
+    $rootConfigBytes = is_file($rootConfigPath) ? @filesize($rootConfigPath) : 0;
+    $initialConfigBytes = is_int($rootConfigBytes) ? $rootConfigBytes : 0;
+    if ($initialConfigBytes > PoffConfig::MAX_FOLDER_TOTAL_CONFIG_BYTES) {
+        return array_merge(
+            ['route' => 'export-content'],
+            mcpRemoteContentError('Folder is too large to export completely; no partial export was produced.', false)
+        );
+    }
+
+    try {
+        $config = PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
+    } catch (LengthException $error) {
+        return array_merge(
+            ['route' => 'export-content'],
+            mcpRemoteContentError('Folder is too large to export completely; no partial export was produced.', false)
+        );
+    }
     $folderName = (string) ($config['folderName'] ?? basename($targetDir));
     $title = (string) ($config['title'] ?? $folderName);
     $slug = trim((string) ($config['slug'] ?? ''));
@@ -609,13 +629,43 @@ function handleExportContent(array $opts): array
         $slug = class_exists('PoffConfig') ? PoffConfig::slugify($folderName) : 'item';
     }
 
-    $viewerData = buildFolderViewerData($path, $targetDir, $config, [
-        'name' => $folderName,
-        'title' => $title,
-        'slug' => $slug,
-    ]);
+    try {
+        $viewerData = buildFolderViewerData($path, $targetDir, $config, [
+            'name' => $folderName,
+            'title' => $title,
+            'slug' => $slug,
+        ], [
+            'maxDepth' => PoffConfig::MAX_FOLDER_TREE_DEPTH,
+            'maxItems' => PoffConfig::MAX_FOLDER_TREE_ITEMS,
+            'maxEntriesPerFolder' => PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES,
+            'maxConfigBytes' => PoffConfig::MAX_FOLDER_CONFIG_BYTES,
+            'maxTotalConfigBytes' => PoffConfig::MAX_FOLDER_TOTAL_CONFIG_BYTES,
+            'initialConfigBytes' => $initialConfigBytes,
+            'failOnDepthLimit' => true,
+        ]);
+    } catch (LengthException $error) {
+        return array_merge(
+            ['route' => 'export-content'],
+            mcpRemoteContentError('Folder is too large to export completely; no partial export was produced.', false)
+        );
+    }
+    $rootWorkId = PoffConfig::storedWorkId(
+        $targetDir,
+        null,
+        PoffConfig::MAX_FOLDER_CONFIG_BYTES
+    );
+    if ($rootWorkId === '') {
+        $rootWorkId = PoffConfig::ensureStoredWorkId(
+            $targetDir,
+            PoffConfig::MAX_FOLDER_CONFIG_BYTES
+        );
+    }
+    $config['id'] = $rootWorkId;
     $baseUrl = mcpRemoteContentBaseUrl($opts);
-    $nodeId = PoffNodeIdentity::ensure($rootDir);
+    $nodeId = PoffNodeIdentity::read($rootDir);
+    if ($nodeId === null) {
+        $nodeId = PoffNodeIdentity::ensure($rootDir);
+    }
 
     return [
         'route' => 'export-content',
@@ -724,58 +774,68 @@ function handleImportRemote(array $opts): array
         ], $copyResult);
     }
 
-    $config = PoffConfig::ensure($targetDir);
-    $existingTree = isset($config['tree']) && is_array($config['tree']) ? $config['tree'] : [];
     $resolvedSourceId = $sourceId !== '' ? $sourceId : mcpRemoteExportSourceId($url, $payload);
     $sourceNodeId = mcpRemoteStableNodeId($payload['source']['nodeId'] ?? '');
     $sourcePath = $payload['source']['path'] ?? null;
-    $existingRemoteSources = isset($config['remoteSources']) && is_array($config['remoteSources'])
-        ? $config['remoteSources'] : [];
+    $importedCount = 0;
+    $update = PoffConfig::updateFolderConfig(
+        $targetDir,
+        static function (array $config) use ($replace, $url, $sourceNodeId, $sourcePath, $resolvedSourceId, $payload, &$importedCount): array {
+            $existingTree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+            $existingRemoteSources = is_array($config['remoteSources'] ?? null)
+                ? $config['remoteSources']
+                : [];
 
-    if ($replace) {
-        $replacement = PoffRemoteFeedImport::planFeedReplacement(
-            $existingRemoteSources,
-            $existingTree,
-            $url,
-            $sourceNodeId,
-            $sourcePath
-        );
-        if ($replacement === null) {
-            return array_merge(['route' => 'import-remote'], mcpRemoteContentError('Feed URL belongs to a different or unverifiable node.'));
+            if ($replace) {
+                $replacement = PoffRemoteFeedImport::planFeedReplacement(
+                    $existingRemoteSources,
+                    $existingTree,
+                    $url,
+                    $sourceNodeId,
+                    $sourcePath
+                );
+                if ($replacement === null) {
+                    return [
+                        'config' => $config,
+                        'error' => 'Feed URL belongs to a different or unverifiable node.',
+                    ];
+                }
+                $existingRemoteSources = $replacement['remoteSources'];
+                $existingTree = $replacement['tree'];
+            }
+
+            $importedEntries = mcpRemoteImportTreeEntries($payload, $url, $resolvedSourceId, $existingTree);
+            $importedCount = count($importedEntries);
+            $config['tree'] = array_merge($existingTree, $importedEntries);
+            $config['treeHash'] = hash('sha256', json_encode($config['tree']));
+            $config['updatedAt'] = date('c');
+            $config['remoteSources'] = array_values(array_filter(array_merge(
+                $existingRemoteSources,
+                [[
+                    'id' => $resolvedSourceId,
+                    'nodeId' => $sourceNodeId,
+                    'url' => $url,
+                    'path' => $sourcePath ?? '',
+                    'importedAt' => $config['updatedAt'],
+                ]]
+            ), 'is_array'));
+
+            return ['config' => $config, 'error' => null];
         }
-        $existingRemoteSources = $replacement['remoteSources'];
-        $existingTree = $replacement['tree'];
-    }
-
-    $importedEntries = mcpRemoteImportTreeEntries($payload, $url, $resolvedSourceId, $existingTree);
-
-    $config['tree'] = array_merge($existingTree, $importedEntries);
-    $config['treeHash'] = hash('sha256', json_encode($config['tree']));
-    $config['updatedAt'] = date('c');
-    $config['remoteSources'] = array_values(array_filter(array_merge(
-        $existingRemoteSources,
-        [[
-            'id' => $resolvedSourceId,
-            'nodeId' => $sourceNodeId,
-            'url' => $url,
-            'path' => $sourcePath ?? '',
-            'importedAt' => $config['updatedAt'],
-        ]]
-    ), 'is_array'));
-
-    $writeError = mcpWriteJsonFile(PoffConfig::configPath($targetDir), $config);
-    if ($writeError !== null) {
+    );
+    if (($update['error'] ?? null) !== null) {
         return array_merge([
             'route' => 'import-remote',
-        ], mcpRemoteContentError($writeError));
+        ], mcpRemoteContentError((string) $update['error']));
     }
+    $config = is_array($update['config'] ?? null) ? $update['config'] : [];
 
     return [
         'route' => 'import-remote',
         'allowed' => true,
         'saved' => true,
         'sourceId' => $resolvedSourceId,
-        'importedCount' => count($importedEntries),
+        'importedCount' => $importedCount,
         'config' => PoffConfig::hydrateConfigLayout($config, $targetDir),
     ];
 }

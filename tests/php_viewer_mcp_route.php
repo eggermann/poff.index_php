@@ -25,6 +25,7 @@ $_GET = [
 ];
 $_POST = $payload;
 $_SERVER['SCRIPT_NAME'] = '/index.php';
-$_SERVER['REQUEST_METHOD'] = 'POST';
+$_SERVER['REQUEST_METHOD'] = strtoupper((string) ($payload['_method'] ?? 'POST'));
+unset($_POST['_method']);
 
 require __DIR__ . '/../src/includes/viewer.php';

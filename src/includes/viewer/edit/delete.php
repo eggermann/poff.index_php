@@ -6,8 +6,46 @@
 require_once __DIR__ . '/../utils.php';
 require_once __DIR__ . '/../../PoffConfig.php';
 
-function cmsDeletePathRecursive(string $path): bool
+function cmsDeletePathWithinLimits(string $path): bool
 {
+    if (is_link($path) || is_file($path)) {
+        return true;
+    }
+    if (!is_dir($path)) {
+        return false;
+    }
+
+    $entryLimit = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+    $depthLimit = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_DEPTH : 24;
+    try {
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST,
+            RecursiveIteratorIterator::CATCH_GET_CHILD
+        );
+        // Count root and child depths exactly as the mutation pass does.
+        $entriesSeen = 1;
+        foreach ($iterator as $_entry) {
+            $entriesSeen++;
+            if ($entriesSeen > $entryLimit || $iterator->getDepth() + 1 > $depthLimit) {
+                return false;
+            }
+        }
+    } catch (Throwable) {
+        return false;
+    }
+
+    return true;
+}
+
+function cmsDeletePathRecursiveBounded(string $path, int $depth, int &$entriesSeen): bool
+{
+    $entryLimit = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+    $depthLimit = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_DEPTH : 24;
+    $entriesSeen++;
+    if ($entriesSeen > $entryLimit || $depth > $depthLimit) {
+        return false;
+    }
     if ($path === '' || (!file_exists($path) && !is_link($path))) {
         return false;
     }
@@ -20,21 +58,29 @@ function cmsDeletePathRecursive(string $path): bool
         return false;
     }
 
-    $entries = scandir($path);
-    if ($entries === false) {
+    try {
+        $entries = new FilesystemIterator($path, FilesystemIterator::SKIP_DOTS);
+    } catch (Throwable) {
         return false;
     }
 
     foreach ($entries as $entry) {
-        if ($entry === '.' || $entry === '..') {
-            continue;
-        }
-        if (!cmsDeletePathRecursive($path . DIRECTORY_SEPARATOR . $entry)) {
+        if (!cmsDeletePathRecursiveBounded($entry->getPathname(), $depth + 1, $entriesSeen)) {
             return false;
         }
     }
 
     return @rmdir($path);
+}
+
+function cmsDeletePathRecursive(string $path): bool
+{
+    if ($path === '' || (!file_exists($path) && !is_link($path)) || !cmsDeletePathWithinLimits($path)) {
+        return false;
+    }
+
+    $entriesSeen = 0;
+    return cmsDeletePathRecursiveBounded($path, 0, $entriesSeen);
 }
 
 function cmsDeleteTarget(string $rootDir, string $relativePath): array

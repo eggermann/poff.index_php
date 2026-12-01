@@ -10,6 +10,5 @@ function handleStyleRoute(string $prompt, string $mcpUrl, string $configPath): a
             ? 'Style prompt accepted.'
             : 'Provide a prompt query parameter to describe desired style.',
         'mcpUrl' => $mcpUrl,
-        'configPath' => $configPath,
     ];
 }

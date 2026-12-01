@@ -26,11 +26,25 @@ if (!is_array($payload)) {
     $payload = [];
 }
 
+if (($sessionPath = getenv('POFF_TEST_SESSION_PATH')) !== false && $sessionPath !== '') session_save_path($sessionPath);
+if (isset($payload['_authToken'])) { $_SERVER['HTTP_X_POFF_EDITOR_AUTH'] = (string) $payload['_authToken']; unset($payload['_authToken']); }
+if (isset($payload['_authCookie'])) { $_COOKIE['poff_editor_auth'] = (string) $payload['_authCookie']; unset($payload['_authCookie']); }
+$queryToken = $payload['_queryAuthToken'] ?? null; unset($payload['_queryAuthToken']);
+
+foreach (['_origin' => 'HTTP_ORIGIN', '_fetchSite' => 'HTTP_SEC_FETCH_SITE', '_host' => 'HTTP_HOST', '_scheme' => 'REQUEST_SCHEME', '_https' => 'HTTPS'] as $payloadKey => $serverKey) {
+    if (!array_key_exists($payloadKey, $payload)) {
+        continue;
+    }
+    $_SERVER[$serverKey] = (string) $payload[$payloadKey];
+    unset($payload[$payloadKey]);
+}
+
 if ($sessionId !== '') {
     session_id($sessionId);
 }
 
 $_GET = ['edit' => $action];
+if ($queryToken !== null) $_GET['authToken'] = $queryToken;
 if ($relativePath !== '') {
     $_GET['path'] = $relativePath;
 }

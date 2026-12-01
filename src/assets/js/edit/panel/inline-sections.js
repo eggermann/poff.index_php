@@ -1,3 +1,4 @@
+import { converterSelectionKey, readConverterSelection } from '../converter-selection.js';
 import { escapeHtml } from '../../core/utils.js';
 import {
     extractWorkFields,
@@ -28,6 +29,21 @@ function renderMediaTypeOptions(selectedValue = '', catalog = null) {
         .filter((option, index) => option && options.indexOf(option) === index)
         .map((option) => `<option value="${escapeHtml(option)}"${option === normalizedSelected ? ' selected' : ''}>${escapeHtml(option)}</option>`)
         .join('');
+}
+
+function setNestedWorkConfigValue(work, path, value) {
+    const parts = String(path || '').split('.').map((part) => part.trim()).filter(Boolean);
+    if (!parts.length) {
+        return;
+    }
+    let target = work;
+    for (const part of parts.slice(0, -1)) {
+        target[part] = target[part] && typeof target[part] === 'object' && !Array.isArray(target[part])
+            ? { ...target[part] }
+            : {};
+        target = target[part];
+    }
+    target[parts[parts.length - 1]] = value;
 }
 
 function renderWorkValueControl(key, value) {
@@ -66,99 +82,124 @@ export function readMediaConfigFromForm(form, currentWork = {}) {
             return;
         }
         const key = String(field.dataset.workConfigKey || '').trim();
-        if (!key) {
+        const path = String(field.dataset.workConfigPath || '').trim();
+        if (!key && !path) {
             return;
         }
+        const assign = (value) => path ? setNestedWorkConfigValue(nextWork, path, value) : (nextWork[key] = value);
         const kind = String(field.dataset.workConfigKind || 'text').trim();
         const isNullable = field.dataset.workConfigNullable === 'true';
         if (field instanceof HTMLInputElement && field.type === 'checkbox') {
-            nextWork[key] = !!field.checked;
+            assign(!!field.checked);
             return;
         }
         const rawValue = field.value;
         if (kind === 'number') {
-            nextWork[key] = rawValue === '' ? null : Number(rawValue);
+            assign(rawValue === '' ? null : Number(rawValue));
+            return;
+        }
+        if (kind === 'list') {
+            assign(String(rawValue || '').split(/[\n,]+/).map((item) => item.trim()).filter(Boolean));
             return;
         }
         if (kind === 'json') {
             const trimmed = String(rawValue || '').trim();
             if (trimmed === '') {
-                nextWork[key] = null;
+                assign(null);
                 return;
             }
             try {
-                nextWork[key] = JSON.parse(trimmed);
+                assign(JSON.parse(trimmed));
             } catch {
-                nextWork[key] = trimmed;
+                assign(trimmed);
             }
             return;
         }
         const trimmed = String(rawValue || '').trim();
         if (isNullable && trimmed === '') {
-            nextWork[key] = null;
+            assign(null);
             return;
         }
-        nextWork[key] = rawValue;
+        assign(rawValue);
     });
     const categories = normalizeWorkCategories(nextWork.categories ?? nextWork.category ?? []);
     nextWork.categories = categories;
     nextWork.category = categories;
-    const converterSelect = form?.elements?.converter_id;
-    const selectedOption = converterSelect?.selectedOptions && converterSelect.selectedOptions[0]
-        ? converterSelect.selectedOptions[0]
-        : null;
-    const converterId = String(converterSelect?.value || '').trim();
-    const converterName = String(selectedOption?.dataset?.converterName || '').trim();
-    const converterType = String(selectedOption?.dataset?.converterType || 'converter').trim() || 'converter';
-    const converterEngine = String(selectedOption?.dataset?.converterEngine || '').trim();
-    const converterPath = String(selectedOption?.dataset?.converterPath || '').trim();
-    const converterViewerHref = String(selectedOption?.dataset?.converterViewerHref || '').trim();
-    const converterUrl = String(selectedOption?.dataset?.converterUrl || '').trim();
-    const converterLabel = String(selectedOption?.dataset?.converterLabel || '').trim();
-    const converterDescription = String(selectedOption?.dataset?.converterDescription || '').trim();
-    const parseConverterData = (key, fallback) => {
-        try {
-            const value = JSON.parse(selectedOption?.dataset?.[key] || '');
-            return value && typeof value === 'object' ? value : fallback;
-        } catch {
-            return fallback;
-        }
-    };
-    const converterNode = parseConverterData('converterNode', null);
-    const converterAccepts = parseConverterData('converterAccepts', []);
-    const converterOutputs = parseConverterData('converterOutputs', []);
-    const converterDefaults = parseConverterData('converterDefaults', {});
-    const converterUi = parseConverterData('converterUi', {});
-    const existingConverter = nextWork.converter && typeof nextWork.converter === 'object' ? nextWork.converter : {};
-    if (converterId) {
-        nextWork.converter = {
-            ...existingConverter,
-            type: converterType,
-            name: converterName || String(existingConverter.name || converterId.split('/').pop() || 'converter'),
-            enabled: true,
-            id: converterId,
-            path: converterPath,
-            viewerHref: converterViewerHref,
-            url: converterUrl,
-            label: converterLabel,
-            description: converterDescription,
-            accepts: Array.isArray(converterAccepts) ? converterAccepts : [],
-            outputs: Array.isArray(converterOutputs) ? converterOutputs : [],
-            formats: String(selectedOption?.dataset?.converterFormats || '').split(',').map((item) => item.trim()).filter(Boolean),
-            defaults: converterDefaults,
-            ui: converterUi,
-            node: converterEngine === 'remote-node'
-                ? (converterNode || (existingConverter.node && typeof existingConverter.node === 'object' ? existingConverter.node : { id: '', baseUrl: '', mcpUrl: '', endpoint: '', converterId: '' }))
-                : 'local',
-            quality: String(form?.elements?.converter_quality?.value || 'default').trim() || 'default',
-            format: String(form?.elements?.converter_format?.value || '').trim() || 'source',
-            saveMode: String(form?.elements?.converter_save_mode?.value || 'new-hidden-work').trim() || 'new-hidden-work',
-            hiddenByDefault: true,
-        };
-    } else if (Object.prototype.hasOwnProperty.call(nextWork, 'converter')) {
-        delete nextWork.converter;
-    }
+    const converter = readConverterSelection(form?.elements || {}, nextWork.converter || {});
+    if (converter) nextWork.converter = converter;
+    else delete nextWork.converter;
     return nextWork;
+}
+
+function renderConverterCapabilitySection(work) {
+    const capabilities = work?.capabilities && typeof work.capabilities === 'object' ? work.capabilities : {};
+    const converter = capabilities.converter && typeof capabilities.converter === 'object' ? capabilities.converter : {};
+    const defaults = converter.defaults && typeof converter.defaults === 'object' ? converter.defaults : {};
+    const network = converter.network && typeof converter.network === 'object' ? converter.network : {};
+    const execution = converter.execution && typeof converter.execution === 'object' ? converter.execution : {};
+    const listValue = (value) => Array.isArray(value) ? value.join('\n') : '';
+    const engine = String(converter.engine || 'imagemagick');
+    const engineOptions = ['text-copy', 'trusted-php', 'imagemagick', 'simple-image']
+        .map((value) => `<option value="${value}"${value === engine ? ' selected' : ''}>${value}</option>`)
+        .join('');
+    const field = (key, value, kind = 'text', type = 'input') => {
+        const id = `edit-converter-capability-${key.replaceAll('.', '-')}`;
+        const attributes = `id="${id}" data-work-config-field data-work-config-path="capabilities.converter.${escapeHtml(key)}" data-work-config-kind="${kind}"`;
+        return type === 'textarea'
+            ? `<textarea class="form-control" rows="3" ${attributes}>${escapeHtml(value)}</textarea>`
+            : `<input class="form-control" type="text" ${attributes} value="${escapeHtml(value)}">`;
+    };
+    return `
+        <fieldset class="edit-work-config-fieldset edit-converter-capability">
+            <legend class="edit-work-fields-title">Converter capability</legend>
+            <input type="hidden" data-work-config-field data-work-config-path="capabilities.converter.type" data-work-config-kind="text" value="converter">
+            <div class="small-note">This Work advertises these transformations. PHP runs only when a server operator installs and hash-activates it outside the public Work folder.</div>
+            <div class="edit-grid edit-grid-cols">
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-engine">Execution engine</label>
+                    <select class="form-select" id="edit-converter-capability-engine" data-work-config-field data-work-config-path="capabilities.converter.engine" data-work-config-kind="text">${engineOptions}</select>
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-stable-id">Compatibility ID</label>
+                    <input class="form-control" id="edit-converter-capability-stable-id" value="${escapeHtml(converter.stableId || '')}" readonly>
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-accepts">Accepted MIME types</label>
+                    ${field('accepts', listValue(converter.accepts), 'list', 'textarea')}
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-outputs">Output MIME types</label>
+                    ${field('outputs', listValue(converter.outputs), 'list', 'textarea')}
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-formats">Output formats</label>
+                    ${field('formats', listValue(converter.formats), 'list', 'textarea')}
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-defaults-format">Default format</label>
+                    ${field('defaults.format', String(defaults.format || ''), 'text')}
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-defaults-quality">Default quality</label>
+                    <select class="form-select" id="edit-converter-capability-defaults-quality" data-work-config-field data-work-config-path="capabilities.converter.defaults.quality" data-work-config-kind="text">
+                        ${['preview', 'default', 'archival', 'small-web'].map((value) => `<option value="${value}"${String(defaults.quality || 'default') === value ? ' selected' : ''}>${value}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-execution-file">Private implementation filename</label>
+                    ${field('execution.file', String(execution.file || ''), 'text')}
+                </div>
+                <div class="edit-work-config-field">
+                    <label class="edit-label" for="edit-converter-capability-format-mimes">Format MIME mapping (JSON)</label>
+                    ${field('formatMimeTypes', JSON.stringify(converter.formatMimeTypes || {}, null, 2), 'json', 'textarea')}
+                </div>
+            </div>
+            <label class="edit-inline-toggle" for="edit-converter-capability-publish">
+                <input id="edit-converter-capability-publish" type="checkbox" data-work-config-field data-work-config-path="capabilities.converter.network.publish" data-work-config-kind="boolean"${network.publish === true ? ' checked' : ''}>
+                <span><strong>Publish this capability to trusted peers</strong><small>Execution still requires the node operator's peer authorization.</small></span>
+            </label>
+        </fieldset>
+    `;
 }
 
 export function renderWorkConfigFieldsSection(config = {}) {
@@ -169,7 +210,10 @@ export function renderWorkConfigFieldsSection(config = {}) {
         : null;
     const categoryOptions = getWorkCategoryOptions(catalog);
     const fieldNames = new Set(extractWorkFields(work).map((field) => field.name));
-    const dynamicKeys = Object.keys(work).filter((key) => !RESERVED_WORK_CONFIG_KEYS.has(key) && key !== 'type' && !fieldNames.has(key));
+    const dynamicKeys = Object.keys(work).filter((key) => !RESERVED_WORK_CONFIG_KEYS.has(key)
+        && key !== 'type'
+        && !(workType === 'converter' && key === 'capabilities')
+        && !fieldNames.has(key));
     const workTypeSummary = dynamicKeys.length ? dynamicKeys.join(', ') : 'No additional work fields yet.';
     const selectedValue = String(work.template || catalog?.selected || workType || '').trim();
     return `
@@ -208,6 +252,7 @@ export function renderWorkConfigFieldsSection(config = {}) {
                 `).join('')}
             </div>
             ` : ''}
+            ${workType === 'converter' ? renderConverterCapabilitySection(work) : ''}
         </div>
     `;
 }
@@ -258,10 +303,27 @@ export function renderRemoteWorkPresentationSection(config = {}) {
                     <details><summary id="editRemotePresentationCssMeta">style.css</summary><pre><code id="editRemotePresentationCss"></code></pre></details>
                     <details><summary id="editRemotePresentationJsMeta">script.js</summary><pre><code id="editRemotePresentationJs"></code></pre></details>
                 </div>
+                <label class="small-note" id="editRemotePresentationScriptTrust" hidden>
+                    <input type="checkbox" id="editRemotePresentationTrustScript">
+                    I reviewed <code>script.js</code> and approve running it with this Node's page access.
+                </label>
                 <button class="btn" type="button" id="editApplyRemotePresentation" disabled>${hasLocalPresentation ? 'Replace complete presentation' : 'Copy complete presentation'}</button>
             </div>
         </div>
     `;
+}
+
+export function converterFormatOptions(formats, ui) {
+    const advertised = Array.isArray(formats) ? formats.map((item) => String(item || '').trim()).filter(Boolean) : [];
+    const configured = Array.isArray(ui?.format?.options) ? ui.format.options.map((item) => String(item || '').trim()).filter(Boolean) : [];
+    if (!advertised.length) {
+        return configured.length ? configured : ['source'];
+    }
+    const options = configured.filter((item) => item === 'source' || advertised.includes(item));
+    for (const item of advertised) {
+        if (!options.includes(item)) options.push(item);
+    }
+    return options;
 }
 
 export function renderConverterSection(config = {}) {
@@ -269,7 +331,14 @@ export function renderConverterSection(config = {}) {
     const available = Array.isArray(catalog?.available) ? catalog.available : [];
     const work = (config?.work && typeof config.work === 'object') ? config.work : {};
     const converter = (work.converter && typeof work.converter === 'object') ? work.converter : {};
-    const selectedId = String(converter.id || available.find((item) => item?.enabled !== false)?.id || '').trim();
+    const explicitIdentity = converter.workIdentity !== undefined && converter.workIdentity !== null;
+    const selectedDefinition = converter.id
+        ? (available.find(item => explicitIdentity
+            ? converterSelectionKey(item) === converterSelectionKey(converter)
+            : item?.id === converter.id) || null)
+        : (available.find(item => item?.enabled !== false) || null);
+    const selectedKey = converter.id ? converterSelectionKey(selectedDefinition || converter) : converterSelectionKey(selectedDefinition);
+    const selectedId = String(selectedDefinition?.id || converter.id || '').trim();
     const converterNode = converter.node && typeof converter.node === 'object' ? converter.node : {};
     const remoteNodeUrl = String(catalog?.remoteNodeUrl || converterNode.baseUrl || '').trim();
     const conversionScope = config?.conversionScope && typeof config.conversionScope === 'object'
@@ -277,22 +346,21 @@ export function renderConverterSection(config = {}) {
         : {};
     const sameTypeCount = Math.max(1, Number(conversionScope.sameTypeCount || 1));
     const scopeMimeType = String(conversionScope.mimeType || config?.mimeType || 'this type').trim();
-    const selectedDefinition = selectedId ? (available.find((item) => item?.id === selectedId) || null) : null;
     const defaults = selectedDefinition?.defaults || {};
     const ui = selectedDefinition?.ui && typeof selectedDefinition.ui === 'object' ? selectedDefinition.ui : {};
     const selectedQuality = String(converter.quality || defaults.quality || 'default');
     const selectedFormat = String(converter.format || defaults.format || '');
     const selectedSaveMode = String(converter.saveMode || defaults.saveMode || 'new-hidden-work');
-    const convertDisabled = selectedId === '';
+    const convertDisabled = !selectedDefinition || selectedDefinition.enabled === false;
     const unsupportedMessage = catalog && catalog.webReadable === false
         ? '<div class="edit-status">This file is not directly web-readable. Choose a converter to create a poff-standard work.</div>'
         : '';
     const options = [
         '<option value="">none</option>',
-        ...available.map((item) => {
+        ...[...available, ...(converter.id && !selectedDefinition ? [{ ...converter, label: 'Selected converter unavailable — configure its owning Work/provider', enabled: false }] : [])].map((item) => {
             const disabled = item.enabled === false;
             const label = `${item.label || item.id}${disabled && item.disabledReason ? ` (${item.disabledReason})` : ''}`;
-            return `<option value="${escapeHtml(item.id || '')}" data-converter-type="${escapeHtml(item.type || 'converter')}" data-converter-name="${escapeHtml(item.name || '')}" data-converter-label="${escapeHtml(item.label || '')}" data-converter-description="${escapeHtml(item.description || '')}" data-converter-engine="${escapeHtml(item.engine || '')}" data-converter-path="${escapeHtml(item.path || '')}" data-converter-viewer-href="${escapeHtml(item.viewerHref || '')}" data-converter-url="${escapeHtml(item.url || '')}" data-converter-formats="${escapeHtml(Array.isArray(item.formats) ? item.formats.join(',') : '')}" data-converter-accepts="${escapeHtml(JSON.stringify(item.accepts || []))}" data-converter-outputs="${escapeHtml(JSON.stringify(item.outputs || []))}" data-converter-node="${escapeHtml(JSON.stringify(item.node || null))}" data-converter-ui="${escapeHtml(JSON.stringify(item.ui || {}))}" data-converter-defaults="${escapeHtml(JSON.stringify(item.defaults || {}))}"${item.id === selectedId ? ' selected' : ''}${disabled ? ' disabled' : ''}>${escapeHtml(label)}</option>`;
+            return `<option value="${escapeHtml(converterSelectionKey(item))}" data-converter-id="${escapeHtml(item.id || '')}" data-converter-type="${escapeHtml(item.type || 'converter')}" data-converter-name="${escapeHtml(item.name || '')}" data-converter-label="${escapeHtml(item.label || '')}" data-converter-description="${escapeHtml(item.description || '')}" data-converter-engine="${escapeHtml(item.engine || '')}" data-converter-path="${escapeHtml(item.path || '')}" data-converter-viewer-href="${escapeHtml(item.viewerHref || '')}" data-converter-url="${escapeHtml(item.url || '')}" data-converter-formats="${escapeHtml(Array.isArray(item.formats) ? item.formats.join(',') : '')}" data-converter-accepts="${escapeHtml(JSON.stringify(item.accepts || []))}" data-converter-outputs="${escapeHtml(JSON.stringify(item.outputs || []))}" data-converter-format-mime-types="${escapeHtml(JSON.stringify(item.formatMimeTypes || {}))}" data-converter-node="${escapeHtml(JSON.stringify(item.node || null))}" data-converter-work-identity="${escapeHtml(JSON.stringify(item.workIdentity || null))}" data-converter-ui="${escapeHtml(JSON.stringify(item.ui || {}))}" data-converter-defaults="${escapeHtml(JSON.stringify(item.defaults || {}))}"${converterSelectionKey(item) === selectedKey ? ' selected' : ''}${disabled ? ' disabled' : ''}>${escapeHtml(label)}</option>`;
         }),
     ].join('');
     const generated = Array.isArray(config.generatedWorks) ? config.generatedWorks : [];
@@ -307,9 +375,7 @@ export function renderConverterSection(config = {}) {
             return `<option value="${escapeHtml(normalized)}"${normalized === String(selected || '') ? ' selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('')
         : '';
-    const formatOptions = Array.isArray(ui?.format?.options) && ui.format.options.length
-        ? ui.format.options
-        : (Array.isArray(selectedDefinition?.formats) && selectedDefinition.formats.length ? selectedDefinition.formats : ['source']);
+    const formatOptions = converterFormatOptions(selectedDefinition?.formats, ui);
     const qualityOptions = Array.isArray(ui?.quality?.options) && ui.quality.options.length ? ui.quality.options : ['preview', 'default', 'archival', 'small-web'];
     const saveModeOptions = Array.isArray(ui?.saveMode?.options) && ui.saveMode.options.length ? ui.saveMode.options : ['new-hidden-work', 'replace-generated-work', 'temporary-preview-only'];
     const formatLabel = String(ui?.format?.label || 'Output format');
@@ -380,12 +446,14 @@ export function renderConverterSection(config = {}) {
                         <input class="form-input" id="edit-converter-node-url" name="converter_node_url" type="url" value="${escapeHtml(remoteNodeUrl)}">
                         <div class="small-note">Offers load automatically when URL changes.</div>
                     </div>
+                    <button class="btn btn-secondary" type="button" id="editLoadLocalConverters">Local converters</button>
                     <button class="btn btn-secondary" type="button" id="editCreateConverter">Offer your own converter</button>
                 </div>
             </details>
             <div class="small-note">
                 ${generated.length ? `${generated.length} converted ${generated.length === 1 ? 'file' : 'files'} available.` : 'No converted files yet.'}
             </div>
+            <div id="edit-conversion-result" aria-live="polite" hidden></div>
         </div>
     `;
 }

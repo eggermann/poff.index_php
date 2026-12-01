@@ -2,6 +2,7 @@
 
 function cmsHandleEditAuthAction(array $ctx): void
 {
+    header('Cache-Control: no-store');
     $method = cmsEditRequestMethod();
     $rootDir = (string) ($ctx['rootDir'] ?? getcwd() ?: '.');
     $editModeAllowed = (bool) ($ctx['editModeAllowed'] ?? false);
@@ -21,6 +22,11 @@ function cmsHandleEditAuthAction(array $ctx): void
     $intent = trim((string) ($ctx['data']['intent'] ?? $ctx['data']['action'] ?? 'status'));
     if ($intent === 'logout') {
         cmsSetEditorAuthenticated($rootDir, false);
+        if (!cmsEditorRevocationSucceeded($rootDir)) {
+            cmsJsonResponse(['allowed' => false, 'authenticated' => false,
+                'error' => 'Local session cleared; credential revocation could not be confirmed. Ask the Node operator to revoke the credential after restoring private auth storage.',
+                'auth' => cmsBuildEditorAuthView($rootDir, $editModeAllowed)], 503);
+        }
         cmsJsonResponse([
             'allowed' => $editModeAllowed,
             'authenticated' => false,
@@ -38,7 +44,7 @@ function cmsHandleEditAuthAction(array $ctx): void
         }
 
         $password = (string) ($ctx['data']['password'] ?? '');
-        if (!cmsAttemptEditorLogin($rootDir, $password)) {
+        if (!cmsAttemptEditorLogin($rootDir, $password, (string) ($ctx['data']['credentialVersion'] ?? '') === '2')) {
             cmsJsonResponse([
                 'allowed' => false,
                 'error' => cmsEditorAuthError($rootDir, true),
@@ -47,7 +53,7 @@ function cmsHandleEditAuthAction(array $ctx): void
         }
 
         $config = cmsLoadAuthConfig($rootDir);
-        $authToken = cmsEditorAuthToken($rootDir, (string) ($config['passwordHash'] ?? ''));
+        $authToken = cmsCurrentEditorToken($rootDir) ?: cmsEditorAuthToken($rootDir, (string) ($config['passwordHash'] ?? ''));
 
         cmsJsonResponse([
             'allowed' => true,
@@ -90,6 +96,7 @@ function cmsHandleEditAuthAction(array $ctx): void
         cmsJsonResponse([
             'allowed' => true,
             'changed' => true,
+            'authToken' => cmsCurrentEditorToken($rootDir) ?: cmsEditorAuthSessionGrant($rootDir),
             'auth' => cmsBuildEditorAuthView($rootDir, true),
         ]);
     }

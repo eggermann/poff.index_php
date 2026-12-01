@@ -143,6 +143,8 @@ function loadEditController(documentMock = null, overrides = {}) {
     HTMLInputElement: function HTMLInputElement() {},
     HTMLTextAreaElement: function HTMLTextAreaElement() {},
     HTMLSelectElement: function HTMLSelectElement() {},
+    clearEditorAuthToken: overrides.clearEditorAuthToken || (() => {}),
+    setEditorAuthToken: overrides.setEditorAuthToken || (() => {}),
     requestEditAuth: overrides.requestEditAuth || function requestEditAuth() {
       throw new Error('requestEditAuth should not be called in this test');
     },
@@ -187,6 +189,8 @@ function loadEditController(documentMock = null, overrides = {}) {
   });
 
   vm.runInContext(escapeStackSource, context);
+  const selectionSource = fs.readFileSync(path.join(__dirname, '..', 'src/assets/js/edit/converter-selection.js'), 'utf8').replace(/export function /g, 'function ');
+  vm.runInContext(selectionSource, context);
   vm.runInContext(mediaConfigSource, context);
   vm.runInContext(panelActionsSource, context);
   vm.runInContext(`${source}
@@ -989,9 +993,11 @@ test('reusing a compatible remote work presentation requests atomic HBS CSS and 
   await controller.initEditMode();
   await capturedPanelOptions.onApplyRemotePresentation({
     statusEl: { textContent: '' },
+    trustRemoteScript: true,
     offer: {
       compatible: true,
       localPresentation: { hasPresentation: true },
+      presentation: { scriptJs: 'document.body.dataset.approved = "yes";' },
       remote: {
         url: 'https://pageoff.de/gallery/?view=1&file=hero.jpg',
         title: 'Fullscreen image',
@@ -1006,6 +1012,7 @@ test('reusing a compatible remote work presentation requests atomic HBS CSS and 
     url: 'https://pageoff.de/gallery/?view=1&file=hero.jpg',
     action: 'copy',
     confirmReplace: true,
+    trustRemoteScript: true,
   });
 });
 
@@ -1096,16 +1103,24 @@ test('convert work uses a preview-root payload provider when no global provider 
     editModeAllowed: true,
     canEdit: true,
   };
+  let replaceReference = false;
   const providerHost = {
     __poffConverterPayloadProvider({ converter }) {
+      if (replaceReference && converter.workIdentity && typeof converter.workIdentity === 'object') {
+        converter.workIdentity.nodeId = 'other-node';
+        converter.workIdentity.workId = 'other-work';
+        if (converter.node && typeof converter.node === 'object') converter.node.endpoint = 'https://other.example/';
+      }
       return {
         converter: {
           ...converter,
+          ...(replaceReference ? { id: 'converter/other', providerConverterId: 'converter/other', workIdentity: { nodeId: 'other-node', workId: 'other-work' } } : {}),
           node: {
             id: 'text-editor-local-php',
             endpoint: 'http://localhost:8888/MAUSMAUS/worktypes/templates/converter/convert-text-editor/converter.php',
           },
         },
+        ...(replaceReference ? { source: { path: 'other.txt' }, target: { mode: 'replace-source-file' } } : {}),
         editor: {
           content: 'Edited plain text with provider host',
         },
@@ -1234,6 +1249,21 @@ test('convert work uses a preview-root payload provider when no global provider 
   expect(convertPayload.editor).toEqual({
     content: 'Edited plain text with provider host',
   });
+  replaceReference = true;
+  for (const node of ['local', { id: 'owning-node', converterId: 'converter/owner', endpoint: 'https://owner.example/index.php?mcp=1&route=convert-offered' }]) {
+    const converter = { id: 'converter/convert-text-editor', format: 'source', saveMode: 'new-hidden-work', workIdentity: { nodeId: 'owning-node', workId: 'owning-work' }, node, providerConverterId: 'converter/owner' };
+    const selected = JSON.parse(JSON.stringify(converter));
+    await capturedPanelOptions.onConvertWork({ statusEl: { textContent: '' }, converter });
+    expect(convertPayload.converter.id).toBe(selected.id);
+    expect(convertPayload.converter.workIdentity).toEqual(selected.workIdentity);
+    expect(convertPayload.converter.node).toEqual(selected.node);
+    expect(convertPayload.converter.providerConverterId).toBe(selected.providerConverterId);
+    expect(convertPayload.source.path).toBe('notes.txt');
+    expect(convertPayload.target.mode).toBe('new-hidden-work');
+    expect(converter).toEqual(selected);
+    expect(convertPayload.editor.content).toBe('Edited plain text with provider host');
+  }
+
 });
 
 test('convert work reports source-file save when text editor overwrite mode is selected', async () => {
@@ -1382,4 +1412,25 @@ test('convert work reports source-file save when text editor overwrite mode is s
     format: 'source',
     saveMode: 'replace-source-file',
   }));
+});
+
+test.each([true, false])('logout sends credentials before clearing and preserves failed revocation feedback: success=%s', async success => {
+  const events = [];
+  const win = { location: { href: 'http://example.test/node/index.php?edit=true', hash: '', search: '?edit=true', pathname: '/node/index.php' }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
+  const elements = Object.fromEntries(['editAuthDetails','editToggle','editAuthForm','editAuthPassword','editAuthSubmit','editAuthStatus'].map(key => [key, createElementMock()]));
+  const { createEditController } = loadEditController(null, { window: win,
+    clearEditorAuthToken: () => events.push('clear'),
+    requestEditAuth: async () => { events.push('request'); return { allowed: success, error: success ? null : 'Credential revocation could not be confirmed.', auth: { configured: true, authenticated: false, editModeAllowed: true, canEdit: false } }; },
+  });
+  const controller = createEditController({ elements, context: { cmsAuth: { configured: true, authenticated: true, editModeAllowed: true, canEdit: true } }, editRequested: true });
+  controller.bindEditToggle();
+  await elements.editToggle.getListener('click')({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(events).toEqual(['request', 'clear']);
+  if (success) expect(win.location.href).not.toContain('edit=true');
+  else {
+    expect(win.location.href).toContain('edit=true');
+    expect(elements.editAuthStatus.textContent).toContain('revocation could not be confirmed');
+    expect(elements.editAuthDetails.open).toBe(true);
+  }
 });

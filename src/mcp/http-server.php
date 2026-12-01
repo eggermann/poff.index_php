@@ -19,6 +19,7 @@ if (!class_exists(\PhpMcp\Server\Server::class)) {
 @require_once __DIR__ . '/../includes/PoffConfig.php';
 @require_once __DIR__ . '/../includes/NodeIdentity.php';
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/http-auth.php';
 require_once __DIR__ . '/routes/workprompt.php';
 require_once __DIR__ . '/routes/create.php';
 require_once __DIR__ . '/routes/remote-content.php';
@@ -28,28 +29,37 @@ require_once __DIR__ . '/routes/create-converter.php';
 require_once __DIR__ . '/routes/converter-prompt.php';
 
 use PhpMcp\Server\Server;
+use PhpMcp\Server\Context;
 use PhpMcp\Server\Transports\StreamableHttpServerTransport;
+use React\Http\Middleware\LimitConcurrentRequestsMiddleware;
+use React\Http\Middleware\RequestBodyBufferMiddleware;
+use React\Http\Middleware\StreamingRequestMiddleware;
 
 // MCP is an adapter layer for tools/agents. Core layout inheritance and
 // rendering live in PoffConfig, Worktype, and viewer/render.
 $runtime = mcpRuntimeContext();
-$rootDir = $runtime['rootDir'];
+$rootDir = mcpStreamableNodeRoot($runtime['rootDir']);
 
 $server = Server::make()
     ->withServerInfo('poff-mcp', '1.0.0')
     ->withTool(
-        function (string $input) use ($rootDir) {
-            $parts = explode('|', $input, 2);
-            $file = trim($parts[0] ?? '');
-            $style = trim($parts[1] ?? '');
-            return handleWorkPrompt(mcpWorkPromptArgs($rootDir, $file, $style));
+        function (Context $context, string $input) use ($rootDir) {
+            return mcpStreamableRunTool($rootDir, 'workprompt', ['input' => $input], $context, static function () use ($rootDir, $input) {
+                $parts = explode('|', $input, 2);
+                $file = trim($parts[0] ?? '');
+                $style = trim($parts[1] ?? '');
+                return mcpStreamableAssertBoundedToolResult(handleWorkPrompt(mcpWorkPromptArgs($rootDir, $file, $style)));
+            });
         },
         name: 'workprompt',
         description: 'Generate/override LightnCandy HBS work.layout model/template for a file. Input: "path|style prompt".'
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleCreate(mcpCreateArgs($rootDir, $args));
+        function (Context $context, string $dest, string $path = '', string $url = '') use ($rootDir) {
+            $args = compact('dest', 'path', 'url');
+            return mcpStreamableRunTool($rootDir, 'create', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleCreate(mcpCreateArgs($rootDir, $args)));
+            });
         },
         name: 'create',
         description: 'Create entry under /poff. Required: dest (relative inside /poff). Optional: path (copy) or url (download).',
@@ -64,13 +74,16 @@ $server = Server::make()
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleExportContent([
-                'rootDir' => $rootDir,
-                'path' => $args['path'] ?? '',
-                'baseUrl' => $args['baseUrl'] ?? '',
-                'sourceId' => $args['sourceId'] ?? '',
-            ]);
+        function (Context $context, string $path = '', string $baseUrl = '', string $sourceId = '') use ($rootDir) {
+            $args = compact('path', 'baseUrl', 'sourceId');
+            return mcpStreamableRunTool($rootDir, 'export_content', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleExportContent([
+                    'rootDir' => $rootDir,
+                    'path' => $args['path'] ?? '',
+                    'baseUrl' => $args['baseUrl'] ?? '',
+                    'sourceId' => $args['sourceId'] ?? '',
+                ]));
+            });
         },
         name: 'export_content',
         description: 'Export a folder as normalized JSON content for remote CMS nodes. Optional: path, baseUrl, sourceId.',
@@ -84,17 +97,20 @@ $server = Server::make()
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleImportRemote([
-                'rootDir' => $rootDir,
-                'path' => $args['path'] ?? '',
-                'url' => $args['url'] ?? '',
-                'sourceId' => $args['sourceId'] ?? '',
-                'replace' => (bool) ($args['replace'] ?? false),
-                'mode' => $args['mode'] ?? 'follow',
-                'destinationName' => $args['destinationName'] ?? '',
-                'createPlayer' => (bool) ($args['createPlayer'] ?? false),
-            ]);
+        function (Context $context, string $url, string $path = '', string $sourceId = '', bool $replace = false, string $mode = 'follow', string $destinationName = '', bool $createPlayer = false) use ($rootDir) {
+            $args = compact('url', 'path', 'sourceId', 'replace', 'mode', 'destinationName', 'createPlayer');
+            return mcpStreamableRunTool($rootDir, 'import_remote', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleImportRemote([
+                    'rootDir' => $rootDir,
+                    'path' => $args['path'] ?? '',
+                    'url' => $args['url'] ?? '',
+                    'sourceId' => $args['sourceId'] ?? '',
+                    'replace' => (bool) ($args['replace'] ?? false),
+                    'mode' => $args['mode'] ?? 'follow',
+                    'destinationName' => $args['destinationName'] ?? '',
+                    'createPlayer' => (bool) ($args['createPlayer'] ?? false),
+                ]));
+            });
         },
         name: 'import_remote',
         description: 'Follow a remote export feed or copy its public files into a local folder. Required: url. Optional: path, sourceId, replace, mode, destinationName, createPlayer.',
@@ -113,11 +129,14 @@ $server = Server::make()
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleConverters([
-                'rootDir' => $rootDir,
-                'input' => $args,
-            ]);
+        function (Context $context, string $path = '', string $mimeType = '', string $kind = '') use ($rootDir) {
+            $args = compact('path', 'mimeType', 'kind');
+            return mcpStreamableRunTool($rootDir, 'converters', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleConverters([
+                    'rootDir' => $rootDir,
+                    'input' => $args,
+                ]));
+            });
         },
         name: 'converters',
         description: 'List poff converters available for a MIME/worktype/file extension.',
@@ -131,11 +150,14 @@ $server = Server::make()
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleConvert([
-                'rootDir' => $rootDir,
-                'payload' => $args,
-            ]);
+        function (Context $context, array $source, array $converter, array $target = []) use ($rootDir) {
+            $args = compact('source', 'converter', 'target');
+            return mcpStreamableRunTool($rootDir, 'convert', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleConvert([
+                    'rootDir' => $rootDir,
+                    'payload' => $args,
+                ]));
+            });
         },
         name: 'convert',
         description: 'Convert a source work into a web-readable generated work payload.',
@@ -150,11 +172,14 @@ $server = Server::make()
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleSaveConvertedWork([
-                'rootDir' => $rootDir,
-                'payload' => $args,
-            ]);
+        function (Context $context, string $sourcePath, array $conversion) use ($rootDir) {
+            $args = compact('sourcePath', 'conversion');
+            return mcpStreamableRunTool($rootDir, 'save_converted_work', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleSaveConvertedWork([
+                    'rootDir' => $rootDir,
+                    'payload' => $args,
+                ]));
+            });
         },
         name: 'save_converted_work',
         description: 'Save a successful conversion response as hidden generated work beside the source.',
@@ -168,30 +193,36 @@ $server = Server::make()
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleCreateConverter([
-                'rootDir' => $rootDir,
-                'path' => $args['path'] ?? '',
-                'payload' => $args,
-            ]);
+        function (Context $context, string $name, string $path = '') use ($rootDir) {
+            $args = compact('name', 'path');
+            return mcpStreamableRunTool($rootDir, 'create_converter', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleCreateConverter([
+                    'rootDir' => $rootDir,
+                    'path' => $args['path'] ?? '',
+                    'payload' => $args,
+                ]));
+            });
         },
         name: 'create_converter',
-        description: 'Create a new folder-backed converter app from the default starter grain.',
+        description: 'Create a new folder-backed converter app from the default starter grain. Authorization is scoped to Node Edit Mode.',
         inputSchema: [
             'type' => 'object',
             'properties' => [
-                'path' => ['type' => 'string', 'description' => 'Relative content path used for editor access checks'],
+                'path' => ['type' => 'string', 'description' => 'Optional relative source Work path; destination permission scope remains the Node root.'],
                 'name' => ['type' => 'string', 'description' => 'Converter folder name such as convert-image'],
             ],
             'required' => ['name'],
         ]
     )
     ->withTool(
-        function (array $args) use ($rootDir) {
-            return handleConverterPrompt([
-                'rootDir' => $rootDir,
-                'path' => $args['path'] ?? '',
-            ]);
+        function (Context $context, string $path = '') use ($rootDir) {
+            $args = compact('path');
+            return mcpStreamableRunTool($rootDir, 'converter_prompt', $args, $context, static function () use ($rootDir, $args) {
+                return mcpStreamableAssertBoundedToolResult(handleConverterPrompt([
+                    'rootDir' => $rootDir,
+                    'path' => $args['path'] ?? '',
+                ]));
+            });
         },
         name: 'converter_prompt',
         description: 'Return prompt instructions and grain metadata for editing a folder-backed poff converter app.',
@@ -210,11 +241,17 @@ $stateless = getenv('MCP_STATELESS') === '1';
 
 $transport = new StreamableHttpServerTransport(
     '127.0.0.1',
-    8080,
+    mcpStreamablePort(),
     'mcp',
     sslContext: null,
     enableJsonResponse: $jsonMode,
-    stateless: $jsonMode ? true : $stateless // JSON mode prefers stateless POST; SSE mode keeps false unless explicitly set
+    stateless: $jsonMode ? true : $stateless, // JSON mode prefers stateless POST; SSE mode keeps false unless explicitly set
+    middlewares: [
+        new StreamingRequestMiddleware(), // Disable React HTTP's implicit 64 KiB cap.
+        new LimitConcurrentRequestsMiddleware(2),
+        mcpStreamableHttpAuthMiddleware($rootDir),
+        new RequestBodyBufferMiddleware(MCP_STREAMABLE_REQUEST_MAX_BYTES),
+    ]
 );
 
 $server->listen($transport);

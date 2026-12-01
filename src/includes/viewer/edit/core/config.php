@@ -126,7 +126,7 @@ function cmsWorktypeMapCatalogForConfig(array $config, string $subjectType, stri
     return ['rows' => $rows, 'count' => count($rows)];
 }
 
-function cmsAnnotateConfigWorktypeCatalog(array $config, string $subjectType, string $targetDir, ?string $targetFile = null, array $folderViewData = []): array
+function cmsAnnotateConfigWorktypeCatalog(array $config, string $subjectType, string $targetDir, ?string $targetFile = null, array $folderViewData = [], ?string $nodeRootDir = null): array
 {
     $config['workTemplateCatalog'] = cmsWorktypeCatalogForConfig($config, $subjectType, $targetDir, $targetFile);
     $config['workTemplateMapCatalog'] = cmsWorktypeMapCatalogForConfig($config, $subjectType, $targetDir, $targetFile, $folderViewData);
@@ -142,6 +142,11 @@ function cmsAnnotateConfigWorktypeCatalog(array $config, string $subjectType, st
             ? $config['work']['converter']
             : [];
         $selectedNode = is_array($selectedConverter['node'] ?? null) ? $selectedConverter['node'] : [];
+        if (trim((string) ($selectedConverter['id'] ?? '')) !== '' && !is_array($selectedConverter['node'] ?? null)) {
+            $selectedLocal = Converter::definitionForSelection($selectedConverter, $nodeRootDir ?? (getcwd() ?: $targetDir));
+            if ($selectedLocal !== null && Converter::matches($selectedLocal, $mime, $kind, $extension)) $availableConverters[] = $selectedLocal;
+        }
+
         if (
             trim((string) ($selectedConverter['id'] ?? '')) !== ''
             && trim((string) ($selectedNode['endpoint'] ?? '')) !== ''
@@ -163,7 +168,9 @@ function cmsAnnotateConfigWorktypeCatalog(array $config, string $subjectType, st
             'remoteNodeUrl' => '',
             'autoLoadRemote' => false,
         ];
-        $folderConfig = class_exists('PoffConfig') ? PoffConfig::read($targetDir) : [];
+        $folderConfig = class_exists('PoffConfig')
+            ? PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES)
+            : [];
         $tree = is_array($folderConfig['tree'] ?? null) ? $folderConfig['tree'] : [];
         $sameTypeFiles = array_values(array_filter($tree, static function ($item) use ($targetDir, $mime): bool {
             if (

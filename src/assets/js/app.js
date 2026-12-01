@@ -1,3 +1,4 @@
+import { retireEditorAuthUrl } from './api/edit.js';
 import { createEditController } from './edit/controller.js';
 import { initNavigation } from './nav/navigation.js';
 import {
@@ -8,6 +9,7 @@ import {
     scrollToPreview,
 } from './app/helpers.js';
 
+retireEditorAuthUrl();
 redirectLegacyMcpHash();
 
 const elements = createAppElements();

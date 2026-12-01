@@ -90,6 +90,15 @@ export function focusPromptTemplateField(isLayoutTarget) {
     field.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+export function focusPromptScriptField() {
+    const field = document.querySelector('#edit-layout-primary-js');
+    if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) {
+        return;
+    }
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 export function syncWorkFieldEditors(nextWork = null) {
     if (!nextWork || typeof nextWork !== 'object') {
         return;

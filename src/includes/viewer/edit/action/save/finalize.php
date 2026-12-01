@@ -65,5 +65,7 @@ function cmsEditSaveFinalize(array &$config, string $targetDir, string $subjectT
     if ($encoded === false) {
         cmsJsonResponse(['allowed' => true, 'error' => 'Failed to encode config JSON.'], 500);
     }
-    file_put_contents($configPath, $encoded);
+    if (!PoffConfig::writeMetadataJsonAtomically($configPath, $config)) {
+        cmsJsonResponse(['allowed' => true, 'error' => 'Failed to write config JSON safely.'], 500);
+    }
 }

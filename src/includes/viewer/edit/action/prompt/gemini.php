@@ -11,8 +11,8 @@ function cmsEditPromptRunGemini(array $request): array
     $payload = ['contents' => [[ 'parts' => [['text' => $promptText], ...($request['image'] ? [[
         'inline_data' => ['mime_type' => $request['image']['mimeType'], 'data' => $request['image']['base64']],
     ]] : [])], ]]];
-    $url = sprintf('https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s', rawurlencode($usedModel), $key);
-    $response = cmsHttpPost($url, [], $payload);
+    $url = sprintf('https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent', rawurlencode($usedModel));
+    $response = cmsHttpPost($url, ['x-goog-api-key: ' . $key], $payload);
     if (!$response['ok']) {
         cmsJsonResponse(['allowed' => true, 'error' => cmsFormatPromptHttpError('Gemini', $response)]);
     }

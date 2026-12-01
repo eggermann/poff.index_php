@@ -10,7 +10,7 @@ function cmsResolveRemoteRenderedHtml(array $item): string
 
     $snapshotUrl = cmsResolveRemoteRenderedSnapshotSourceUrl($sourceUrl !== '' ? $sourceUrl : $baseUrl, $item);
     if ($snapshotUrl !== '' && cmsIsExternalLinkTarget($snapshotUrl)) {
-        $response = cmsHttpGet($snapshotUrl, ['Accept: application/json']);
+        $response = cmsHttpGetPublic($snapshotUrl, ['Accept: application/json']);
         if (is_array($response) && ($response['ok'] ?? false)) {
             $decoded = json_decode((string) ($response['body'] ?? ''), true);
             $renderedSnapshot = cmsRenderRemoteSnapshotHtml(is_array($decoded) ? $decoded : []);
@@ -22,12 +22,12 @@ function cmsResolveRemoteRenderedHtml(array $item): string
 
     $sourceUrl = cmsResolveRemoteRenderedSourceUrl($sourceUrl !== '' ? $sourceUrl : $baseUrl, $item);
     if ($sourceUrl !== '' && cmsIsExternalLinkTarget($sourceUrl)) {
-        $response = cmsHttpGet($sourceUrl);
+        $response = cmsHttpGetPublic($sourceUrl, ['Accept: text/html']);
         if (is_array($response) && ($response['ok'] ?? false)) {
-            $liveHtml = cmsNormalizeRenderedHtmlBaseUrl(
+            $liveHtml = cmsSanitizeRemoteRenderedHtml(cmsNormalizeRenderedHtmlBaseUrl(
                 cmsStripRemoteAppChrome(cmsExtractPreferredRemoteRenderedHtml(cmsExtractHtmlBodyFragment((string) ($response['body'] ?? '')))),
                 $baseUrl
-            );
+            ));
             if ($liveHtml !== '') {
                 return $liveHtml;
             }
@@ -36,10 +36,10 @@ function cmsResolveRemoteRenderedHtml(array $item): string
 
     $renderedHtml = trim((string) ($item['renderedHtml'] ?? ''));
     if ($renderedHtml !== '') {
-        return cmsNormalizeRenderedHtmlBaseUrl(
+        return cmsSanitizeRemoteRenderedHtml(cmsNormalizeRenderedHtmlBaseUrl(
             cmsStripRemoteAppChrome(cmsExtractPreferredRemoteRenderedHtml($renderedHtml)),
             $baseUrl
-        );
+        ));
     }
 
     return '';
@@ -141,7 +141,7 @@ function cmsResolveRemoteRenderedSnapshotSourceUrl(string $sourceUrl, array $ite
         if ($slug !== '') {
             $origin = $scheme . '://' . $host . $port;
             $resolveUrl = $origin . $basePath . '?ajax=resolve&slug=' . rawurlencode($slug);
-            $response = cmsHttpGet($resolveUrl);
+            $response = cmsHttpGetPublic($resolveUrl, ['Accept: application/json']);
             if (is_array($response) && ($response['ok'] ?? false)) {
                 $payload = json_decode((string) ($response['body'] ?? ''), true);
                 if (is_array($payload) && ($payload['resolved'] ?? false)) {
@@ -222,7 +222,10 @@ function cmsResolveRemoteHashRouteSourceUrl(array $parts, string $fragment): str
     }
 
     $origin = $scheme . '://' . $host . (isset($parts['port']) ? ':' . $parts['port'] : '');
-    $response = cmsHttpGet($origin . $basePath . '?ajax=resolve&slug=' . rawurlencode($slug));
+    $response = cmsHttpGetPublic(
+        $origin . $basePath . '?ajax=resolve&slug=' . rawurlencode($slug),
+        ['Accept: application/json']
+    );
     if (!is_array($response) || !($response['ok'] ?? false)) {
         return '';
     }

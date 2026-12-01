@@ -18,7 +18,14 @@ if ((string) ($_GET['ajax'] ?? '') === 'resolve') {
     @require_once __DIR__ . '/Worktype.php';
     @require_once __DIR__ . '/PoffConfig.php';
     require_once __DIR__ . '/NodeIdentity.php';
-    cmsHandleResolveRoute(cmsProjectRootDir());
+    try {
+        cmsHandleResolveRoute(cmsProjectRootDir());
+    } catch (LengthException) {
+        http_response_code(413);
+        header('Content-Type: application/json; charset=UTF-8');
+        echo json_encode(['resolved' => false, 'error' => 'Folder exceeds the safe tree limits.']);
+        return;
+    }
 }
 
 if ((string) ($_GET['mcp'] ?? '') === '1') {
@@ -27,19 +34,7 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
     @require_once __DIR__ . '/Worktype.php';
     @require_once __DIR__ . '/Converter.php';
     @require_once __DIR__ . '/PoffConfig.php';
-    require_once __DIR__ . '/../mcp/routes/workprompt.php';
-    require_once __DIR__ . '/../mcp/routes/create.php';
-    require_once __DIR__ . '/../mcp/routes/edit-config.php';
-    require_once __DIR__ . '/../mcp/routes/prompt-template.php';
-    require_once __DIR__ . '/../mcp/routes/remote-content.php';
-    require_once __DIR__ . '/../mcp/routes/reconnect-node.php';
-    require_once __DIR__ . '/../mcp/routes/remote-presentation.php';
-    require_once __DIR__ . '/../mcp/routes/converters.php';
-    require_once __DIR__ . '/../mcp/routes/convert.php';
-    require_once __DIR__ . '/../mcp/routes/converter-network.php';
-    require_once __DIR__ . '/../mcp/routes/create-converter.php';
-    require_once __DIR__ . '/../mcp/routes/converter-prompt.php';
-    require_once __DIR__ . '/../mcp/routes/style.php';
+    require_once __DIR__ . '/../mcp/dispatcher.php';
 
     register_shutdown_function(static function (): void {
         $error = error_get_last();
@@ -65,117 +60,20 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
         $runtime = mcpRuntimeContext();
         $rootDir = $runtime['rootDir'];
         $route = mcpQueryString('route', 'info') ?? 'info';
-        $prompt = mcpQueryString('prompt', '') ?? '';
-        $targetFile = mcpRouteFile();
-        $stylePrompt = mcpRouteStyle();
         $mcpUrl = $runtime['mcpUrl'];
 
         header('Content-Type: application/json');
 
-        switch ($route) {
-            case 'workprompt':
-                mcpJsonResponse(handleWorkPrompt(mcpWorkPromptArgs($rootDir, $targetFile, $stylePrompt)));
-            case 'create':
-                mcpJsonResponse(handleCreate(mcpCreateArgs($rootDir, [
-                    'dest' => mcpRouteDest(),
-                    'path' => mcpQueryString('path', null),
-                    'url' => mcpQueryString('url', null),
-                    'poffDir' => $runtime['poffDir'],
-                ])));
-            case 'edit-config':
-                mcpJsonResponse(handleEditConfig([
-                    'rootDir' => $rootDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'prompt-template':
-                mcpJsonResponse(handlePromptTemplate([
-                    'rootDir' => $rootDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'export-content':
-                mcpJsonResponse(handleExportContent([
-                    'rootDir' => $rootDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'reconnect-node':
-                mcpJsonResponse(handleReconnectNode($rootDir, mcpReadRequestData(), $_SERVER['REQUEST_METHOD'] ?? 'GET'));
-            case 'import-remote':
-                $remoteInput = mcpReadRequestData();
-                mcpJsonResponse(handleImportRemote([
-                    'rootDir' => $rootDir,
-                    'path' => (string) ($remoteInput['path'] ?? mcpRoutePath()),
-                    'url' => (string) ($remoteInput['url'] ?? (mcpQueryString('url', '') ?? '')),
-                    'sourceId' => (string) ($remoteInput['sourceId'] ?? (mcpQueryString('sourceId', '') ?? '')),
-                    'replace' => (bool) ($remoteInput['replace'] ?? in_array(strtolower(mcpQueryString('replace', '') ?? ''), ['1', 'true', 'yes'], true)),
-                    'mode' => (string) ($remoteInput['mode'] ?? 'follow'),
-                    'destinationName' => (string) ($remoteInput['destinationName'] ?? ''),
-                    'createPlayer' => (bool) ($remoteInput['createPlayer'] ?? false),
-                ]));
-            case 'remote-work-presentation':
-                mcpJsonResponse(handleRemoteWorkPresentation([
-                    'rootDir' => $rootDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'converters':
-                mcpJsonResponse(handleConverters([
-                    'rootDir' => $rootDir,
-                    'input' => mcpConvertersInput(),
-                ]));
-            case 'convert':
-                mcpJsonResponse(handleConvert([
-                    'rootDir' => $rootDir,
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'converter-offers':
-                mcpJsonResponse(handleConverterOffers([
-                    'rootDir' => $rootDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'remote-converters':
-                mcpJsonResponse(handleRemoteConverters([
-                    'rootDir' => $rootDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'register-node':
-                mcpJsonResponse(handleRegisterPoffNode([
-                    'rootDir' => $rootDir,
-                    'input' => mcpReadRequestData(),
-                ]));
-            case 'convert-offered':
-                mcpJsonResponse(handleConvertOffered([
-                    'rootDir' => $rootDir,
-                    'payload' => mcpReadLimitedRequestData(Converter::MAX_REMOTE_REQUEST_BYTES),
-                ]));
-            case 'create-converter':
-                mcpJsonResponse(handleCreateConverter([
-                    'rootDir' => $rootDir,
-                    'path' => mcpRoutePath(),
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'save-converted-work':
-                mcpJsonResponse(handleSaveConvertedWork([
-                    'rootDir' => $rootDir,
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'bulk-convert':
-                mcpJsonResponse(handleBulkConvert([
-                    'rootDir' => $rootDir,
-                    'payload' => mcpReadRequestData(),
-                ]));
-            case 'converter-prompt':
-                mcpJsonResponse(handleConverterPrompt([
-                    'rootDir' => $rootDir,
-                    'path' => mcpRoutePath(),
-                ]));
-            case 'style':
-                mcpJsonResponse(handleStyleRoute($prompt, $mcpUrl, $rootDir . DIRECTORY_SEPARATOR . 'poff.config.toon'));
-            default:
-                mcpJsonResponse([
-                    'route' => 'info',
-                    'mcpUrl' => $mcpUrl,
-                    'rootDir' => $rootDir,
-                ]);
-        }
+        $response = mcpDispatchJsonRoute($route, $rootDir, $mcpUrl, $runtime['poffDir'], $rootDir . DIRECTORY_SEPARATOR . 'poff.config.toon');
+        mcpJsonResponse($response ?? [
+            'route' => 'info',
+            'mcpUrl' => $mcpUrl,
+        ]);
+    } catch (LengthException) {
+        mcpJsonResponse([
+            'ok' => false,
+            'error' => 'Folder exceeds the safe tree limits.',
+        ], 413);
     } catch (Throwable $error) {
         mcpJsonResponse([
             'ok' => false,
@@ -191,28 +89,52 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
 
 if (($_GET['ajax'] ?? '') === 'snapshot') {
     $baseDir = cmsProjectRootDir();
-    cmsHandleSnapshotRoute($baseDir);
+    try {
+        cmsHandleSnapshotRoute($baseDir);
+    } catch (LengthException) {
+        http_response_code(413);
+        header('Content-Type: application/json; charset=UTF-8');
+        echo json_encode(['resolved' => false, 'error' => 'Folder exceeds the safe tree limits.']);
+        return;
+    }
 }
 
 if (($_GET['ajax'] ?? '') === 'nav') {
     $baseDir = cmsProjectRootDir();
     $currentRelativePath = isset($_GET['path']) ? trim((string) $_GET['path'], '/\\') : '';
-    $currentAbsolutePath = $baseDir . ($currentRelativePath ? DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $currentRelativePath) : '');
+    $navTarget = cmsResolveViewerNavDirectory($baseDir, $currentRelativePath);
+    if ($navTarget === null) {
+        http_response_code(404);
+        echo 'Path not found.';
+        return;
+    }
+    $currentRelativePath = $navTarget['relativePath'];
+    $currentAbsolutePath = $navTarget['dir'];
     $currentScript = basename($_SERVER['SCRIPT_NAME']);
-    $folderPoffConfig = is_dir($currentAbsolutePath) && class_exists('PoffConfig')
-        ? PoffConfig::ensure($currentAbsolutePath)
-        : null;
+    $outputBufferLevel = ob_get_level();
+    try {
+        $folderPoffConfig = class_exists('PoffConfig')
+            ? PoffConfig::read($currentAbsolutePath, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES)
+            : null;
+        $navMarkup = cmsRenderNavListMarkup([
+            'baseDir' => $baseDir,
+            'currentRelativePath' => $currentRelativePath,
+            'currentAbsolutePath' => $currentAbsolutePath,
+            'currentScript' => $currentScript,
+            'folderPoffConfig' => $folderPoffConfig,
+        ]);
+    } catch (LengthException) {
+        while (ob_get_level() > $outputBufferLevel) {
+            ob_end_clean();
+        }
+        http_response_code(413);
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo 'Folder exceeds the safe tree limits.';
+        return;
+    }
 
     header('Content-Type: text/html; charset=UTF-8');
-    echo '<ul id="navList" class="nav-list">';
-    echo cmsRenderNavListMarkup([
-        'baseDir' => $baseDir,
-        'currentRelativePath' => $currentRelativePath,
-        'currentAbsolutePath' => $currentAbsolutePath,
-        'currentScript' => $currentScript,
-        'folderPoffConfig' => $folderPoffConfig,
-    ]);
-    echo '</ul>';
+    echo '<ul id="navList" class="nav-list">' . $navMarkup . '</ul>';
     return;
 }
 
@@ -241,6 +163,11 @@ if (in_array($viewerEditAction, ['auth', 'config', 'save', 'prompt', 'upload', '
 
     try {
         cmsHandleEditAction();
+    } catch (LengthException) {
+        cmsJsonResponse([
+            'allowed' => false,
+            'error' => 'Folder exceeds the safe tree limits.',
+        ], 413);
     } catch (Throwable $error) {
         cmsJsonResponse([
             'allowed' => true,

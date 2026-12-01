@@ -9,13 +9,32 @@ function safeLocalStorage() {
     }
 }
 
+function scopedAuthStorageKey() {
+    return `${EDIT_AUTH_TOKEN_STORAGE_KEY}:${window.location.pathname}`;
+}
+
+export function retireEditorAuthUrl() {
+    try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('authToken') && typeof window.history?.replaceState === 'function') {
+            url.searchParams.delete('authToken');
+            window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+        }
+    } catch {
+        // Restricted browser history does not affect server-side auth policy.
+    }
+}
+
 export function getEditorAuthToken() {
     const storage = safeLocalStorage();
     if (!storage) {
         return '';
     }
     try {
-        return String(storage.getItem(EDIT_AUTH_TOKEN_STORAGE_KEY) || '').trim();
+        const scoped = String(storage.getItem(scopedAuthStorageKey()) || '').trim();
+        if (scoped) return scoped;
+        const legacy = String(storage.getItem(EDIT_AUTH_TOKEN_STORAGE_KEY) || '').trim();
+        return legacy.startsWith('poff_v2.') ? '' : legacy;
     } catch (err) {
         return '';
     }
@@ -29,9 +48,12 @@ export function setEditorAuthToken(token) {
     const value = String(token || '').trim();
     try {
         if (value === '') {
+            storage.removeItem(scopedAuthStorageKey());
             storage.removeItem(EDIT_AUTH_TOKEN_STORAGE_KEY);
         } else {
-            storage.setItem(EDIT_AUTH_TOKEN_STORAGE_KEY, value);
+            storage.setItem(value.startsWith('poff_v2.') ? scopedAuthStorageKey() : EDIT_AUTH_TOKEN_STORAGE_KEY, value);
+            if (value.startsWith('poff_v2.')) storage.removeItem(EDIT_AUTH_TOKEN_STORAGE_KEY);
+            else storage.removeItem(scopedAuthStorageKey());
         }
     } catch (err) {
         // Ignore storage failures in privacy-restricted browsers.
@@ -77,10 +99,6 @@ export function buildCmsUrl(action, path) {
     url.searchParams.set('edit', action);
     if (path) {
         url.searchParams.set('path', path);
-    }
-    const token = getEditorAuthToken();
-    if (token !== '') {
-        url.searchParams.set('authToken', token);
     }
     return url.toString();
 }
@@ -234,7 +252,7 @@ export async function requestMcpRoute(route, payload = {}) {
 export async function requestEditAuth(payload = {}) {
     const url = buildCmsUrl('auth', payload.path || '');
     const method = payload.method === 'GET' ? 'GET' : 'POST';
-    const bodyPayload = { ...payload };
+    const bodyPayload = { credentialVersion: 2, ...payload };
     delete bodyPayload.method;
     const formBody = new URLSearchParams();
     Object.entries(bodyPayload).forEach(([key, value]) => {
@@ -259,6 +277,8 @@ export async function requestEditAuth(payload = {}) {
         } catch (err) {
             data = null;
         }
+        if (data?.authToken && data?.allowed !== false) setEditorAuthToken(data.authToken);
+        if (data?.auth?.authenticated === false) clearEditorAuthToken();
         if (!res.ok) {
             return data || {
                 allowed: false,

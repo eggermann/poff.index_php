@@ -11,7 +11,9 @@ function handleCreateConverter(array $opts): array
     $path = trim((string) ($payload['path'] ?? $opts['path'] ?? ''), "/\\");
     $name = trim((string) ($payload['name'] ?? ''));
 
-    $access = mcpEditorAccessState($rootDir, $path);
+    // Converter apps are created under the Node-level converters directory;
+    // the optional path is source context, not the destination permission scope.
+    $access = mcpEditorAccessState($rootDir);
     if (!$access['allowed']) {
         return array_merge(['route' => 'create-converter'], $access);
     }

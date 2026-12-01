@@ -22,7 +22,7 @@ function cmsHandleEditSaveAction(array $ctx): void
         $ctx['targetDir'],
         $ctx['subjectType'] === 'file' ? (string) $ctx['targetFile'] : null
     );
-    $responseConfig = cmsAnnotateConfigWorktypeCatalog($responseConfig, $ctx['subjectType'], $ctx['targetDir'], $ctx['targetFile'], $ctx['subjectType'] === 'folder' ? ($ctx['folderViewData'] ?? []) : []);
+    $responseConfig = cmsAnnotateConfigWorktypeCatalog($responseConfig, $ctx['subjectType'], $ctx['targetDir'], $ctx['targetFile'], $ctx['subjectType'] === 'folder' ? ($ctx['folderViewData'] ?? []) : [], $ctx['rootDir']);
 
     cmsJsonResponse([
         'allowed' => true,

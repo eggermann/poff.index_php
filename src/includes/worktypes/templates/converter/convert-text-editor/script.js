@@ -97,24 +97,9 @@
       return fallback.value;
     };
 
-    const buildEndpoint = () => {
-      const pathname = String(window.location.pathname || '/');
-      const normalizedBasePath = pathname.endsWith('/')
-        ? pathname
-        : `${pathname}/`;
-      return new URL(
-        'worktypes/templates/converter/convert-text-editor/converter.php',
-        `${window.location.origin}${normalizedBasePath}`
-      ).toString();
-    };
-
     const payloadProvider = ({ converter = {} } = {}) => ({
       converter: {
         ...converter,
-        node: {
-          id: 'text-editor-local-php',
-          endpoint: buildEndpoint(),
-        },
       },
       editor: {
         content: currentValue(),
@@ -154,7 +139,7 @@
         useSoftTabs: true,
         tabSize: 2,
       });
-      updateStatus('Editor ready. Convert will send the current editor content to local PHP.');
+      updateStatus('Editor ready. Convert uses the selected Converter Work.');
       return true;
     };
 

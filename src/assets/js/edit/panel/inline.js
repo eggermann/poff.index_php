@@ -17,6 +17,7 @@ import { renderEditLayoutPanel } from './layout.js';
 import {
     PASSWORD_DETAILS_STORAGE_KEY,
     RESERVED_WORK_CONFIG_KEYS,
+    converterFormatOptions,
     readMediaConfigFromForm,
     renderConverterSection,
     renderDirectFileLink,
@@ -302,6 +303,8 @@ export function renderEditPanel({
     const remotePresentationUrlInput = editPanel.querySelector('#edit-remote-presentation-url');
     const remotePresentationCheckButton = editPanel.querySelector('#editCheckRemotePresentation');
     const remotePresentationApplyButton = editPanel.querySelector('#editApplyRemotePresentation');
+    const remotePresentationScriptTrust = editPanel.querySelector('#editRemotePresentationScriptTrust');
+    const remotePresentationTrustScript = editPanel.querySelector('#editRemotePresentationTrustScript');
     const remotePresentationStatus = editPanel.querySelector('#editRemotePresentationStatus');
     const remotePresentationOffer = editPanel.querySelector('#editRemotePresentationOffer');
     const remotePresentationOfferTitle = editPanel.querySelector('#editRemotePresentationOfferTitle');
@@ -353,12 +356,10 @@ export function renderEditPanel({
         } catch {
             defaults = {};
         }
-        const formats = Array.isArray(ui?.format?.options) && ui.format.options.length
-            ? ui.format.options
-            : String(selectedOption?.dataset?.converterFormats || '')
-                .split(',')
-                .map((item) => item.trim())
-                .filter(Boolean);
+        const formats = converterFormatOptions(
+            String(selectedOption?.dataset?.converterFormats || '').split(',').map((item) => item.trim()).filter(Boolean),
+            ui
+        );
         const qualityOptions = Array.isArray(ui?.quality?.options) && ui.quality.options.length
             ? ui.quality.options
             : ['preview', 'default', 'archival', 'small-web'];
@@ -406,7 +407,7 @@ export function renderEditPanel({
         if (!(convertButton instanceof HTMLButtonElement) || !(converterSelect instanceof HTMLSelectElement)) {
             return;
         }
-        convertButton.disabled = String(converterSelect.value || '').trim() === '';
+        convertButton.disabled = String(converterSelect.value || '').trim() === '' || converterSelect.selectedOptions?.[0]?.disabled === true;
     };
 
     if (titleInput && typeof onTitleInput === 'function') {
@@ -502,6 +503,10 @@ export function renderEditPanel({
             await onCreateConverter({ statusEl, form });
         });
     }
+    const localConvertersButton = editPanel.querySelector('#editLoadLocalConverters');
+    if (localConvertersButton && typeof onLoadConverterNode === 'function') {
+        localConvertersButton.addEventListener('click', () => onLoadConverterNode({ local: true, statusEl }));
+    }
     if (converterNodeUrlInput && typeof onLoadConverterNode === 'function') {
         const loadConverterNode = async () => {
             await onLoadConverterNode({
@@ -520,6 +525,8 @@ export function renderEditPanel({
         remotePresentationCheckButton.addEventListener('click', async () => {
             const sourceUrl = String(remotePresentationUrlInput.value || '').trim();
             inspectedRemotePresentation = null;
+            if (remotePresentationTrustScript) remotePresentationTrustScript.checked = false;
+            if (remotePresentationScriptTrust) remotePresentationScriptTrust.hidden = true;
             remotePresentationCheckButton.disabled = true;
             remotePresentationCheckButton.textContent = 'Checking...';
             if (remotePresentationOffer) {
@@ -535,6 +542,7 @@ export function renderEditPanel({
                 const compatible = offer?.compatible === true;
                 const remote = offer?.remote && typeof offer.remote === 'object' ? offer.remote : {};
                 const presentation = offer?.presentation && typeof offer.presentation === 'object' ? offer.presentation : {};
+                const scriptRequiresTrust = String(presentation.scriptJs || '').trim() !== '';
                 const bytes = offer?.presentationBytes && typeof offer.presentationBytes === 'object' ? offer.presentationBytes : {};
                 const localPresentation = offer?.localPresentation && typeof offer.localPresentation === 'object' ? offer.localPresentation : {};
                 const matches = Array.isArray(offer?.matches) ? offer.matches.join(' · ') : '';
@@ -560,6 +568,7 @@ export function renderEditPanel({
                 if (remotePresentationHbsMeta) remotePresentationHbsMeta.textContent = `work.hbs · ${Number(bytes['work.hbs'] || 0)} bytes`;
                 if (remotePresentationCssMeta) remotePresentationCssMeta.textContent = `style.css · ${Number(bytes['style.css'] || 0)} bytes`;
                 if (remotePresentationJsMeta) remotePresentationJsMeta.textContent = `script.js · ${Number(bytes['script.js'] || 0)} bytes`;
+                if (remotePresentationScriptTrust) remotePresentationScriptTrust.hidden = !scriptRequiresTrust;
                 if (remotePresentationConflict) {
                     const existingFiles = Object.entries(localPresentation.files || {})
                         .filter(([, state]) => state?.exists === true)
@@ -570,7 +579,7 @@ export function renderEditPanel({
                         : '';
                 }
                 if (remotePresentationApplyButton) {
-                    remotePresentationApplyButton.disabled = !compatible;
+                    remotePresentationApplyButton.disabled = !compatible || (scriptRequiresTrust && !remotePresentationTrustScript?.checked);
                     remotePresentationApplyButton.textContent = localPresentation.hasPresentation
                         ? 'Replace complete presentation'
                         : 'Copy complete presentation';
@@ -588,15 +597,30 @@ export function renderEditPanel({
             }
         });
     }
+    if (remotePresentationTrustScript && remotePresentationApplyButton) {
+        remotePresentationTrustScript.addEventListener('change', () => {
+            const scriptRequiresTrust = String(inspectedRemotePresentation?.presentation?.scriptJs || '').trim() !== '';
+            remotePresentationApplyButton.disabled = !inspectedRemotePresentation?.compatible
+                || (scriptRequiresTrust && !remotePresentationTrustScript.checked);
+        });
+    }
     if (remotePresentationApplyButton && typeof onApplyRemotePresentation === 'function') {
         remotePresentationApplyButton.addEventListener('click', async () => {
             if (!inspectedRemotePresentation?.compatible) {
                 return;
             }
+            const scriptRequiresTrust = String(inspectedRemotePresentation?.presentation?.scriptJs || '').trim() !== '';
+            if (scriptRequiresTrust && !remotePresentationTrustScript?.checked) {
+                return;
+            }
             remotePresentationApplyButton.disabled = true;
             remotePresentationApplyButton.textContent = 'Copying complete presentation...';
             try {
-                const result = await onApplyRemotePresentation({ offer: inspectedRemotePresentation, statusEl: remotePresentationStatus });
+                const result = await onApplyRemotePresentation({
+                    offer: inspectedRemotePresentation,
+                    trustRemoteScript: scriptRequiresTrust && remotePresentationTrustScript?.checked === true,
+                    statusEl: remotePresentationStatus,
+                });
                 remotePresentationApplyButton.textContent = 'Presentation copied';
                 setStatusMessage(
                     remotePresentationStatus,

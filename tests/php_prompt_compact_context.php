@@ -31,8 +31,15 @@ $fileConfig['work']['fields'] = [
         'label' => 'Text 1',
         'value' => 'Prominent section copy',
     ],
+    [
+        'type' => 'text',
+        'name' => 'api_token',
+        'label' => 'API token',
+        'value' => 'sensitive-api-token-value',
+    ],
 ];
 $fileConfig['work']['text1'] = 'Prominent section copy';
+$fileConfig['work']['privateKey'] = 'sensitive-private-key-value';
 $fileConfig['work']['templateMap'] = [
     'video/quicktime' => 'video',
     'image/jpeg' => 'image',
@@ -49,6 +56,7 @@ $rootConfig = [
         ['name' => 'background.jpg', 'type' => 'file', 'path' => 'background.jpg', 'visible' => true],
         ['name' => 'overlay.mov', 'type' => 'file', 'path' => 'overlay.mov', 'visible' => true],
         ['name' => 'external-link', 'type' => 'link', 'path' => 'external-link', 'linkUrl' => 'https://example.com', 'visible' => true],
+        ['name' => 'credential-link', 'type' => 'link', 'path' => 'credential-link', 'linkUrl' => 'https://user:pass@example.com/work?access_token=link-secret&view=1', 'visible' => true],
     ],
 ];
 $fileContext = cmsPromptCompactContext(cmsBuildPromptContext($fileName, 'file', $fileConfig, $fileName, false, '', [], [

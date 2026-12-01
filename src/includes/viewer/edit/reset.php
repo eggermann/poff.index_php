@@ -53,19 +53,22 @@ function cmsResetFolderTarget(string $rootDir, string $relativePath): array
         ];
     }
 
-    $config = PoffConfig::ensure($targetDir);
-    $config['work'] = Worktype::definition('folder');
-    $config['updatedAt'] = date('c');
-
-    $configPath = PoffConfig::configPath($targetDir);
-    $encoded = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    if ($encoded === false) {
+    $defaultWork = Worktype::definition('folder');
+    $update = PoffConfig::updateFolderConfig(
+        $targetDir,
+        static function (array $config) use ($defaultWork): array {
+            $config['work'] = $defaultWork;
+            $config['updatedAt'] = date('c');
+            return ['config' => $config, 'error' => null];
+        }
+    );
+    if (($update['error'] ?? null) !== null) {
         return [
             'reset' => [],
-            'errors' => ['Failed to encode config JSON.'],
+            'errors' => ['Failed to write config file safely.'],
         ];
     }
-    file_put_contents($configPath, $encoded);
+    $config = is_array($update['config'] ?? null) ? $update['config'] : [];
 
     return [
         'reset' => [
@@ -76,9 +79,6 @@ function cmsResetFolderTarget(string $rootDir, string $relativePath): array
             ],
         ],
         'errors' => [],
-        'config' => PoffConfig::hydrateConfigLayout(
-            json_decode($encoded, true) ?: $config,
-            $targetDir
-        ),
+        'config' => $config,
     ];
 }

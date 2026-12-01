@@ -4,11 +4,15 @@ require __DIR__ . '/../vendor/autoload.php';
 require __DIR__ . '/../src/mcp/helpers.php';
 require __DIR__ . '/../src/mcp/routes/create.php';
 
-$rootDir = realpath(__DIR__ . '/..');
+$rootDir = realpath((string) (getenv('POFF_CREATE_TEST_ROOT') ?: (__DIR__ . '/..')));
 $dest = '';
 $path = null;
 $url = null;
 $poffDir = getenv('POFF_BASE') ? rtrim(getenv('POFF_BASE'), '/\\') : null;
+
+if (getenv('POFF_CREATE_TEST_PRIVATE_DNS') === '1') {
+    $GLOBALS['__poff_converter_dns_lookup'] = static fn(string $host): array => [['ip' => '10.0.0.9']];
+}
 
 foreach ($argv as $arg) {
     if (str_starts_with($arg, '--dest=')) {

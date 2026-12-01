@@ -1,6 +1,15 @@
 import { getLayoutState } from '../../core/utils.js';
 import { getLayoutPresetValue } from '../selection.js';
 
+export function separatePromptGeneratedScript(isLayoutTarget, script) {
+    const hasGeneratedScript = isLayoutTarget && typeof script === 'string' && script.trim() !== '';
+    return {
+        editorScript: script,
+        saveScript: hasGeneratedScript ? null : script,
+        requiresReview: hasGeneratedScript,
+    };
+}
+
 function resolveLayoutName(nextLayoutValue, drawerForm, currentConfig) {
     if (typeof nextLayoutValue === 'string' && nextLayoutValue.trim()) {
         return nextLayoutValue.trim();

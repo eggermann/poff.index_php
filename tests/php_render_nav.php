@@ -31,7 +31,7 @@ if ($currentRelativePath !== '') {
     $currentAbsolutePath .= DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $currentRelativePath);
 }
 $currentScript = 'index.php';
-$config = PoffConfig::ensure($currentAbsolutePath);
+$config = PoffConfig::read($currentAbsolutePath);
 $folderPoffConfig = $config;
 
 include __DIR__ . '/../src/includes/nav.php';

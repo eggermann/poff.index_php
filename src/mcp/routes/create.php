@@ -3,6 +3,13 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../helpers.php';
 require_once __DIR__ . '/../../includes/PoffConfig.php';
+require_once __DIR__ . '/../../includes/Converter.php';
+require_once __DIR__ . '/../../includes/Core/RemoteFeedImport.php';
+
+const MCP_CREATE_REMOTE_MAX_BYTES = 134217728;
+const MCP_CREATE_COPY_MAX_ENTRIES = 5000;
+const MCP_CREATE_COPY_MAX_DEPTH = 24;
+const MCP_CREATE_COPY_MAX_BYTES = 536870912;
 
 function mcpSanitizeRelPath(string $path): string
 {
@@ -30,37 +37,231 @@ function mcp_sanitize_relpath(string $path): string
     return mcpSanitizeRelPath($path);
 }
 
-function mcpCopyRecursive(string $src, string $dst): void
+function mcpCreateCopyDirectoryEntries(string $directory): array
 {
+    $handle = @opendir($directory);
+    if (!is_resource($handle)) {
+        throw new RuntimeException('Could not read a local copy source directory.');
+    }
+    $entries = [];
+    try {
+        while (($entry = readdir($handle)) !== false) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $entries[] = $entry;
+            if (count($entries) > MCP_CREATE_COPY_MAX_ENTRIES) {
+                throw new LengthException('Local copy source exceeds the directory entry limit.');
+            }
+        }
+    } finally {
+        closedir($handle);
+    }
+    sort($entries, SORT_STRING);
+    return $entries;
+}
+
+function mcpInspectLocalCopyTree(string $path, array &$budget = [], int $depth = 0): void
+{
+    if ($depth > MCP_CREATE_COPY_MAX_DEPTH) {
+        throw new LengthException('Local copy source exceeds the safe depth limit.');
+    }
+    if (is_link($path)) {
+        return;
+    }
+    if (is_dir($path)) {
+        foreach (mcpCreateCopyDirectoryEntries($path) as $entry) {
+            $budget['entries'] = (int) ($budget['entries'] ?? 0) + 1;
+            if ($budget['entries'] > MCP_CREATE_COPY_MAX_ENTRIES) {
+                throw new LengthException('Local copy source exceeds the safe entry limit.');
+            }
+            mcpInspectLocalCopyTree($path . DIRECTORY_SEPARATOR . $entry, $budget, $depth + 1);
+        }
+        return;
+    }
+    if (!is_file($path)) {
+        return;
+    }
+    $size = @filesize($path);
+    if (!is_int($size) || $size < 0) {
+        throw new RuntimeException('Could not inspect a local copy source file.');
+    }
+    $budget['bytes'] = (int) ($budget['bytes'] ?? 0) + $size;
+    if ($budget['bytes'] > MCP_CREATE_COPY_MAX_BYTES) {
+        throw new LengthException('Local copy source exceeds the total byte limit.');
+    }
+}
+
+function mcpCopyIsOperatorState(string $path): bool
+{
+    $name = strtolower(basename($path));
+    return in_array($name, ['.poff-auth.php', 'auth.config.php', 'poff.node.json'], true)
+        || str_starts_with($name, '.poff-auth') || str_starts_with($name, 'auth.config.php.')
+        || $name === '.env' || str_starts_with($name, '.env.')
+        || str_starts_with($name, '.poff-node-');
+}
+
+function mcpCopyRecursive(string $src, string $dst, ?array &$budget = null, int $depth = 0): void
+{
+    // A local Work copy must not follow a child symlink out of its source tree.
+    if (is_link($src) || is_link($dst) || mcpCopyIsOperatorState($src)) {
+        return;
+    }
+    if ($depth > MCP_CREATE_COPY_MAX_DEPTH) {
+        throw new LengthException('Local copy source exceeds the safe depth limit.');
+    }
+    $budget ??= ['entries' => 0, 'bytes' => 0];
+
     if (is_dir($src)) {
         if (!is_dir($dst)) {
-            mkdir($dst, 0755, true);
+            if (!mkdir($dst, 0755, true) && !is_dir($dst)) {
+                throw new RuntimeException('Could not create a local copy destination directory.');
+            }
         }
-        $items = scandir($src);
-        if ($items === false) {
-            return;
-        }
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
+        foreach (mcpCreateCopyDirectoryEntries($src) as $item) {
+            $budget['entries']++;
+            if ($budget['entries'] > MCP_CREATE_COPY_MAX_ENTRIES) {
+                throw new LengthException('Local copy source exceeds the safe entry limit.');
             }
             $from = $src . DIRECTORY_SEPARATOR . $item;
             $to = $dst . DIRECTORY_SEPARATOR . $item;
-            mcpCopyRecursive($from, $to);
+            mcpCopyRecursive($from, $to, $budget, $depth + 1);
         }
     } else {
+        if (!is_file($src)) {
+            return;
+        }
+        $size = @filesize($src);
+        if (!is_int($size) || $size < 0 || $size > MCP_CREATE_COPY_MAX_BYTES - (int) $budget['bytes']) {
+            throw new LengthException('Local copy source exceeds the safe byte limit.');
+        }
+        $budget['bytes'] += $size;
         $dir = dirname($dst);
         if (!is_dir($dir)) {
-            mkdir($dir, 0755, true);
+            if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
+                throw new RuntimeException('Could not create a local copy destination directory.');
+            }
         }
-        copy($src, $dst);
+        if (strtolower(basename($src)) === 'poff.config.json') {
+            $metadata = PoffConfig::readStoredConfigFile($src);
+            if (is_array($metadata) && is_array($metadata['work']['capabilities']['converter'] ?? null)) {
+                // Reset before first publication, not only during later ID repair.
+                $network = $metadata['work']['capabilities']['converter']['network'] ?? [];
+                $metadata['work']['capabilities']['converter']['network'] = array_merge(
+                    is_array($network) ? $network : [], ['publish' => false]
+                );
+                if (mcpWriteJsonFile($dst, $metadata) !== null) {
+                    throw new RuntimeException('Could not copy Converter Work metadata safely.');
+                }
+                return;
+            }
+        }
+        if (strtolower(basename($src)) === 'converter.json') {
+            $definition = mcpReadJsonFileBounded($src, 1048576);
+            if (is_array($definition) && strtolower((string) ($definition['type'] ?? 'converter')) === 'converter') {
+                $network = $definition['network'] ?? [];
+                $definition['network'] = array_merge(is_array($network) ? $network : [], ['publish' => false]);
+                if (mcpWriteJsonFile($dst, $definition) !== null) {
+                    throw new RuntimeException('Could not copy legacy Converter metadata safely.');
+                }
+                return;
+            }
+        }
+        if (!copy($src, $dst)) {
+            throw new RuntimeException('Could not copy a local Work file.');
+        }
     }
+}
+
+function mcpCreateDestinationIsSafe(string $rootDir, string $relativePath): bool
+{
+    $base = realpath($rootDir);
+    if (!is_string($base) || !is_dir($base) || mcpPathHasSymlinkComponent($base, $relativePath)) {
+        return false;
+    }
+
+    $current = $base;
+    $segments = preg_split('#[\\\\/]#', trim($relativePath, "/\\")) ?: [];
+    foreach ($segments as $segment) {
+        if ($segment === '' || $segment === '.' || $segment === '..') {
+            return false;
+        }
+        $candidate = $current . DIRECTORY_SEPARATOR . $segment;
+        if (is_link($candidate)) {
+            return false;
+        }
+        if (file_exists($candidate)) {
+            $resolved = realpath($candidate);
+            if (!is_string($resolved)) {
+                return false;
+            }
+            $basePrefix = rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+            if ($resolved !== $base && strpos($resolved, $basePrefix) !== 0) {
+                return false;
+            }
+            $current = $resolved;
+        } else {
+            $current = $candidate;
+        }
+    }
+
+    return true;
+}
+
+function mcpCopiedConverterStableId(array $metadata): ?string
+{
+    $work = is_array($metadata['work'] ?? null) ? $metadata['work'] : [];
+    $capabilities = is_array($work['capabilities'] ?? null) ? $work['capabilities'] : [];
+    $converter = is_array($capabilities['converter'] ?? null) ? $capabilities['converter'] : null;
+    if ($converter === null) {
+        return null;
+    }
+
+    $name = strtolower(trim((string) ($converter['name'] ?? '')));
+    if ($name === '') {
+        $stableId = strtolower(trim((string) ($converter['stableId'] ?? '')));
+        $name = preg_replace('/^converter\\//', '', $stableId) ?? $stableId;
+    }
+    $slug = trim(preg_replace('/[^a-z0-9._-]+/i', '-', $name) ?: '', '-.');
+    if ($slug === '') {
+        $slug = 'work';
+    }
+    $workId = trim((string) ($metadata['id'] ?? ''));
+    if ($workId === '') {
+        return null;
+    }
+    return 'converter/' . trim($slug, '-.') . '-copy-' . substr(hash('sha256', $workId), 0, 10);
 }
 
 function mcp_copy_recursive(string $src, string $dst): void
 {
     // Internal compatibility wrapper for older MCP helper callers.
     mcpCopyRecursive($src, $dst);
+}
+
+function mcpCreateWriteNoReplace(string $targetFile, string $body): bool
+{
+    $directory = dirname($targetFile);
+    $temporaryPath = tempnam($directory, '.poff-download-');
+    if (!is_string($temporaryPath) || $temporaryPath === '') {
+        return false;
+    }
+
+    try {
+        $written = file_put_contents($temporaryPath, $body, LOCK_EX);
+        if ($written !== strlen($body) || file_exists($targetFile) || is_link($targetFile)) {
+            return false;
+        }
+        if (!@link($temporaryPath, $targetFile)) {
+            return false;
+        }
+        @chmod($targetFile, 0644);
+        return true;
+    } finally {
+        if (is_file($temporaryPath)) {
+            @unlink($temporaryPath);
+        }
+    }
 }
 
 function mcpRegenerateCopiedWorkIds(string $sourceDir, string $destinationDir): array
@@ -100,14 +301,40 @@ function mcpRegenerateCopiedWorkIds(string $sourceDir, string $destinationDir): 
             continue;
         }
 
-        $metadata = json_decode((string) file_get_contents($copiedMetadataPath), true);
+        try {
+            $metadata = PoffConfig::readStoredConfigFile($copiedMetadataPath);
+        } catch (LengthException $error) {
+            $errors[] = 'Copied Work metadata exceeds the safe read limit.';
+            continue;
+        }
         if (!is_array($metadata)) {
             continue;
         }
 
         $metadata = PoffConfig::reassignWorkIdForCopy($metadata);
+        $copiedStableId = mcpCopiedConverterStableId($metadata);
+        if ($copiedStableId !== null) {
+            $metadata['work']['capabilities']['converter']['stableId'] = $copiedStableId;
+            $copiedConverterPath = dirname($copiedMetadataPath) . DIRECTORY_SEPARATOR . 'converter.json';
+            if (is_file($copiedConverterPath) && !is_link($copiedConverterPath)) {
+                try {
+                    $legacyDefinition = mcpReadJsonFileBounded($copiedConverterPath, 1048576);
+                } catch (LengthException $error) {
+                    $errors[] = 'Copied Converter definition exceeds the safe read limit.';
+                    continue;
+                }
+                if (is_array($legacyDefinition)
+                    && strtolower(trim((string) ($legacyDefinition['type'] ?? 'converter'))) === 'converter') {
+                    $legacyDefinition['stableId'] = $copiedStableId;
+                    if (mcpWriteJsonFile($copiedConverterPath, $legacyDefinition) !== null) {
+                        $errors[] = 'Failed to assign a new converter ID to copied Work metadata.';
+                        continue;
+                    }
+                }
+            }
+        }
         $encoded = json_encode($metadata, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        if (!is_string($encoded) || file_put_contents($copiedMetadataPath, $encoded) === false) {
+        if (!is_string($encoded) || !PoffConfig::writeMetadataJsonAtomically($copiedMetadataPath, $metadata)) {
             $errors[] = 'Failed to assign a new identity to copied Work metadata.';
             continue;
         }
@@ -170,7 +397,8 @@ function mcp_url_host_is_private(string $host): bool
 function handleCreate(array $opts): array
 {
     $rootDir = $opts['rootDir'];
-    $access = mcpEditorAccessState($rootDir, $opts['dest'] ?? '');
+    // Destinations are relative to the configured /poff store, not a viewer Work path.
+    $access = mcpEditorAccessState($rootDir);
     if (!$access['allowed']) {
         return array_merge(['route' => 'create', 'created' => false, 'copied' => false, 'downloaded' => false], $access);
     }
@@ -190,6 +418,18 @@ function handleCreate(array $opts): array
     }
 
     $safeDest = mcpSanitizeRelPath($dest);
+    if (!mcpCreateDestinationIsSafe($pathBase, $safeDest)) {
+        return [
+            'route' => 'create',
+            'dest' => $safeDest,
+            'destPath' => $pathBase . DIRECTORY_SEPARATOR . $safeDest,
+            'created' => false,
+            'copied' => false,
+            'downloaded' => false,
+            'errors' => ['Destination contains a symlink or resolves outside /poff.'],
+            'details' => [],
+        ];
+    }
     $destDir = $poffDir . DIRECTORY_SEPARATOR . $safeDest;
 
     $created = false;
@@ -202,14 +442,25 @@ function handleCreate(array $opts): array
         $absSrc = mcpResolvePathInsideRoot($pathBase, (string) $path);
         if ($absSrc === null) {
             $errors[] = 'Source path not found or outside /poff';
+        } elseif (mcpCopyIsOperatorState($absSrc)) {
+            $errors[] = 'Operator credentials and Node state are not Work copy sources.';
         } else {
-            mcpCopyRecursive($absSrc, $destDir);
-            $copied = true;
-            $details['copiedFrom'] = $absSrc;
-            if (is_dir($absSrc)) {
-                $identityResult = mcpRegenerateCopiedWorkIds($absSrc, $destDir);
-                $details['reidentifiedWorks'] = $identityResult['count'];
-                $errors = array_merge($errors, $identityResult['errors']);
+            try {
+                $inspectionBudget = [];
+                mcpInspectLocalCopyTree($absSrc, $inspectionBudget);
+                $copyBudget = null;
+                mcpCopyRecursive($absSrc, $destDir, $copyBudget);
+                $copied = true;
+                $details['copiedFrom'] = $absSrc;
+                if (is_dir($absSrc)) {
+                    $identityResult = mcpRegenerateCopiedWorkIds($absSrc, $destDir);
+                    $details['reidentifiedWorks'] = $identityResult['count'];
+                    $errors = array_merge($errors, $identityResult['errors']);
+                }
+            } catch (LengthException $error) {
+                $errors[] = 'Local copy source exceeds safe traversal or size limits.';
+            } catch (RuntimeException $error) {
+                $errors[] = 'Local copy could not be completed.';
             }
         }
     } elseif ($url) {
@@ -221,20 +472,36 @@ function handleCreate(array $opts): array
         if ($host === '' || mcpUrlHostIsPrivate($host)) {
             $errors[] = 'URL host is not allowed';
         }
-        $dirOk = is_dir($destDir) || mkdir($destDir, 0755, true);
-        if ($dirOk && $errors === []) {
-            $fname = basename(parse_url($url, PHP_URL_PATH) ?: '');
-            if ($fname === '' || $fname === '/') {
-                $fname = 'download.bin';
-            }
-            $targetFile = $destDir . DIRECTORY_SEPARATOR . $fname;
-            $data = file_get_contents((string) $url);
-            if ($data === false) {
-                $errors[] = 'Download failed or URL was unreachable';
+        $fname = basename(parse_url((string) $url, PHP_URL_PATH) ?: '');
+        if ($fname === '' || $fname === '/' || $fname === '.') {
+            $fname = 'download.bin';
+        }
+        if (PoffRemoteFeedImport::isUnsafePublicServerFilename($fname)) {
+            $errors[] = 'Server-executable, active-content, or server-configuration files cannot be downloaded into a public Work.';
+        }
+        if ($errors === []) {
+            $response = Converter::httpRequestPinned(
+                'GET',
+                (string) $url,
+                null,
+                ['Accept: */*'],
+                30,
+                MCP_CREATE_REMOTE_MAX_BYTES
+            );
+            if (empty($response['ok'])) {
+                $errors[] = (string) ($response['error'] ?? '') !== ''
+                    ? 'Download failed: ' . (string) $response['error']
+                    : 'Download failed or URL was unreachable';
+            } elseif (!is_dir($destDir) && !mkdir($destDir, 0755, true) && !is_dir($destDir)) {
+                $errors[] = 'Failed to create download destination.';
             } else {
-                file_put_contents($targetFile, $data);
-                $downloaded = true;
-                $details['downloadedFile'] = $targetFile;
+                $targetFile = $destDir . DIRECTORY_SEPARATOR . $fname;
+                if (!mcpCreateWriteNoReplace($targetFile, (string) ($response['body'] ?? ''))) {
+                    $errors[] = 'Download target exists or could not be stored safely.';
+                } else {
+                    $downloaded = true;
+                    $details['downloadedFile'] = $targetFile;
+                }
             }
         }
     } else {

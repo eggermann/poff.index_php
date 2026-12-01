@@ -141,6 +141,9 @@ async function uploadDir(localDir, remoteDir, concurrency) {
             if (!isDeployableContent(relativePath)) {
                 return false;
             }
+            if (relativePath === '.htaccess') {
+                return false;
+            }
 
             const stat = fs.lstatSync(itemPath);
             if (stat.isSymbolicLink()) {
@@ -191,6 +194,25 @@ async function uploadDir(localDir, remoteDir, concurrency) {
         console.log('Failed files:', failed.length);
         throw new Error(`Deploy failed for ${failed.length} files.`);
     }
+}
+
+async function publishNodeAccessPolicy(ssh, sourceDir, remoteDir) {
+    const localPolicyPath = path.join(sourceDir, '.htaccess');
+    const localPolicyStat = fs.lstatSync(localPolicyPath, { throwIfNoEntry: false });
+    if (!localPolicyStat) {
+        return null;
+    }
+    if (!localPolicyStat.isFile() || localPolicyStat.isSymbolicLink()) {
+        throw new Error('Node access policy must be a regular root file.');
+    }
+
+    const remotePolicyPath = path.posix.join(remoteDir, '.htaccess');
+    const backup = await publishFile(ssh, {
+        localFile: localPolicyPath,
+        remoteFile: remotePolicyPath,
+        releaseRoot: path.posix.normalize(remoteDir).replace(/\/$/, ''),
+    });
+    return { remotePolicyPath, backup };
 }
 
 function resolveDeployPlan(env, deployTarget, deployMode) {
@@ -317,6 +339,11 @@ async function main() {
         if (deployMode === 'full') {
             console.log('Starting sync of newer files...');
             await uploadDir(sourcePath, remotePath, concurrency);
+            const policyPublication = await publishNodeAccessPolicy(ssh, sourcePath, remotePath);
+            if (policyPublication) {
+                console.log('Published Node access policy:', policyPublication.remotePolicyPath);
+                if (policyPublication.backup) console.log('Backup:', policyPublication.backup);
+            }
         }
 
         for (const relative of sidecars) {
@@ -324,7 +351,7 @@ async function main() {
                 localFile: path.join(sourcePath, relative),
                 remoteFile: path.posix.join(remotePath, relative),
                 releaseRoot: path.posix.normalize(remotePath).replace(/\/$/, ''),
-                onlyIfMissing: relative === releaseProfileImage,
+                onlyIfMissing: relative === releaseProfileImage || relative === '.htaccess',
             });
             if (backup) console.log('Backup:', backup);
         }
@@ -347,4 +374,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { uploadDir, loadEnv, resolveDeployPlan, resolveDeployAuth };
+module.exports = { uploadDir, publishNodeAccessPolicy, loadEnv, resolveDeployPlan, resolveDeployAuth };

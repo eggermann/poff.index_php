@@ -93,7 +93,7 @@ function cmsBuildFolderViewerSnapshotPayload(string $relativePath, string $fullP
 {
     $folderConfig = null;
     if (class_exists('PoffConfig')) {
-        $folderConfig = PoffConfig::ensure($fullPath);
+        $folderConfig = PoffConfig::read($fullPath, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
     }
 
     $workData = (isset($folderConfig['work']) && is_array($folderConfig['work'])) ? $folderConfig['work'] : [];
@@ -122,11 +122,15 @@ function cmsBuildFolderViewerSnapshotPayload(string $relativePath, string $fullP
     }
     $rawSlug = $folderConfig['slug'] ?? preg_replace('/[^a-z0-9\-]+/i', '-', $rawName);
     $rawSlug = trim((string) $rawSlug, '-');
+    $folderConfigPath = class_exists('PoffConfig') ? PoffConfig::configPath($fullPath) : '';
+    $folderConfigBytes = $folderConfigPath !== '' && is_file($folderConfigPath)
+        ? (int) (@filesize($folderConfigPath) ?: 0)
+        : 0;
     $folderViewData = buildFolderViewerData($relativePath, $fullPath, $folderConfig, [
         'name' => $rawName,
         'title' => $folderConfig['title'] ?? $rawName,
         'slug' => $rawSlug === '' ? 'item' : $rawSlug,
-    ], trim($relativePath, '/\\') === '' ? ['maxDepth' => 0] : []);
+    ], cmsFolderViewerResourceOptions($relativePath, $folderConfigBytes));
     $addresses = $rootDir === null ? [] : PoffRemoteNodeAddresses::load($rootDir);
     if ($addresses !== []) {
         foreach ($folderViewData as $key => $items) {

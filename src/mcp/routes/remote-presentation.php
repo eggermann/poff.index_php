@@ -17,27 +17,70 @@ function mcpRemotePresentationError(string $message, array $extra = []): array
     ];
 }
 
-function mcpRemotePresentationCurrentHost(): string
+function mcpRemotePresentationCurrentOrigin(): ?array
 {
-    $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
-    if ($host === '') {
-        return '';
+    $hostHeader = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    if ($hostHeader === '') {
+        return null;
     }
-    $parsed = parse_url('http://' . $host, PHP_URL_HOST);
-    return strtolower(is_string($parsed) ? $parsed : '');
+
+    $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+        || (string) ($_SERVER['SERVER_PORT'] ?? '') === '443'
+        ? 'https'
+        : 'http';
+    $parts = parse_url($scheme . '://' . $hostHeader);
+    if (!is_array($parts) || trim((string) ($parts['host'] ?? '')) === '') {
+        return null;
+    }
+
+    return [
+        'scheme' => $scheme,
+        'host' => strtolower((string) $parts['host']),
+        'port' => (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80)),
+    ];
 }
 
-function mcpRemotePresentationHostAllowed(string $host): bool
+function mcpRemotePresentationUrlMatchesCurrentOrigin(string $url): bool
 {
-    $normalized = strtolower(trim($host));
-    if ($normalized === '') {
+    $parts = parse_url(trim($url));
+    $current = mcpRemotePresentationCurrentOrigin();
+    if (!is_array($parts) || $current === null) {
         return false;
     }
-    if (!mcpRemoteUrlHostIsPrivate($normalized)) {
-        return true;
+
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    $host = strtolower((string) ($parts['host'] ?? ''));
+    if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+        return false;
     }
 
-    return $normalized === mcpRemotePresentationCurrentHost();
+    return $scheme === $current['scheme']
+        && $host === $current['host']
+        && (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80)) === $current['port'];
+}
+
+function mcpRemotePresentationUrlAllowed(string $url): bool
+{
+    $parts = parse_url(trim($url));
+    if (!is_array($parts)
+        || !in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+        || trim((string) ($parts['host'] ?? '')) === ''
+        || isset($parts['user'])
+        || isset($parts['pass'])) {
+        return false;
+    }
+
+    $host = strtolower((string) $parts['host']);
+    return !mcpRemoteUrlHostIsPrivate($host)
+        || mcpRemotePresentationUrlMatchesCurrentOrigin($url);
+}
+
+function mcpRemotePresentationPrivateAccessAllowed(string $url): bool
+{
+    $host = strtolower((string) (parse_url($url, PHP_URL_HOST) ?? ''));
+    return $host !== ''
+        && mcpRemoteUrlHostIsPrivate($host)
+        && mcpRemotePresentationUrlMatchesCurrentOrigin($url);
 }
 
 function mcpRemotePresentationBaseUrl(array $parts): string
@@ -62,7 +105,7 @@ function mcpRemotePresentationSnapshotUrl(string $sourceUrl): array
 
     $scheme = strtolower((string) ($parts['scheme'] ?? ''));
     $host = strtolower((string) ($parts['host'] ?? ''));
-    if (!in_array($scheme, ['http', 'https'], true) || !mcpRemotePresentationHostAllowed($host)) {
+    if (!in_array($scheme, ['http', 'https'], true) || !mcpRemotePresentationUrlAllowed($sourceUrl)) {
         return ['error' => 'Remote work host is not allowed.'];
     }
 
@@ -78,7 +121,12 @@ function mcpRemotePresentationSnapshotUrl(string $sourceUrl): array
                 'ajax' => 'resolve',
                 'slug' => $slug,
             ]);
-            $resolvedResponse = mcpRemoteHttpGet($resolveUrl, ['Accept: application/json']);
+            $resolvedResponse = mcpRemoteHttpGet(
+                $resolveUrl,
+                ['Accept: application/json'],
+                8388608,
+                mcpRemotePresentationPrivateAccessAllowed($resolveUrl)
+            );
             if ((int) ($resolvedResponse['status'] ?? 0) < 200 || (int) ($resolvedResponse['status'] ?? 0) >= 300) {
                 return ['error' => 'Remote work route could not be resolved.'];
             }
@@ -109,10 +157,11 @@ function mcpRemotePresentationSnapshotUrl(string $sourceUrl): array
 
 function mcpRemotePresentationSanitizeHbs(string $template): string
 {
-    $sanitized = preg_replace('#<(script|style)\b[^>]*>[\s\S]*?</\1>#i', '', $template) ?? $template;
+    $sanitized = preg_replace('#<(script|style|form|button|select|textarea)\b[^>]*>[\s\S]*?</\1>#i', '', $template) ?? $template;
+    $sanitized = preg_replace('#<input\b[^>]*?/?>#i', '', $sanitized) ?? $sanitized;
     $sanitized = preg_replace('/\s+on[a-z]+\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)/i', '', $sanitized) ?? $sanitized;
     $sanitized = preg_replace('/\s+style\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)/i', '', $sanitized) ?? $sanitized;
-    $sanitized = preg_replace('/\s+(href|src)\s*=\s*(["\'])\s*javascript:[\s\S]*?\2/i', '', $sanitized) ?? $sanitized;
+    $sanitized = preg_replace('/\s+(href|src|action|formaction|xlink:href)\s*=\s*(["\'])\s*javascript:[\s\S]*?\2/i', '', $sanitized) ?? $sanitized;
     return trim($sanitized);
 }
 
@@ -196,6 +245,29 @@ function mcpRemotePresentationAtomicWrite(string $path, string $content): bool
     return true;
 }
 
+function mcpRemotePresentationReadLocalFile(string $path, int $maxBytes): ?string
+{
+    if (is_link($path) || !is_file($path)) {
+        return file_exists($path) || is_link($path) ? null : '';
+    }
+    $stream = @fopen($path, 'rb');
+    if (!is_resource($stream)) {
+        return null;
+    }
+    try {
+        $stat = fstat($stream);
+        if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+            return null;
+        }
+        $contents = stream_get_contents($stream, max(0, $maxBytes) + 1);
+    } finally {
+        fclose($stream);
+    }
+    return is_string($contents) && strlen($contents) <= max(0, $maxBytes)
+        ? $contents
+        : null;
+}
+
 function mcpRemotePresentationRestoreFiles(array $before): void
 {
     foreach ($before as $path => $state) {
@@ -212,7 +284,8 @@ function mcpRemotePresentationApply(
     string $targetFile,
     array $presentation,
     array $remote,
-    bool $confirmReplace
+    bool $confirmReplace,
+    bool $trustRemoteScript
 ): array {
     $localState = mcpRemotePresentationLocalState($targetDir, $targetFile);
     if ($localState['hasPresentation'] && !$confirmReplace) {
@@ -222,7 +295,8 @@ function mcpRemotePresentationApply(
         ]);
     }
 
-    PoffConfig::ensureFileConfig($targetDir, $targetFile);
+    $configPath = PoffConfig::fileConfigPath($targetDir, $targetFile);
+    $config = PoffConfig::ensureFileConfig($targetDir, $targetFile);
     $layoutDir = PoffConfig::fileLayoutDir($targetDir, $targetFile);
     $managed = [
         'work.hbs' => (string) $presentation['workHbs'],
@@ -232,15 +306,26 @@ function mcpRemotePresentationApply(
     $before = [];
     foreach (array_keys($managed) as $fileName) {
         $path = $layoutDir . DIRECTORY_SEPARATOR . $fileName;
+        $maxBytes = $fileName === 'work.hbs'
+            ? MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES
+            : MCP_REMOTE_PRESENTATION_MAX_ASSET_BYTES;
+        $content = mcpRemotePresentationReadLocalFile($path, $maxBytes);
+        if ($content === null) {
+            return mcpRemotePresentationError('Existing local presentation file exceeds its safe read limit or is invalid.');
+        }
         $before[$path] = [
             'exists' => is_file($path),
-            'content' => is_file($path) ? (string) file_get_contents($path) : '',
+            'content' => $content,
         ];
     }
     $wrapperPath = $layoutDir . DIRECTORY_SEPARATOR . 'template.hbs';
+    $wrapperContent = mcpRemotePresentationReadLocalFile($wrapperPath, MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES);
+    if ($wrapperContent === null) {
+        return mcpRemotePresentationError('Existing local presentation wrapper exceeds its safe read limit or is invalid.');
+    }
     $before[$wrapperPath] = [
         'exists' => is_file($wrapperPath),
-        'content' => is_file($wrapperPath) ? (string) file_get_contents($wrapperPath) : '',
+        'content' => $wrapperContent,
     ];
 
     $backupPath = '';
@@ -277,12 +362,6 @@ function mcpRemotePresentationApply(
         }
     }
 
-    $configPath = PoffConfig::fileConfigPath($targetDir, $targetFile);
-    $config = json_decode((string) file_get_contents($configPath), true);
-    if (!is_array($config)) {
-        mcpRemotePresentationRestoreFiles($before);
-        return mcpRemotePresentationError('Could not read local work config.');
-    }
     $work = is_array($config['work'] ?? null) ? $config['work'] : [];
     $layout = is_array($work['layout'] ?? null) ? $work['layout'] : [];
     foreach ([
@@ -302,6 +381,7 @@ function mcpRemotePresentationApply(
         'mimeType' => (string) ($remote['mimeType'] ?? ''),
         'copiedAt' => date('c'),
         'files' => array_keys($managed),
+        'scriptExecutionApproved' => trim((string) $presentation['scriptJs']) !== '' && $trustRemoteScript,
     ];
     $config['work'] = $work;
     $config['updatedAt'] = date('c');
@@ -346,7 +426,13 @@ function handleRemoteWorkPresentation(array $opts): array
     if (isset($snapshotTarget['error'])) {
         return mcpRemotePresentationError((string) $snapshotTarget['error']);
     }
-    $response = mcpRemoteHttpGet((string) $snapshotTarget['url'], ['Accept: application/json']);
+    $snapshotUrl = (string) $snapshotTarget['url'];
+    $response = mcpRemoteHttpGet(
+        $snapshotUrl,
+        ['Accept: application/json'],
+        8388608,
+        mcpRemotePresentationPrivateAccessAllowed($snapshotUrl)
+    );
     $status = (int) ($response['status'] ?? 0);
     $body = (string) ($response['body'] ?? '');
     if ($status < 200 || $status >= 300) {
@@ -392,6 +478,7 @@ function handleRemoteWorkPresentation(array $opts): array
     $compatible = $compatibility['compatible'] && $safetyIssues === [];
     $targetDir = dirname($localFile);
     $targetFile = basename($localFile);
+    $scriptRequiresTrust = trim($presentation['scriptJs']) !== '';
 
     if ($action === 'copy') {
         if (!$compatible) {
@@ -400,12 +487,19 @@ function handleRemoteWorkPresentation(array $opts): array
                 'safetyIssues' => $safetyIssues,
             ]);
         }
+        $trustRemoteScript = (bool) ($input['trustRemoteScript'] ?? false);
+        if ($scriptRequiresTrust && !$trustRemoteScript) {
+            return mcpRemotePresentationError('Explicit approval is required before copying executable remote JavaScript.', [
+                'requiresScriptTrust' => true,
+            ]);
+        }
         return mcpRemotePresentationApply(
             $targetDir,
             $targetFile,
             $presentation,
             $remote,
-            (bool) ($input['confirmReplace'] ?? false)
+            (bool) ($input['confirmReplace'] ?? false),
+            $trustRemoteScript
         );
     }
     if ($action !== 'inspect') {
@@ -426,6 +520,7 @@ function handleRemoteWorkPresentation(array $opts): array
             'style.css' => strlen($presentation['styleCss']),
             'script.js' => strlen($presentation['scriptJs']),
         ],
+        'scriptRequiresTrust' => $scriptRequiresTrust,
         'localPresentation' => mcpRemotePresentationLocalState($targetDir, $targetFile),
     ];
 }
