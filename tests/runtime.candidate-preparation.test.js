@@ -32,3 +32,28 @@ test.each(cases)('candidate runner reports %s without executing the input', (sta
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test.each([
+  ['symlink', (candidate, directory) => {
+    const target = path.join(directory, 'target.php');
+    fs.writeFileSync(target, `<?php file_put_contents(${JSON.stringify(path.join(directory, 'executed'))}, "executed");\n`);
+    fs.symlinkSync(target, candidate);
+  }],
+  ['directory', (candidate) => fs.mkdirSync(candidate)],
+])('candidate runner rejects an index.php %s before preparation', (_name, create) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-candidate-rejection-'));
+  const candidate = path.join(directory, 'index.php');
+
+  try {
+    create(candidate, directory);
+    const entries = fs.readdirSync(directory).sort();
+    const result = spawnSync('python3', [runner, '--candidate', candidate], { encoding: 'utf8' });
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('pass a regular, already built index.php');
+    expect(fs.existsSync(path.join(directory, 'executed'))).toBe(false);
+    expect(fs.readdirSync(directory).sort()).toEqual(entries);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
