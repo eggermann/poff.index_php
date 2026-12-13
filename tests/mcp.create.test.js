@@ -2929,6 +2929,50 @@ describe('MCP create route helper (CLI)', () => {
     }
   });
 
+  test('edit-config route respects child Node scope', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-edit-config-child-scope-'));
+    const child = path.join(root, 'child-node');
+    const parentConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(child, 'poff.config.json');
+
+    try {
+      fs.mkdirSync(child);
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'d'.repeat(32)}`,
+      }));
+      fs.writeFileSync(parentConfigPath, JSON.stringify({ title: 'Parent' }));
+      fs.writeFileSync(childConfigPath, JSON.stringify({ title: 'Child' }));
+      const parentBefore = fs.readFileSync(parentConfigPath);
+      const childBefore = fs.readFileSync(childConfigPath);
+
+      for (const _testStandalone of [false, true]) {
+        const denied = await runViewerMcpRoute('edit-config', root, {
+          _testStandalone,
+          _testQuery: { path: 'child-node' },
+          title: 'Hijacked',
+          layout: { originalTarget: '.layout', originalCss: '.x { color: red; }' },
+        });
+        expect(denied.saved).not.toBe(true);
+        expect(denied.error).toBe('Invalid folder path.');
+        expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+        expect(fs.readFileSync(childConfigPath).equals(childBefore)).toBe(true);
+        expect(fs.existsSync(path.join(child, '.layout'))).toBe(false);
+        expect(fs.existsSync(path.join(child, '.works'))).toBe(false);
+      }
+
+      for (const _testStandalone of [false, true]) {
+        const title = _testStandalone ? 'Child standalone' : 'Child viewer';
+        const saved = await runViewerMcpRoute('edit-config', child, { _testStandalone, _testQuery: { path: '' }, title });
+        expect(saved.saved).toBe(true);
+        expect(JSON.parse(fs.readFileSync(childConfigPath, 'utf8')).title).toBe(title);
+      }
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('edit-config restores layout sidecars when Folder config commit fails', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-edit-config-layout-rollback-'));
     const configPath = path.join(root, 'poff.config.json');
