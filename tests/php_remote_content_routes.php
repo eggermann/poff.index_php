@@ -118,7 +118,9 @@ if ($mode === 'reference-status') {
             return [
                 'ok' => (bool) ($mockResponse['ok'] ?? true),
                 'status' => (int) ($mockResponse['status'] ?? 200),
-                'body' => json_encode($mockResponse['body'] ?? [], JSON_UNESCAPED_SLASHES),
+                'body' => array_key_exists('rawBody', $mockResponse)
+                    ? (string) $mockResponse['rawBody']
+                    : json_encode($mockResponse['body'] ?? [], JSON_UNESCAPED_SLASHES),
             ];
         }
     );
