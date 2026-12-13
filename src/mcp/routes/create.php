@@ -232,6 +232,9 @@ function mcpCreateDestinationIsSafe(string $rootDir, string $relativePath): bool
                 return false;
             }
             $current = $resolved;
+            if (is_dir($current) && PoffFilesystemPathPolicy::hasNodeBoundaryMarker($current)) {
+                return false;
+            }
         } else {
             $current = $candidate;
         }
@@ -265,6 +268,9 @@ function mcpCreateEnsureDirectoryPath(string $rootDir, string $relativePath, arr
                 return false;
             }
             $currentDirectory = $resolved;
+            if (PoffFilesystemPathPolicy::hasNodeBoundaryMarker($currentDirectory)) {
+                return false;
+            }
             continue;
         }
         if (file_exists($candidate) || !mcpCreateMakeDirectory($candidate, 0755)) {
@@ -1090,6 +1096,9 @@ function handleCreate(array $opts): array
                     $createdTarget = false;
                     try {
                         if (!mcpCreateEnsureDirectoryPath($pathBase, $relativeParent, $createdParentDirectories)) {
+                            return false;
+                        }
+                        if (!mcpCreateDestinationIsSafe($pathBase, $safeDest)) {
                             return false;
                         }
                         $createdTarget = mcpCreateMakeDirectory($destDir, 0755);

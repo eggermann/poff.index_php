@@ -2231,6 +2231,52 @@ describe('MCP create route helper (CLI)', () => {
     }
   });
 
+  test.each(['viewer', 'standalone'])('%s JSON adapter create refuses destinations beneath a child Node', (adapter) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-create-child-node-'));
+    const childNode = path.join(root, 'poff', 'child-node');
+    fs.mkdirSync(childNode, { recursive: true });
+    fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ id: 'poff_parent_create', tree: [] }));
+    fs.writeFileSync(path.join(childNode, 'poff.node.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: `poff_node_${'d'.repeat(32)}`,
+    }));
+    fs.writeFileSync(path.join(childNode, 'owned.txt'), 'child node content');
+    const snapshot = (dir, prefix = '') => fs.readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .flatMap((entry) => {
+        const relative = `${prefix}${entry.name}`;
+        const full = path.join(dir, entry.name);
+        return entry.isDirectory()
+          ? [`dir:${relative}`, ...snapshot(full, `${relative}/`)]
+          : [`file:${relative}:${fs.readFileSync(full).toString('base64')}`];
+      });
+    const request = (dest) => {
+      const probe = spawnSync('php', [
+        path.join(ROOT, 'tests/php_viewer_mcp_route.php'),
+        root,
+        'create',
+        JSON.stringify({ _testQuery: { dest }, _testStandalone: adapter === 'standalone' }),
+      ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+      expect(probe.status).toBe(0);
+      return JSON.parse(probe.stdout);
+    };
+
+    try {
+      const before = snapshot(root);
+      const rejected = request('child-node/new-folder');
+      expect(rejected).toEqual(expect.objectContaining({ created: false }));
+      expect(rejected.errors.length).toBeGreaterThan(0);
+      expect(snapshot(root)).toEqual(before);
+
+      const allowed = request('sibling/new-folder');
+      expect(allowed.created).toBe(true);
+      expect(fs.existsSync(path.join(root, 'poff', 'sibling', 'new-folder'))).toBe(true);
+      expect(fs.existsSync(path.join(childNode, 'new-folder'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('concurrent local copies cannot merge into one destination', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-create-copy-race-'));
     const poffRoot = path.join(tempRoot, 'poff');
