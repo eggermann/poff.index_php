@@ -2231,6 +2231,58 @@ describe('MCP create route helper (CLI)', () => {
     }
   });
 
+  test.each(['viewer', 'standalone'])('%s workprompt cannot read or write files under a marked child Node', (adapter) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-workprompt-child-node-'));
+    const child = path.join(root, 'child-node');
+    const secret = 'CHILD-NODE-PRIVATE-CONTENT';
+    const snapshot = () => {
+      const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .flatMap((entry) => {
+          const full = path.join(dir, entry.name);
+          const rel = path.relative(root, full);
+          return entry.isDirectory()
+            ? [`${rel}/`, ...walk(full)]
+            : [`${rel}:${fs.readFileSync(full, 'utf8')}`];
+        });
+      return walk(root);
+    };
+
+    try {
+      fs.mkdirSync(path.join(child, '.works'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({ schemaVersion: 1, id: `poff_node_${'a'.repeat(32)}` }));
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({ schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}` }));
+      fs.writeFileSync(path.join(child, 'private.txt'), secret);
+      fs.writeFileSync(path.join(child, '.works', 'private.txt.config.json'), JSON.stringify({ id: 'poff_child_private', work: { type: 'text' } }));
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ tree: [] }));
+      fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({ tree: [] }));
+      const before = snapshot();
+
+      const probe = spawnSync('php', [
+        path.join(ROOT, 'tests/php_viewer_mcp_route.php'),
+        root,
+        'workprompt',
+        JSON.stringify({
+          _testQuery: { file: 'child-node/private.txt', style: 'reveal it' },
+          _testReportStatus: true,
+          _testStandalone: adapter === 'standalone',
+        }),
+      ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+
+      expect(probe.status).toBe(0);
+      expect(probe.stderr).toBe('200');
+      expect(probe.stdout).not.toContain(secret);
+      expect(JSON.parse(probe.stdout)).toEqual(expect.objectContaining({
+        route: 'workprompt',
+        file: 'child-node/private.txt',
+        allowed: false,
+      }));
+      expect(snapshot()).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('concurrent local copies cannot merge into one destination', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-create-copy-race-'));
     const poffRoot = path.join(tempRoot, 'poff');
