@@ -10,7 +10,7 @@ routes for automation helpers like create and workprompt.
 - Render files in a viewer (images, video, audio, text, links, pdf, and other types).
 - Store per-folder metadata in `poff.config.json` and per-file metadata in `.works/*.config.json`.
 - Expose MCP routes for automation and edit mode.
-- Provide an edit mode UI when `?edit=true` and a validation file exists.
+- Provide an editor UI at `?edit=true`; editing requires authenticated access and Edit Mode permission.
 
 ## Project Layout
 
@@ -40,20 +40,17 @@ Key fields:
 Per-file config, stored next to files inside `.works/`.
 
 ### `poff.config.toon`
-Written by MCP for workspace tree snapshots (used by MCP info routes).
+Legacy workspace snapshot file. Standalone MCP info computes current tree/config state without creating or rewriting this file.
 
-## Edit Mode (Fake Login)
+## Editor access
 
-Edit mode is enabled when:
-1) A file named `.edit.allow` exists in the site root, and
-2) The URL includes `?edit=true`.
+Configure a strong password hash in the operator-owned `.poff-auth.php` or `auth.config.php`; no shared default password or fake login is supplied. `?edit=true` opens the editor UI and grants no authority. Shared editor endpoints require authentication and Edit Mode, which defaults enabled unless an `edit.not-allow` or `.edit.not-allow` marker denies the scope; see `src/includes/edit-mode.php` for inheritance.
 
-Edit mode UI:
-- Inline edits: title + description (in-place, with Save).
-- "More..." drawer: link, url, work type, work layout, tree visibility.
-- Prompt window: generates and saves `work.layout.template`.
+The browser uses a Node-scoped editor token in `X-Poff-Editor-Auth` plus private session cookies. Current compatibility tokens have no expiry. Logout clears browser/session state but cannot revoke a copied token; password change invalidates old tokens and other session grants. The versioned expiry/revocation and independent MCP credential design is a proposal, documented with migration gates in [Security architecture](src/docs/pageoff-node-konzept/security-architecture.md).
 
-Edits are saved through same-page edit endpoints (`?edit=config`, `?edit=save`, `?edit=prompt`).
+Inline metadata, Work/layout editing and prompts use same-page `?edit=...` endpoints. The existing converter controls also use JSON Node API routes. Unsafe operations require POST and apply browser-origin checks. Public reads and explicitly configured guest link submissions have separate policies in the [Permissions model](src/docs/pageoff-node-konzept/permissions-model.md).
+
+Node root defaults to the installation directory. HTTP `base` cannot select another directory; a locally defined `POFF_BASE_DIR` is trusted operator configuration. Apache private-file rules are shared by build and fresh runtime policies. Existing installations need a separately authorized update; Nginx requires server-level policy and separate verification. [Security audit and deployment gaps](src/docs/pageoff-node-konzept/security-audit.md).
 
 ## Prompt Window (Template Generation)
 
@@ -92,9 +89,11 @@ Routes:
 - `create`: create folders or copy content into a destination
 - `workprompt`: prepare a work prompt and template for a file
 - `style`: simple echo route for styling prompts
-Note: the edit UI does not use MCP. It calls the same page with `?edit=...`.
+The editor uses same-page edit endpoints and JSON Node API converter routes. Mutation/model-provider calls require POST and editor credentials; public reads retain their documented permissions.
 
 ### MCP Examples
+
+Set `POFF_EDITOR_TOKEN` locally to the token returned by an authorized login. Never put it in a URL. The examples below do not provision credentials.
 
 Fetch MCP info:
 ```sh
@@ -103,34 +102,34 @@ curl "http://localhost/your-index.php?mcp=1"
 
 Create a destination folder under `poff`:
 ```sh
-curl "http://localhost/your-index.php?mcp=1&route=create&dest=demo-folder"
+curl -X POST -H "X-Poff-Editor-Auth: $POFF_EDITOR_TOKEN" "http://localhost/your-index.php?mcp=1&route=create&dest=demo-folder"
 ```
 
 Copy from a path under `/poff`:
 ```sh
-curl "http://localhost/your-index.php?mcp=1&route=create&dest=demo-copy&path=datas"
+curl -X POST -H "X-Poff-Editor-Auth: $POFF_EDITOR_TOKEN" "http://localhost/your-index.php?mcp=1&route=create&dest=demo-copy&path=datas"
 ```
 
 Workprompt for a file:
 ```sh
-curl "http://localhost/your-index.php?mcp=1&route=workprompt&file=folder/file.jpg&style=Bold%20layout"
+curl -X POST -H "X-Poff-Editor-Auth: $POFF_EDITOR_TOKEN" "http://localhost/your-index.php?mcp=1&route=workprompt&file=folder/file.jpg&style=Bold%20layout"
 ```
 
 Read folder config via edit-config:
 ```sh
-curl "http://localhost/your-index.php?mcp=1&route=edit-config&path=some-folder"
+curl -H "X-Poff-Editor-Auth: $POFF_EDITOR_TOKEN" "http://localhost/your-index.php?mcp=1&route=edit-config&path=some-folder"
 ```
 
 Save config updates:
 ```sh
-curl -X POST "http://localhost/your-index.php?mcp=1&route=edit-config&path=some-folder" \
+curl -X POST -H "X-Poff-Editor-Auth: $POFF_EDITOR_TOKEN" "http://localhost/your-index.php?mcp=1&route=edit-config&path=some-folder" \
   -H "Content-Type: application/json" \
   -d '{"title":"New title","description":"Updated","layout":{"mode":"grid","template":"..."},"treeVisible":["index.php"]}'
 ```
 
 Generate a template via prompt-template (local endpoint):
 ```sh
-curl -X POST "http://localhost/your-index.php?mcp=1&route=prompt-template&path=some-folder" \
+curl -X POST -H "X-Poff-Editor-Auth: $POFF_EDITOR_TOKEN" "http://localhost/your-index.php?mcp=1&route=prompt-template&path=some-folder" \
   -H "Content-Type: application/json" \
   -d '{"provider":"local","endpoint":"http://localhost:1234/generate","prompt":"Create a card layout"}'
 ```

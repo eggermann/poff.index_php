@@ -1,6 +1,43 @@
 # Compiled runtime verification — 30 November 2026
 
-The later Authentication & Credential Lifecycle recheck below supersedes the earlier credential gap and candidate hashes for the current uncommitted source. Historical Converter verification remains intact.
+The later Authentication & Credential Lifecycle recheck below adds credential-lifecycle evidence to its named candidates. Neither run establishes compiled parity for the current checkout; see the scope correction below. Historical Converter verification remains intact.
+
+## Current-source scope correction — 1 December 2026
+
+The candidate evidence below is historical. It was built from baseline `20a6f969e6a248602c43f69a9dd063b3312d7101` plus the uncommitted source state present during the 30 November verification. Current `dev` HEAD `2d90ec401d9605fbc8faeaa5246688dab65159f9` is a descendant and contains later changes; the current working tree also contains additional source modifications. The required test suite now builds current source into an isolated development candidate and checks embedded content plus PHP syntax; it does not execute that candidate. Therefore the recorded HTTP/browser results establish behavior only for their named candidate hashes, not for current `HEAD` or the full current working tree. Current source regression evidence is recorded separately in `security-audit.md`; current compiled runtime parity remains **UNKNOWN**. No standalone rebuild was run because current repository instructions prohibit it without explicit authorization.
+
+## Current-source automated evidence — 8 December 2026
+
+The required `npm run test:mcp -- --runInBand` passed **490/490** against the source checkpoint on 8 December 2026. Its isolated Builder regression writes a development bundle under a unique `tests/.tmp-build-parity-*` directory, checks embedded source markers including `PoffFilesystemPathPolicy`, runs `php -l` on that temporary artifact, and removes the directory. The suite also covers the Converter output budget and stable remote-reference identity gate. This is repeatable evidence for build structure and PHP syntax. Runtime parity requires separate execution of the compiled Node.
+
+The MCP suite creates a fresh fixture Node for each run under `node_modules/.cache/poff-mcp-*` and passes that root to the PHP probes. Normal teardown removes the run directory. An interrupted run can leave disposable data in the cache while the checkout's `tests/poff-tests` files remain untouched.
+
+## Current checkout preparation evidence — 13 December 2026
+
+Current `dev` HEAD is `c7aa938c` (`Add disposable runtime candidate preparation`) with an extensive dirty worktree preserved. The new focused `tests/runtime.candidate-preparation.test.js` passed **2/2**: the runner's default preparation and Apache `-t` configuration-check modes both used a synthetic PHP file that would create a marker if executed; neither created the marker. The Apache configuration check passed on this machine. These tests do not supply a current PageOff `index.php`, start PHP-FastCGI/Apache services, or establish application runtime behavior.
+
+The latest required MCP suite passed **518/518** with all 68 checkout fixture paths identical. No current-source build or compiled candidate execution was performed. Current dirty-source compiled runtime parity and deployment behavior therefore remain **UNKNOWN**; the earlier candidate hashes and HTTP/browser evidence below remain historical and scenario-specific.
+
+`tests/security.apache-boundary.test.js` is a separate reusable disposable Apache check for synthetic public/private files. It does not configure a PHP handler and therefore verifies web-server file access only. It was not part of this MCP invocation.
+
+Current compiled HTTP, browser and multi-Node behavior remains **UNKNOWN** for this source state. Repository instructions prohibit runtime entrypoint checks absent a direct user request; production and local Nodes remain outside this evidence. Historical compiled/browser results below remain valid only for their recorded source hashes and scenario.
+
+## Reusable smoke test for existing candidates
+
+`scripts/runtime/verify-candidate.py` accepts an existing `index.php` and copies it into two independent temporary Nodes. It supplies the repository's Apache access rules and generates synthetic credentials. Only the entrypoint is copied from the candidate. The report identifies the copied bytes by SHA-256.
+
+The default mode prepares and removes the fixtures. `--check-config` also runs Apache's syntax check against the temporary configuration. Both modes leave the candidate unexecuted. They can be used to review the setup before a runtime run.
+
+```sh
+python3 scripts/runtime/verify-candidate.py --candidate /path/to/candidate/index.php \
+  --check-config --apache /Applications/MAMP/Library/bin/httpd
+```
+
+With explicit authorization to execute a trusted candidate, use `--execute` instead of `--check-config` and supply `--php-cgi /path/to/php-cgi`. Use a normal user account and a PHP CGI binary with the extensions required by that candidate. `--apache-modules` can override the module directory. Apache and FastCGI use loopback ports and keep configuration, private state and sessions inside the temporary workspace.
+
+The planned runtime checks cover the Apache boundary, Node identity and root selection, editor token isolation, provider discovery, local text conversion, preview and save. This smoke test covers ordinary HTTP on loopback. Signed remote execution, TLS, browser workflows and the four-Node Host scenario have separate verification requirements. The preparation tests use synthetic PHP input and verify that neither preparation mode executes it.
+
+## Historical verification
 
 The authorized disposable runtime check passed for the nominated Converter workflow. Production and development builds each passed 72 actual HTTP assertions. A headed Chromium session exercised the production build's existing Work Editor, password login, explicit remote discovery, stable selection, decoded PNG preview and local save. No application source correction was required. This evidence closes the previously untested compiled/browser path for this scenario; it is not a production release approval or proof of every route and deployment combination.
 
@@ -104,7 +141,7 @@ The headed production Chromium journey before the final password-race correction
 3. Existing Work Editor selects the explicit HTTPS provider and stable image pair for a separate TIFF fixture. Preview decodes a32×32 PNG without creating the output; normal save creates a generated PNG with the expected owning pair. Original TIFF bytes remain unchanged.
 4. Actual UI logout returns200, removes edit mode and local storage, and a copied bearer fails a later status request. Status checks use the established nested `auth.authenticated` response contract.
 
-Optional Streamable MCP is tested separately by source regression against the pinned installed library and an actual disposable listener: all nine callback signatures, per-request scopes/path checks, audience separation, live individual revocation, session binding, SSE expiry/revocation and early rejected-body keep-alive handling. It remains optional and was not bundled into the single-file Node. These checks do not prove aggregate queue/batch/SSE resource isolation or OAuth conformance.
+Optional Streamable MCP is tested separately by source regression against the pinned installed library and an actual disposable listener: all nine callback signatures, per-request scopes/path checks, audience separation, live individual revocation, session binding, bounded request admission/batch count/per-listener SSE count and lifetime, and early rejected-body keep-alive handling. It remains optional and was not bundled into the single-file Node. These checks do not prove cross-process/proxy aggregate quotas, total batch response allocation, SSE output-byte caps or OAuth conformance.
 
 Verification setup corrections were limited to probes: Builder expects relative output paths; browser controls require opening the work menu, and status auth is nested. Corrected probes were rerun successfully. The source regression for interrupted password/state publication is portable and not skipped for root/file-permission reasons. No application failure was suppressed.
 

@@ -29,19 +29,23 @@ Shared Method Admission läuft vor Body-Decoding; damit ist die früher fehlende
 
 Alle 19 Handler-Routen liegen einmal in `src/mcp/dispatcher.php`; die drei Adapter übergeben ihre Initialisierung und Style-Konfiguration. `rootDir` wird intern übergeben. „Editor“ bedeutet Prüfung über `mcpEditorAccessState`, gegebenenfalls ergänzt durch weitere Pfad- und Modusprüfungen. Ohne eigene Statusangabe sendet `mcpJsonResponse` HTTP 200, auch bei manchen Fehlerobjekten; einzelne Handler verwenden explizite Fehlerstatus.
 
+`workprompt` und `create` melden Fehler mit explizitem Status über `McpRouteFailure`. Die JSON-Adapter behalten Status und Felder der bisherigen Fehlerantwort bei. Der optionale Streamable-Dispatcher meldet dieselbe Operation als Toolfehler und kann weitere Aufrufe verarbeiten.
+
+Bei Änderungen an einem File oder Folder ermitteln Viewer und Node API den physischen Pfad, das Gerät und den Inode über denselben Core-Helfer. Die Aufrufer prüfen weiterhin den Pfad und die Berechtigung. Die Node API prüft zusätzlich die gespeicherte Work-ID, sofern sie beim Erfassen bereits vorhanden war, und lehnt verlinkte Metadaten ab.
+
 | Route → Handler | Haupteingabe | Zugriff, Ergebnis und mögliche Seiteneffekte |
 | --- | --- | --- |
 | `workprompt` → `handleWorkPrompt` | `file`, `style` | Editor; Prompt-/Layout-Ergebnis; kann Dateien schreiben. |
 | `create` → `handleCreate` | `dest`, optional `path`, `url` | Editor; `created`, `copied`, `downloaded`, Fehler; erstellt, kopiert oder lädt Inhalt. |
 | `edit-config` → `handleEditConfig` | `path`, POST-Daten | Editor und Edit-Modus; Konfiguration oder Fehler; POST kann Konfiguration schreiben. |
 | `prompt-template` → `handlePromptTemplate` | `path`, Requestdaten | Editor; generiertes Template oder Fehler; Provider-Anfrage möglich. |
-| `export-content` → `handleExportContent` | `path` | Öffentlicher Pfad wird geprüft; JSON-Export mit `source` und Inhalten; liest Konfiguration und Viewer-Daten. |
+| `export-content` → `handleExportContent` | `path`, stabile Node/Work-Identität und explizite öffentliche Base-URL vom JSON-Adapter | Öffentlicher Pfad wird geprüft; JSON-Export mit `source` und Inhalten; liest Konfiguration und Viewer-Daten. Host/Proxy-Vertrauen bleibt deploymentabhängig; Base-URL-Erzeugung autorisiert keine Fetches. |
 | `reconnect-node` → `handleReconnectNode` | `nodeId`, `url` | Authentifizierter Editor, POST; bestätigt entfernte Node-ID über HTTPS und speichert den Adresshinweis. Selbstgemeldete ID ersetzt keine Peer-Authentifizierung. |
 | `import-remote` → `handleImportRemote` | `path`, `url`, `sourceId`, `replace`, `mode`, `destinationName`, `createPlayer` | Editor; Ergebnis oder Fehler; Netzwerkzugriff, Konfiguration und optional lokale Dateikopie. |
-| `remote-work-presentation` → `handleRemoteWorkPresentation` | Requestdaten | Editor; Ergebnis oder Fehler; Netzwerkzugriff und mögliche Layout-Änderung. |
+| `remote-work-presentation` → `handleRemoteWorkPresentation` | Requestdaten und expliziter `requestOrigin`-Kontext (Host/Scheme vom JSON-Adapter) | Editor; Ergebnis oder Fehler; Netzwerkzugriff und mögliche Layout-Änderung. Same-origin private-preview-Ausnahme nutzt diesen Kontext; Reverse-proxy-Vertrauen bleibt deploymentabhängig. |
 | `converters` → `handleConverters` | Filter wie `path`, `mimeType`, `kind` | Editor; Converter-Liste; liest lokale Angebote. |
 | `convert` → `handleConvert` | Payload mit `source`, `converter` | Editor; Konvertierungsergebnis; führt Converter aus. |
-| `converter-offers` → `handleConverterOffers` | Requestdaten | Öffentliches Angebot; `ok`, `route`, Anbieter und Converter; liest lokale Angebote. |
+| `converter-offers` → `handleConverterOffers` | Requestdaten und explizite Node-URL vom JSON-Adapter | Öffentliches Angebot; `ok`, `route`, Anbieter und Converter; liest lokale Angebote. Host/Proxy-Vertrauen bleibt deploymentabhängig. |
 | `remote-converters` → `handleRemoteConverters` | Requestdaten, insbesondere Node-URL und Pfad | Editor; Angebote oder Fehler; fragt entfernten Node ab. |
 | `register-node` → `handleRegisterPoffNode` | Requestdaten, Pfad und Ziel | Editor; Registrierungsantwort; liest Work-Konfiguration und sendet Netzwerk-Anfrage. |
 | `convert-offered` → `handleConvertOffered` | Payload | Signierter vertrauenswürdiger Peer, POST; explizit veröffentlichte ausführbare Capability, HMAC/Zeit/Nonce/Slots; führt nur Owner-Implementierung aus. |
