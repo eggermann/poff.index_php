@@ -6,6 +6,51 @@ require_once __DIR__ . '/../src/includes/viewer/edit/upload/core.php';
 
 $target = (string) ($argv[1] ?? '');
 $source = (string) ($argv[2] ?? '');
+if (($argv[3] ?? '') === 'duplicate-normalized') {
+    $result = cmsStoreUploadEntries($target, [
+        ['name' => 'a?b.txt', 'tmp_name' => $source],
+        ['name' => 'a*b.txt', 'tmp_name' => $source],
+    ]);
+    echo json_encode($result, JSON_UNESCAPED_SLASHES);
+    exit($result['stored'] === [] && $result['errors'] !== [] ? 0 : 1);
+}
+if (($argv[3] ?? '') === 'short-write') {
+    $GLOBALS['__poff_upload_copy'] = static function (string $from, string $to): bool {
+        $contents = file_get_contents($from);
+        if (!is_string($contents)) {
+            return false;
+        }
+        file_put_contents($to, substr($contents, 0, max(0, strlen($contents) - 1)));
+        return true;
+    };
+    $result = cmsStoreUploadEntries($target, [['name' => 'public.txt', 'tmp_name' => $source]]);
+    echo json_encode($result, JSON_UNESCAPED_SLASHES);
+    exit($result['stored'] === [] && $result['errors'] !== [] ? 0 : 1);
+}
+if (($argv[3] ?? '') === 'crash-before-publish') {
+    $GLOBALS['__poff_upload_before_publish'] = static function (string $temporaryPath, string $targetPath): never {
+        exit(74);
+    };
+    cmsStoreUploadEntries($target, [['name' => 'public.txt', 'tmp_name' => $source]]);
+    exit(1);
+}
+if (($argv[3] ?? '') === 'invalid-lease') {
+    $temporaryPath = $target . DIRECTORY_SEPARATOR . '.poff-upload-abcdef123456';
+    file_put_contents($temporaryPath, 'ambiguous staged bytes');
+    file_put_contents($temporaryPath . '.lease', '{"schemaVersion":999}');
+    $result = cmsStoreUploadEntries($target, [['name' => 'public.txt', 'tmp_name' => $source]]);
+    echo json_encode($result, JSON_UNESCAPED_SLASHES);
+    exit($result['stored'] === [] && $result['errors'] !== [] ? 0 : 1);
+}
+if (($argv[3] ?? '') === 'linked-stage') {
+    $temporaryPath = $target . DIRECTORY_SEPARATOR . '.poff-upload-abcdef123456';
+    if (!symlink($source, $temporaryPath)) {
+        exit(2);
+    }
+    $result = cmsStoreUploadEntries($target, [['name' => 'public.txt', 'tmp_name' => $source]]);
+    echo json_encode($result, JSON_UNESCAPED_SLASHES);
+    exit($result['stored'] === [] && $result['errors'] !== [] ? 0 : 1);
+}
 for ($index = 0; $index < 32; $index++) {
     $result = cmsStoreUploadEntries($target, [['name' => 'public.txt', 'tmp_name' => $source]]);
     if ($result['errors'] !== []) {

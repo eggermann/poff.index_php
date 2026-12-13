@@ -4,20 +4,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/../helpers.php';
 require_once __DIR__ . '/../../includes/Converter.php';
 
-function mcpConvertersInput(): array
-{
-    $data = mcpReadRequestData();
-    return [
-        'path' => trim((string) ($data['path'] ?? mcpQueryString('path', '') ?? '')),
-        'mimeType' => trim((string) ($data['mimeType'] ?? mcpQueryString('mimeType', '') ?? '')),
-        'kind' => trim((string) ($data['kind'] ?? mcpQueryString('kind', '') ?? '')),
-    ];
-}
-
 function handleConverters(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $input = is_array($opts['input'] ?? null) ? $opts['input'] : mcpConvertersInput();
+    $input = is_array($opts['input'] ?? null) ? $opts['input'] : [];
     $path = trim((string) ($input['path'] ?? ''), "/\\");
     $access = mcpEditorAccessState($rootDir, $path);
     if (!$access['allowed']) {

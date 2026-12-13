@@ -5,6 +5,8 @@ require_once __DIR__ . '/../../includes/viewer/link-targets.php';
 require_once __DIR__ . '/../../includes/edit-mode.php';
 require_once __DIR__ . '/../../includes/prompt-template-sanitize.php';
 require_once __DIR__ . '/../../includes/viewer/utils.php';
+require_once __DIR__ . '/../../includes/Core/EnvironmentFile.php';
+require_once __DIR__ . '/../../includes/Core/PromptRelationshipProposal.php';
 require_once __DIR__ . '/../../includes/viewer/render/data.php';
 require_once __DIR__ . '/../helpers.php';
 
@@ -217,6 +219,9 @@ function mcpParsePromptModelResult(string $raw): array
     if (isset($decoded['treeVisible']) && is_array($decoded['treeVisible'])) {
         $result['treeVisible'] = array_values(array_filter($decoded['treeVisible'], static fn(mixed $value): bool => is_scalar($value)));
     }
+    if (isset($decoded['relationships'])) {
+        $result['relationships'] = PoffPromptRelationshipProposal::normalize($decoded['relationships']);
+    }
     if (array_key_exists('css', $decoded) || array_key_exists('style', $decoded)) {
         $result['css'] = (string) ($decoded['css'] ?? $decoded['style'] ?? '');
     }
@@ -281,29 +286,7 @@ function mcpPromptValidateScopedCss(string $css): array
 
 function mcpPromptLoadEnv(string $rootDir): array
 {
-    $envPath = rtrim($rootDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . '.env';
-    if (!is_file($envPath)) {
-        return [];
-    }
-    $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-    $env = [];
-    foreach ($lines as $line) {
-        $line = trim($line);
-        if ($line === '' || str_starts_with($line, '#')) {
-            continue;
-        }
-        $parts = explode('=', $line, 2);
-        if (count($parts) !== 2) {
-            continue;
-        }
-        $key = trim($parts[0]);
-        $value = trim($parts[1]);
-        $value = trim($value, " \t\n\r\0\x0B\"'");
-        if ($key !== '') {
-            $env[$key] = $value;
-        }
-    }
-    return $env;
+    return PoffEnvironmentFile::load($rootDir);
 }
 
 function mcpPromptEnvValue(array $env, string $key): ?string
@@ -315,22 +298,34 @@ function mcpPromptEnvValue(array $env, string $key): ?string
     return $env[$key] ?? null;
 }
 
-function mcpPromptReadBoundedStream(mixed $stream, int $maxBytes): array
+function mcpPromptReadBoundedStream(mixed $stream, int $maxBytes, ?float $deadline = null): array
 {
     if (!is_resource($stream)) {
         return ['body' => false, 'tooLarge' => false];
     }
 
+    $deadline ??= microtime(true) + MCP_PROMPT_HTTP_TIMEOUT_SECONDS;
     $body = '';
     $maxBytes = max(1, $maxBytes);
     while (!feof($stream)) {
+        if (!mcpPromptSetRemainingStreamTimeout($stream, $deadline)) {
+            return ['body' => false, 'tooLarge' => false];
+        }
         $remaining = $maxBytes + 1 - strlen($body);
         $chunk = fread($stream, min(8192, $remaining));
         if ($chunk === false) {
             return ['body' => false, 'tooLarge' => false];
         }
         if ($chunk === '') {
+            $metadata = stream_get_meta_data($stream);
+            if (($metadata['timed_out'] ?? false) || !feof($stream)) {
+                return ['body' => false, 'tooLarge' => false];
+            }
             break;
+        }
+        $metadata = stream_get_meta_data($stream);
+        if (($metadata['timed_out'] ?? false) || microtime(true) >= $deadline) {
+            return ['body' => false, 'tooLarge' => false];
         }
         $body .= $chunk;
         if (strlen($body) > $maxBytes) {
@@ -339,6 +334,25 @@ function mcpPromptReadBoundedStream(mixed $stream, int $maxBytes): array
     }
 
     return ['body' => $body, 'tooLarge' => false];
+}
+
+function mcpPromptSetRemainingStreamTimeout(mixed $stream, float $deadline): bool
+{
+    $remaining = $deadline - microtime(true);
+    if (!is_resource($stream) || $remaining <= 0) {
+        return false;
+    }
+    $seconds = (int) floor($remaining);
+    $microseconds = (int) ceil(($remaining - $seconds) * 1000000);
+    if ($microseconds >= 1000000) {
+        $seconds++;
+        $microseconds = 0;
+    }
+    if (@stream_set_timeout($stream, $seconds, $microseconds)) {
+        return true;
+    }
+    $metadata = @stream_get_meta_data($stream);
+    return is_array($metadata) && ($metadata['wrapper_type'] ?? '') === 'PHP';
 }
 
 function mcpPromptHttpPost(string $url, array $headers, array $payload): array
@@ -379,10 +393,11 @@ function mcpPromptHttpPost(string $url, array $headers, array $payload): array
                 'max_redirects' => 0,
             ],
         ]);
+        $deadline = microtime(true) + MCP_PROMPT_HTTP_TIMEOUT_SECONDS;
         unset($http_response_header);
         $stream = @fopen($url, 'rb', false, $context);
         $responseHeaders = is_array($http_response_header ?? null) ? $http_response_header : [];
-        $read = mcpPromptReadBoundedStream($stream, MCP_PROMPT_HTTP_MAX_RESPONSE_BYTES);
+        $read = mcpPromptReadBoundedStream($stream, MCP_PROMPT_HTTP_MAX_RESPONSE_BYTES, $deadline);
         if (is_resource($stream)) {
             fclose($stream);
         }
@@ -966,6 +981,7 @@ function mcpPromptSystemPrompt(): string
         'You are a Handlebars (HBS) template generator for this single-page CMS.',
         cmsPromptSharedWorkPromptLead(),
         'Optional key "treeVisible" may list same-folder parent tree item names/paths to keep visible when the user asks to hide used sibling works.',
+        'Optional key "relationships" may contain up to three graph proposals only when the user explicitly requests them. Each proposal is {"mode":"mount"|"mount-node"|"follow","url":"http(s) export URL","mountPath":"remote Work path for mount"}. Do not invent URLs; use URLs from the user or current context. Never request copy, replace, delete, or trust changes. The editor will ask before applying proposals through its authenticated Node API.',
         'Save target is work.hbs for files and works.hbs for folders inside the active item layout folder.',
         'Return only the JSON object (no Markdown, no fences).',
     ], cmsPromptSharedWorkSystemPromptLines(), [
@@ -1187,7 +1203,7 @@ function handlePromptTemplate(array $opts): array
         ], $access);
     }
 
-    $data = mcpReadRequestData();
+    $data = is_array($opts['input'] ?? null) ? $opts['input'] : [];
 
     $provider = strtolower((string) ($data['provider'] ?? 'local'));
     $prompt = trim((string) ($data['prompt'] ?? ''));
@@ -1265,7 +1281,7 @@ function handlePromptTemplate(array $opts): array
         'model' => $usedModel,
         'template' => $templateText,
     ];
-    foreach (['title', 'description', 'work', 'css', 'js', 'treeVisible'] as $key) {
+    foreach (['title', 'description', 'work', 'css', 'js', 'treeVisible', 'relationships'] as $key) {
         if (array_key_exists($key, $parsedResult)) {
             $response[$key] = $parsedResult[$key];
         }

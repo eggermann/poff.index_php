@@ -30,6 +30,175 @@ function cmsUploadStoredResult(string $name, array $extra = []): array
     ];
 }
 
+function cmsUploadTemporaryLeasePath(string $temporaryPath): string
+{
+    return $temporaryPath . '.lease';
+}
+
+function cmsUploadTemporaryLeaseRecord(string $temporaryPath): ?string
+{
+    $stat = @lstat($temporaryPath);
+    if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+        return null;
+    }
+    $record = json_encode([
+        'schemaVersion' => 1,
+        'temporaryName' => basename($temporaryPath),
+        'device' => (int) ($stat['dev'] ?? -1),
+        'inode' => (int) ($stat['ino'] ?? -1),
+    ], JSON_UNESCAPED_SLASHES);
+    return is_string($record) && (int) ($stat['dev'] ?? -1) >= 0 && (int) ($stat['ino'] ?? -1) >= 0
+        ? $record
+        : null;
+}
+
+function cmsUploadOpenTemporaryLease(string $temporaryPath)
+{
+    $record = cmsUploadTemporaryLeaseRecord($temporaryPath);
+    if (!is_string($record)) {
+        return false;
+    }
+    $leasePath = cmsUploadTemporaryLeasePath($temporaryPath);
+    $lease = @fopen($leasePath, 'x+b');
+    if (!is_resource($lease) || !@flock($lease, LOCK_EX | LOCK_NB) || !@chmod($leasePath, 0600)) {
+        if (is_resource($lease)) {
+            @flock($lease, LOCK_UN);
+            fclose($lease);
+            if (!is_link($leasePath)) {
+                @unlink($leasePath);
+            }
+        }
+        return false;
+    }
+    if (fwrite($lease, $record) !== strlen($record) || !fflush($lease)) {
+        @flock($lease, LOCK_UN);
+        fclose($lease);
+        if (!is_link($leasePath)) {
+            @unlink($leasePath);
+        }
+        return false;
+    }
+    return $lease;
+}
+
+function cmsUploadUpdateTemporaryLease($lease, string $temporaryPath): bool
+{
+    if (!is_resource($lease)) {
+        return false;
+    }
+    $record = cmsUploadTemporaryLeaseRecord($temporaryPath);
+    if (!is_string($record) || !@ftruncate($lease, 0) || !rewind($lease)) {
+        return false;
+    }
+    return fwrite($lease, $record) === strlen($record) && fflush($lease);
+}
+
+function cmsUploadReleaseTemporaryLease(string $temporaryPath, $lease): void
+{
+    $leasePath = cmsUploadTemporaryLeasePath($temporaryPath);
+    if (!is_link($leasePath) && is_file($leasePath)) {
+        @unlink($leasePath);
+    }
+    if (is_resource($lease)) {
+        @flock($lease, LOCK_UN);
+        fclose($lease);
+    }
+}
+
+/** Remove only abandoned private upload temporaries whose locked lease proves file identity. */
+function cmsUploadRecoverTemporaryFiles(string $targetDir): bool
+{
+    if (is_link($targetDir) || !is_dir($targetDir)) {
+        return false;
+    }
+    $directory = @opendir($targetDir);
+    if (!is_resource($directory)) {
+        return false;
+    }
+    $seen = 0;
+    try {
+        while (($name = readdir($directory)) !== false) {
+            if ($name === '.' || $name === '..') {
+                continue;
+            }
+            $seen++;
+            if ($seen > 5000) {
+                return false;
+            }
+            if (preg_match('/^(\.poff-upload-[A-Za-z0-9]{6,32})(?:\.lease)?$/D', $name, $match) !== 1) {
+                continue;
+            }
+
+            $temporaryPath = rtrim($targetDir, '/\\') . DIRECTORY_SEPARATOR . $match[1];
+            $leasePath = cmsUploadTemporaryLeasePath($temporaryPath);
+            $temporaryExists = file_exists($temporaryPath) || is_link($temporaryPath);
+            $leaseExists = file_exists($leasePath) || is_link($leasePath);
+            if (is_link($temporaryPath) || is_link($leasePath)) {
+                return false;
+            }
+            if (!$leaseExists) {
+                // A crash before lease creation leaves an unproven temp; preserve it.
+                continue;
+            }
+
+            $lease = @fopen($leasePath, 'rb');
+            if (!is_resource($lease)) {
+                return false;
+            }
+            $leaseStat = fstat($lease);
+            if (!is_array($leaseStat) || (($leaseStat['mode'] ?? 0) & 0170000) !== 0100000) {
+                fclose($lease);
+                return false;
+            }
+            if (!@flock($lease, LOCK_EX | LOCK_NB)) {
+                fclose($lease);
+                continue;
+            }
+
+            rewind($lease);
+            $contents = stream_get_contents($lease, 513);
+            $record = is_string($contents) ? json_decode($contents, true) : null;
+            $validRecord = is_array($record)
+                && ($record['schemaVersion'] ?? null) === 1
+                && ($record['temporaryName'] ?? null) === $match[1]
+                && is_int($record['device'] ?? null)
+                && is_int($record['inode'] ?? null);
+            $temporaryStat = $temporaryExists ? @lstat($temporaryPath) : false;
+            if (!$validRecord
+                || ($temporaryExists
+                    && (!is_array($temporaryStat)
+                        || (($temporaryStat['mode'] ?? 0) & 0170000) !== 0100000
+                        || (int) ($temporaryStat['dev'] ?? -1) !== $record['device']
+                        || (int) ($temporaryStat['ino'] ?? -1) !== $record['inode']))) {
+                @flock($lease, LOCK_UN);
+                fclose($lease);
+                return false;
+            }
+            if ($temporaryExists && !@unlink($temporaryPath)) {
+                @flock($lease, LOCK_UN);
+                fclose($lease);
+                return false;
+            }
+            clearstatcache(true, $temporaryPath);
+            if (file_exists($temporaryPath) || is_link($temporaryPath)
+                || is_link($leasePath) || !@unlink($leasePath)) {
+                @flock($lease, LOCK_UN);
+                fclose($lease);
+                return false;
+            }
+            @flock($lease, LOCK_UN);
+            fclose($lease);
+            clearstatcache(true, $leasePath);
+            if (file_exists($leasePath) || is_link($leasePath)) {
+                return false;
+            }
+        }
+    } finally {
+        closedir($directory);
+    }
+    return true;
+}
+
 function cmsEnsureUploadDirectory(string $targetDir, string $errorMessage = 'Failed to create target directory.'): ?array
 {
     if (is_dir($targetDir) || (mkdir($targetDir, 0755, true) || is_dir($targetDir))) {
@@ -75,10 +244,21 @@ function cmsStoreUploadEntries(string $targetDir, array $entries): array
 {
     $stored = [];
     $errors = [];
+    $nameCounts = [];
+
+    foreach ($entries as $entry) {
+        $candidateName = cmsUploadSafeName((string) ($entry['name'] ?? ''));
+        if ($candidateName !== '') {
+            $nameCounts[$candidateName] = ($nameCounts[$candidateName] ?? 0) + 1;
+        }
+    }
 
     $dirError = cmsEnsureUploadDirectory($targetDir);
     if ($dirError !== null) {
         return $dirError;
+    }
+    if (!cmsUploadRecoverTemporaryFiles($targetDir)) {
+        return cmsUploadErrorResult('Could not inspect private upload staging.');
     }
 
     foreach ($entries as $entry) {
@@ -86,6 +266,10 @@ function cmsStoreUploadEntries(string $targetDir, array $entries): array
         $tmpName = (string) ($entry['tmp_name'] ?? '');
         if ($name === '' || $tmpName === '') {
             $errors[] = 'Invalid upload entry.';
+            continue;
+        }
+        if (($nameCounts[$name] ?? 0) > 1) {
+            $errors[] = 'Multiple upload names resolve to the same public filename: ' . $name . '.';
             continue;
         }
         if (PoffRemoteFeedImport::isUnsafePublicServerFilename($name)) {
@@ -102,6 +286,12 @@ function cmsStoreUploadEntries(string $targetDir, array $entries): array
             $errors[] = 'Upload source missing for ' . $name . '.';
             continue;
         }
+        $sourceState = @stat($tmpName);
+        if (!is_array($sourceState) || (($sourceState['mode'] ?? 0) & 0170000) !== 0100000) {
+            $errors[] = 'Upload source could not be inspected for ' . $name . '.';
+            continue;
+        }
+        $expectedBytes = (int) ($sourceState['size'] ?? -1);
 
         // Finish bytes privately before replacing a public Work. Concurrent
         // readers see a complete old/new file, never an in-progress copy.
@@ -113,20 +303,43 @@ function cmsStoreUploadEntries(string $targetDir, array $entries): array
             $errors[] = 'Failed to allocate upload storage for ' . $name . '.';
             continue;
         }
+        $temporaryLease = cmsUploadOpenTemporaryLease($temporaryPath);
+        if (!is_resource($temporaryLease)) {
+            @unlink($temporaryPath);
+            $errors[] = 'Failed to protect upload staging for ' . $name . '.';
+            continue;
+        }
         $existingMode = is_file($targetPath) ? @fileperms($targetPath) : false;
         $mode = is_int($existingMode) ? ($existingMode & 0666) : (0666 & ~umask());
         try {
-            $ok = is_uploaded_file($tmpName)
-                ? move_uploaded_file($tmpName, $temporaryPath)
-                : @copy($tmpName, $temporaryPath);
-            $ok = $ok && @chmod($temporaryPath, $mode)
+            if (is_uploaded_file($tmpName)) {
+                $ok = move_uploaded_file($tmpName, $temporaryPath);
+            } else {
+                $copy = $GLOBALS['__poff_upload_copy'] ?? null;
+                $ok = is_callable($copy)
+                    ? $copy($tmpName, $temporaryPath)
+                    : @copy($tmpName, $temporaryPath);
+            }
+            $ok = $ok && cmsUploadUpdateTemporaryLease($temporaryLease, $temporaryPath);
+            $temporaryState = $ok ? @stat($temporaryPath) : false;
+            $ok = $ok && is_array($temporaryState)
+                && (($temporaryState['mode'] ?? 0) & 0170000) === 0100000
+                && (int) ($temporaryState['size'] ?? -2) === $expectedBytes
+                && @chmod($temporaryPath, $mode)
                 && !is_link($targetPath)
                 && (!file_exists($targetPath) || (is_file($targetPath) && is_writable($targetPath)))
-                && @rename($temporaryPath, $targetPath);
+                && (function () use ($temporaryPath, $targetPath): bool {
+                    $beforePublish = $GLOBALS['__poff_upload_before_publish'] ?? null;
+                    if (is_callable($beforePublish)) {
+                        $beforePublish($temporaryPath, $targetPath);
+                    }
+                    return @rename($temporaryPath, $targetPath);
+                })();
         } finally {
             if (is_file($temporaryPath)) {
                 @unlink($temporaryPath);
             }
+            cmsUploadReleaseTemporaryLease($temporaryPath, $temporaryLease);
         }
         if (!$ok) {
             $errors[] = 'Failed to store ' . $name . '.';
@@ -157,34 +370,83 @@ function cmsCreateBlankFile(string $targetDir, string $fileName, string $content
     if ($dirError !== null) {
         return $dirError;
     }
+    if (!cmsUploadRecoverTemporaryFiles($targetDir)) {
+        return cmsUploadErrorResult('Could not inspect private upload staging.');
+    }
 
     $targetPath = $targetDir . DIRECTORY_SEPARATOR . $name;
+    if (file_exists($targetPath) || is_link($targetPath)) {
+        return cmsUploadErrorResult('Failed to create blank file.');
+    }
     if ($name === '.htaccess' && trim($contents) === '') {
         $contents = cmsDefaultHtaccessContents();
     }
-    $handle = @fopen($targetPath, 'xb');
-    if (!is_resource($handle)) {
-        return cmsUploadErrorResult('Failed to create blank file.');
-    }
-    $written = 0;
-    $contentsLength = strlen($contents);
-    while ($written < $contentsLength) {
-        $chunkLength = @fwrite($handle, substr($contents, $written));
-        if (!is_int($chunkLength) || $chunkLength < 1) {
-            fclose($handle);
-            @unlink($targetPath);
-            return cmsUploadErrorResult('Failed to create blank file.');
+    $temporaryPath = @tempnam($targetDir, '.poff-upload-');
+    if (!is_string($temporaryPath) || realpath(dirname($temporaryPath)) !== realpath($targetDir)) {
+        if (is_string($temporaryPath)) {
+            @unlink($temporaryPath);
         }
-        $written += $chunkLength;
-    }
-    $flushed = @fflush($handle);
-    fclose($handle);
-    if (!$flushed) {
-        @unlink($targetPath);
         return cmsUploadErrorResult('Failed to create blank file.');
+    }
+    $temporaryLease = cmsUploadOpenTemporaryLease($temporaryPath);
+    if (!is_resource($temporaryLease)) {
+        @unlink($temporaryPath);
+        return cmsUploadErrorResult('Failed to protect blank-file staging.');
     }
 
-    return cmsUploadStoredResult($name);
+    $published = false;
+    try {
+        $handle = @fopen($temporaryPath, 'wb');
+        if (!is_resource($handle)) {
+            return cmsUploadErrorResult('Failed to create blank file.');
+        }
+        $written = 0;
+        $contentsLength = strlen($contents);
+        $writeOk = true;
+        try {
+            while ($written < $contentsLength) {
+                $chunkLength = @fwrite($handle, substr($contents, $written, 65536));
+                if (!is_int($chunkLength) || $chunkLength < 1) {
+                    $writeOk = false;
+                    break;
+                }
+                $written += $chunkLength;
+            }
+            $flushed = @fflush($handle);
+            $handleStat = @fstat($handle);
+        } finally {
+            fclose($handle);
+        }
+        $temporaryStat = @lstat($temporaryPath);
+        $mode = 0666 & ~umask();
+        if (!$writeOk || !$flushed || !is_array($handleStat)
+            || (int) ($handleStat['size'] ?? -1) !== $contentsLength
+            || !is_array($temporaryStat)
+            || (($temporaryStat['mode'] ?? 0) & 0170000) !== 0100000
+            || (int) ($temporaryStat['size'] ?? -1) !== $contentsLength
+            || !@chmod($temporaryPath, $mode)
+            || !cmsUploadUpdateTemporaryLease($temporaryLease, $temporaryPath)) {
+            return cmsUploadErrorResult('Failed to create blank file.');
+        }
+
+        $beforePublish = $GLOBALS['__poff_blank_file_before_publish'] ?? null;
+        if (is_callable($beforePublish) && $beforePublish($temporaryPath, $targetPath) === false) {
+            return cmsUploadErrorResult('Failed to create blank file.');
+        }
+        if (file_exists($targetPath) || is_link($targetPath) || !@link($temporaryPath, $targetPath)) {
+            return cmsUploadErrorResult('Failed to create blank file.');
+        }
+        $published = true;
+    } finally {
+        if (is_file($temporaryPath)) {
+            @unlink($temporaryPath);
+        }
+        cmsUploadReleaseTemporaryLease($temporaryPath, $temporaryLease);
+    }
+
+    return $published
+        ? cmsUploadStoredResult($name)
+        : cmsUploadErrorResult('Failed to create blank file.');
 }
 
 function cmsDefaultHtaccessContents(): string

@@ -8,6 +8,8 @@ $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'poff-mcp-tree-limit-' . bin2
 mkdir($root, 0755, true);
 $entryRejected = false;
 $depthRejected = false;
+$metadataRejected = false;
+$metadataBudgetInitialized = false;
 
 try {
     $wide = $root . DIRECTORY_SEPARATOR . 'wide';
@@ -34,9 +36,30 @@ try {
         $depthRejected = true;
     }
 
+    $byteRoot = $root . DIRECTORY_SEPARATOR . 'byte-budget';
+    mkdir($byteRoot);
+    file_put_contents($byteRoot . DIRECTORY_SEPARATOR . 'long-entry-name.txt', 'x');
+    $defaultByteBudget = null;
+    mcpBuildFileTree($byteRoot, $byteRoot, $defaultByteBudget);
+    $metadataBudgetInitialized = $defaultByteBudget['maxMetadataBytes'] === MCP_FILE_TREE_MAX_METADATA_BYTES
+        && $defaultByteBudget['metadataBytes'] > 0;
+
+    $byteBudget = [
+        'entries' => 0,
+        'metadataBytes' => 0,
+        'maxMetadataBytes' => 5,
+    ];
+    try {
+        mcpBuildFileTree($byteRoot, $byteRoot, $byteBudget);
+    } catch (LengthException $error) {
+        $metadataRejected = true;
+    }
+
     echo json_encode([
         'entryRejected' => $entryRejected,
         'depthRejected' => $depthRejected,
+        'metadataRejected' => $metadataRejected,
+        'metadataBudgetInitialized' => $metadataBudgetInitialized,
     ]);
 } finally {
     $iterator = new RecursiveIteratorIterator(

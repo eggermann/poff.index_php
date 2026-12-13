@@ -31,6 +31,16 @@ if ($mode === 'prepare') {
     echo json_encode($ids);
     exit;
 }
+if ($mode === 'prepare-same') {
+    mkdir($root . '/left');
+    mkdir($root . '/right');
+    file_put_contents($root . '/race.txt', 'single source');
+    $id = PoffConfig::ensureFileConfig($root, 'race.txt')['id'];
+    PoffConfig::ensure($root . '/left');
+    PoffConfig::ensure($root . '/right');
+    echo json_encode(['id' => $id]);
+    exit;
+}
 if ($mode === 'move') {
     $name = (string) ($argv[3] ?? '');
     file_put_contents($root . '/.ready-' . $name, 'ready');
@@ -42,12 +52,34 @@ if ($mode === 'move') {
     echo json_encode(cmsMoveTarget($root, $name, 'destination'));
     exit;
 }
+if ($mode === 'move-same') {
+    $destination = (string) ($argv[3] ?? '');
+    file_put_contents($root . '/.ready-same-' . $destination, 'ready');
+    $deadline = microtime(true) + 5;
+    while (!is_file($root . '/.start-same') && microtime(true) < $deadline) {
+        usleep(1000);
+    }
+    if (!is_file($root . '/.start-same')) throw new RuntimeException('Same-work move barrier timed out.');
+    echo json_encode(cmsMoveTarget($root, 'race.txt', $destination));
+    exit;
+}
 if ($mode === 'inspect') {
     $ids = [];
     foreach (['left.txt', 'right.txt'] as $name) {
         $ids[$name] = PoffConfig::readFileConfig($root . '/destination', $name)['id'];
     }
     echo json_encode(['ids' => $ids, 'tree' => PoffConfig::read($root . '/destination')['tree']]);
+    exit;
+}
+if ($mode === 'inspect-same') {
+    $placements = [];
+    foreach (['left', 'right'] as $directory) {
+        $path = $root . '/' . $directory . '/race.txt';
+        if (is_file($path)) {
+            $placements[$directory] = PoffConfig::readFileConfig($root . '/' . $directory, 'race.txt')['id'] ?? null;
+        }
+    }
+    echo json_encode(['placements' => $placements]);
     exit;
 }
 throw new RuntimeException('Unknown move mode.');

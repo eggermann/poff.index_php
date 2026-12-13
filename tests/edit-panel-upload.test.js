@@ -64,8 +64,13 @@ test('Poff work source presents reduced copy and live choices', () => {
   expect(html).toContain('<option value="poff">External Poff work</option>');
   expect(html).toContain('Add work from another Pageoff page');
   expect(html).toContain('appears here as an <b>External work</b>');
+  expect(html).toContain('Use HTTPS when available: HTTP exports can be changed in transit.');
+  expect(html).toContain('HTTPS reconnect checks the Node ID only, not who owns the Work.');
   expect(html).toContain('value="follow" checked');
-  expect(html).toContain('External work · live');
+  expect(html).toContain('Follow external works');
+  expect(html).toContain('value="mount"');
+  expect(html).toContain('Mount this Work');
+  expect(html).toContain('Folder children are not mounted');
   expect(html).toContain('value="copy"');
   expect(html).toContain('Local copy · fork');
   expect(html).toContain('Later source changes do not sync.');

@@ -48,7 +48,11 @@ function cmsMoveWriteConfig(string $path, array $config): bool
     } catch (Throwable) {
         return false;
     }
-    if (file_put_contents($temporaryPath, $encoded, LOCK_EX) === false) {
+    $writer = $GLOBALS['__poff_move_config_writer'] ?? null;
+    $written = is_callable($writer)
+        ? $writer($temporaryPath, $encoded)
+        : @file_put_contents($temporaryPath, $encoded, LOCK_EX);
+    if (!is_int($written) || $written !== strlen($encoded)) {
         @unlink($temporaryPath);
         return false;
     }
@@ -121,6 +125,25 @@ function cmsMoveApplyTreeMetadata(string $destinationParent, string $newName, st
 
 function cmsMoveTarget(string $rootDir, string $relativePath, string $destinationDirectory, string $newName = ''): array
 {
+    try {
+        return PoffConfig::withNodeMutationLock(
+            $rootDir,
+            static fn(): array => cmsMoveTargetUnlocked($rootDir, $relativePath, $destinationDirectory, $newName)
+        );
+    } catch (RuntimeException $error) {
+        $message = $error->getMessage();
+        if ($message === 'Could not lock PageOff Node mutations.') {
+            return ['errors' => ['Could not acquire the Node mutation lock.']];
+        }
+        if ($message === 'Failed to persist folder Work identity.') {
+            return ['errors' => ['Could not persist Folder Work identity before Move.']];
+        }
+        return ['errors' => ['Could not read or persist Work metadata before Move.']];
+    }
+}
+
+function cmsMoveTargetUnlocked(string $rootDir, string $relativePath, string $destinationDirectory, string $newName = ''): array
+{
     $root = realpath($rootDir);
     if (!is_string($root) || $root === '') {
         return ['errors' => ['Workspace root unavailable.']];
@@ -136,8 +159,11 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
 
     $source = cmsResolvePhysicalTarget($root, $sourceRelative);
     $destination = cmsResolvePhysicalTarget($root, trim($destinationDirectory, "/\\"));
-    if (!is_array($source) || !is_array($destination) || ($destination['type'] ?? '') !== 'folder') {
+    if (!is_array($destination) || ($destination['type'] ?? '') !== 'folder') {
         return ['errors' => ['Move source or destination folder is invalid.']];
+    }
+    if (!is_array($source)) {
+        return cmsMoveRemoteTreeReference($root, $sourceRelative, (string) $destination['dir'], $newName);
     }
 
     $type = (string) ($source['type'] ?? '');
@@ -152,8 +178,18 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
     if (!is_string($sourcePathReal) || !is_string($destinationParentReal) || !cmsMovePathIsInsideRoot($root, $sourcePathReal) || !cmsMovePathIsInsideRoot($root, $destinationParentReal)) {
         return ['errors' => ['Move source or destination leaves the workspace.']];
     }
+    if ($type === 'folder' && PoffFilesystemPathPolicy::containsNodeBoundaryBelow(
+        $sourcePathReal,
+        PoffConfig::MAX_FOLDER_TREE_ITEMS,
+        PoffConfig::MAX_FOLDER_TREE_DEPTH
+    )) {
+        return ['errors' => ['A folder containing an independently owned Node cannot be moved.']];
+    }
     $sourceName = basename($sourcePath);
     $sourceParentConfigBefore = PoffConfig::ensure($sourceParent);
+    $destinationParentConfigBefore = $sourceParent === (string) ($destination['dir'] ?? '')
+        ? $sourceParentConfigBefore
+        : PoffConfig::ensure((string) ($destination['dir'] ?? ''));
     $sourceTreeEntry = null;
     foreach (is_array($sourceParentConfigBefore['tree'] ?? null) ? $sourceParentConfigBefore['tree'] : [] as $treeEntry) {
         if (is_array($treeEntry) && (string) ($treeEntry['name'] ?? '') === $sourceName) {
@@ -217,8 +253,70 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
         return ['errors' => ['Source Work metadata is unavailable.']];
     }
 
-    $moved = [];
+    if (!is_array($sourceTreeEntry)) {
+        return ['errors' => ['Source Work is missing from its Parentfolder tree.']];
+    }
+    $finalWorkConfig = $sourceConfig;
+    if ($type === 'folder') {
+        $finalWorkConfig['folderName'] = $newName;
+        if ((string) ($finalWorkConfig['slug'] ?? '') === PoffConfig::slugify($sourceName)) {
+            $finalWorkConfig['slug'] = PoffConfig::slugify($newName);
+        }
+    } else {
+        $newDefaults = PoffConfig::defaultFileConfig((string) $destination['dir'], $newName);
+        $finalWorkConfig['name'] = $newName;
+        if ((string) ($finalWorkConfig['slug'] ?? '') === PoffConfig::slugify($sourceName)) {
+            $finalWorkConfig['slug'] = PoffConfig::slugify($newName);
+        }
+        $finalWorkConfig['path'] = $newName;
+        foreach (['kind', 'mimeType', 'size', 'modifiedAt', 'hash'] as $derivedField) {
+            if (array_key_exists($derivedField, $newDefaults)) {
+                $finalWorkConfig[$derivedField] = $newDefaults[$derivedField];
+            }
+        }
+    }
+    $finalWorkConfig['id'] = $workId;
+    $finalWorkConfig['updatedAt'] = date('c');
+
+    $journalResources = [];
     foreach ($moves as [$moveSource, $moveDestination]) {
+        $stat = @lstat($moveSource);
+        if (!is_array($stat) || is_link($moveSource)) {
+            return ['errors' => ['Could not verify Work resources before Move.']];
+        }
+        $journalResources[] = [
+            'from' => cmsMoveRelativePath($root, $moveSource),
+            'to' => cmsMoveRelativePath($root, $moveDestination),
+            'device' => (int) ($stat['dev'] ?? -1),
+            'inode' => (int) ($stat['ino'] ?? -1),
+        ];
+    }
+    $sourceParentRelative = cmsMoveRelativePath($root, $sourceParent);
+    $destinationParentRelative = cmsMoveRelativePath($root, (string) $destination['dir']);
+    $finalWorkConfigPath = $type === 'folder'
+        ? PoffConfig::configPath($destinationPath)
+        : PoffConfig::fileConfigPath((string) $destination['dir'], $newName);
+    $journal = [
+        'schemaVersion' => 1,
+        'workId' => $workId,
+        'type' => $type,
+        'sourceParent' => $sourceParentRelative,
+        'destinationParent' => $destinationParentRelative,
+        'sourceParentId' => (string) ($sourceParentConfigBefore['id'] ?? ''),
+        'destinationParentId' => (string) ($destinationParentConfigBefore['id'] ?? ''),
+        'sourceName' => $sourceName,
+        'destinationName' => $newName,
+        'sourceTreeEntry' => $sourceTreeEntry,
+        'workConfigPath' => cmsMoveRelativePath($root, $finalWorkConfigPath),
+        'workConfig' => $finalWorkConfig,
+        'resources' => $journalResources,
+    ];
+    if (!PoffNodeMutationRecovery::begin($root, $journal)) {
+        return ['errors' => ['Could not safely journal Work Move.']];
+    }
+
+    $moved = [];
+    foreach ($moves as $moveIndex => [$moveSource, $moveDestination]) {
         if (!cmsMoveRename($moveSource, $moveDestination)) {
             $rollbackFailed = false;
             foreach (array_reverse($moved) as [$rollbackSource, $rollbackDestination]) {
@@ -226,9 +324,16 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
                     $rollbackFailed = true;
                 }
             }
+            if (!$rollbackFailed) {
+                PoffNodeMutationRecovery::remove($root);
+            }
             return ['errors' => [$rollbackFailed ? 'Move failed and rollback was incomplete.' : 'Move failed; previous paths were restored.']];
         }
         $moved[] = [$moveSource, $moveDestination];
+        $afterRename = $GLOBALS['__poff_move_after_rename'] ?? null;
+        if (is_callable($afterRename)) {
+            $afterRename($moveIndex + 1, $moveSource, $moveDestination);
+        }
     }
 
     if ($type === 'folder') {
@@ -270,11 +375,12 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
                 $rollbackFailed = true;
             }
         }
+        if (!$rollbackFailed) {
+            PoffNodeMutationRecovery::remove($root);
+        }
         return ['errors' => [$rollbackFailed ? 'Move failed and rollback was incomplete.' : 'Move metadata update failed; previous paths were restored.']];
     }
 
-    $sourceParentRelative = cmsMoveRelativePath($root, $sourceParent);
-    $destinationParentRelative = cmsMoveRelativePath($root, (string) $destination['dir']);
     $sourceParentConfig = PoffConfig::ensure($sourceParent);
     $destinationParentConfig = $sourceParent === (string) $destination['dir']
         ? $sourceParentConfig
@@ -298,6 +404,9 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
                 $rollbackFailed = true;
             }
         }
+        if (!$rollbackFailed) {
+            PoffNodeMutationRecovery::remove($root);
+        }
         return ['errors' => [$rollbackFailed ? 'Move failed and rollback was incomplete.' : 'Move tree update failed; previous paths were restored.']];
     }
     $sourceParentConfig = PoffConfig::ensure($sourceParent);
@@ -305,8 +414,12 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
         ? $sourceParentConfig
         : PoffConfig::ensure((string) $destination['dir']);
 
+    $warnings = PoffNodeMutationRecovery::remove($root)
+        ? []
+        : ['Move completed; recovery journal cleanup remains pending.'];
     return [
         'errors' => [],
+        'warnings' => $warnings,
         'moved' => [[
             'id' => $workId,
             'type' => $type,
@@ -317,5 +430,111 @@ function cmsMoveTarget(string $rootDir, string $relativePath, string $destinatio
         'sourceParentConfig' => $sourceParentConfig,
         'destinationParentConfig' => $destinationParentConfig,
         'sourceParentPath' => $sourceParentRelative,
+    ];
+}
+
+/** Move one locally stored remote graph edge without moving or copying its origin. */
+function cmsMoveRemoteTreeReference(string $rootDir, string $relativePath, string $destinationDir, string $newName = ''): array
+{
+    $reference = cmsResolveConfiguredRemoteTreeReference($rootDir, $relativePath);
+    if (!is_array($reference)) {
+        return ['errors' => ['Move source is not a local Work or a mounted reference.']];
+    }
+
+    $configured = $reference['configured'] ?? null;
+    $sourceParent = $reference['parent']['dir'] ?? null;
+    $referencePath = (string) ($reference['referencePath'] ?? '');
+    if (!is_array($configured) || !is_string($sourceParent) || $referencePath === '') {
+        return ['errors' => ['Mounted reference could not be resolved safely.']];
+    }
+
+    $sourceParentConfig = PoffConfig::ensure($sourceParent);
+    $destinationParentConfig = $sourceParent === $destinationDir
+        ? $sourceParentConfig
+        : PoffConfig::ensure($destinationDir);
+    $sourceName = trim((string) ($configured['name'] ?? ''));
+    $sourceEntry = null;
+    foreach (is_array($sourceParentConfig['tree'] ?? null) ? $sourceParentConfig['tree'] : [] as $entry) {
+        if (!is_array($entry) || trim((string) ($entry['name'] ?? '')) !== $sourceName) {
+            continue;
+        }
+        $entryPath = cmsNormalizeRelativeViewerPath((string) ($entry['path'] ?? $entry['relativePath'] ?? $entry['name'] ?? ''));
+        if ($entryPath === $referencePath) {
+            if ($sourceEntry !== null) {
+                return ['errors' => ['Mounted reference is ambiguous in its Parentfolder.']];
+            }
+            $sourceEntry = $entry;
+        }
+    }
+    if (!is_array($sourceEntry) || $sourceName === '') {
+        return ['errors' => ['Only a direct mounted reference can be moved.']];
+    }
+
+    $newName = trim($newName) === '' ? $sourceName : trim($newName);
+    if ($newName === '' || $newName === '.' || $newName === '..'
+        || str_contains($newName, '/') || str_contains($newName, '\\') || str_contains($newName, "\0")) {
+        return ['errors' => ['Move name must be a single path segment.']];
+    }
+    $destinationEntry = $sourceEntry;
+    $destinationEntry['name'] = $newName;
+    $destinationEntry['path'] = $newName;
+    if ((string) ($destinationEntry['title'] ?? '') === $sourceName) {
+        $destinationEntry['title'] = $newName;
+    }
+    if ((string) ($destinationEntry['slug'] ?? '') === PoffConfig::slugify($sourceName)) {
+        $destinationEntry['slug'] = PoffConfig::slugify($newName);
+    }
+
+    if ($sourceParent === $destinationDir && $sourceEntry === $destinationEntry) {
+        return ['errors' => [], 'moved' => [], 'sourceParentConfig' => $sourceParentConfig,
+            'destinationParentConfig' => $destinationParentConfig, 'sourceParentPath' => $sourceParent];
+    }
+
+    $destinationTree = is_array($destinationParentConfig['tree'] ?? null) ? $destinationParentConfig['tree'] : [];
+    $destinationRelativePath = trim(cmsMoveRelativePath($rootDir, $destinationDir) . '/' . $newName, '/');
+    if (cmsResolvePhysicalTarget($rootDir, $destinationRelativePath) !== null) {
+        return ['errors' => ['Move destination already exists.']];
+    }
+    foreach ($destinationTree as $entry) {
+        if (!is_array($entry) || ($sourceParent === $destinationDir && $entry === $sourceEntry)) {
+            continue;
+        }
+        $entryName = trim((string) ($entry['name'] ?? ''));
+        $entryPath = trim(str_replace('\\', '/', (string) ($entry['path'] ?? $entryName)), '/');
+        if ($entryName === $newName || $entryPath === $newName) {
+            return ['errors' => ['Move destination already exists.']];
+        }
+    }
+
+    $journal = [
+        'schemaVersion' => 1,
+        'sourceParent' => cmsMoveRelativePath($rootDir, $sourceParent),
+        'destinationParent' => cmsMoveRelativePath($rootDir, $destinationDir),
+        'sourceParentId' => (string) ($sourceParentConfig['id'] ?? ''),
+        'destinationParentId' => (string) ($destinationParentConfig['id'] ?? ''),
+        'sourceEntry' => $sourceEntry,
+        'destinationEntry' => $destinationEntry,
+    ];
+    if (!PoffRemoteReferenceMoveRecovery::begin($rootDir, $journal)
+        || !PoffRemoteReferenceMoveRecovery::recover($rootDir)) {
+        return ['errors' => ['Could not complete the mounted reference move; recovery is pending.']];
+    }
+
+    $sourceParentConfig = PoffConfig::read($sourceParent);
+    $destinationParentConfig = $sourceParent === $destinationDir
+        ? $sourceParentConfig
+        : PoffConfig::read($destinationDir);
+    return [
+        'errors' => [],
+        'moved' => [[
+            'id' => (string) ($sourceEntry['remoteWorkId'] ?? $sourceEntry['remoteNodeId'] ?? ''),
+            'type' => (string) ($sourceEntry['type'] ?? 'file'),
+            'from' => $relativePath,
+            'to' => trim(cmsMoveRelativePath($rootDir, $destinationDir) . '/' . $newName, '/'),
+            'reference' => true,
+        ]],
+        'sourceParentConfig' => $sourceParentConfig,
+        'destinationParentConfig' => $destinationParentConfig,
+        'sourceParentPath' => $sourceParent,
     ];
 }

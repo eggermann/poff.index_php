@@ -69,6 +69,7 @@ function cmsBuildEditPromptRequest(array $ctx): array
             'Required key: "template" with only the current inner partial HBS string.',
             'Optional key: "work" for work.* updates when the user explicitly requests them.',
             'Optional key: "treeVisible" as an array of same-folder parent tree item names/paths to keep visible when the user asks to hide used sibling works.',
+            'Optional key: "relationships" may contain up to three graph proposals only when the user explicitly requests them. Each proposal is {"mode":"mount"|"mount-node"|"follow","url":"http(s) export URL","mountPath":"remote Work path for mount"}. Do not invent URLs; use URLs from the user or current context. Never request copy, replace, delete, or trust changes. The editor will ask before applying proposals through its authenticated Node API.',
             'Do not return code fences, the outer layout wrapper, a full HTML page shell, nav chrome, or footer.',
             'Use Prompt context JSON current.templateTarget / current.sectionTemplateTarget to understand the exact save target.',
             'Treat layout metadata as reference only; the answer must be inner partial content for the existing wrapper.',

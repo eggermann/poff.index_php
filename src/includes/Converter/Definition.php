@@ -18,7 +18,7 @@ trait ConverterDefinition
         $disabledReason = (string) ($definition['disabledReason'] ?? '');
         if (in_array($engine, ['imagemagick', 'simple-image'], true) && !self::imagemagickAvailable()) {
             $enabled = false;
-            $disabledReason = $disabledReason !== '' ? $disabledReason : 'Imagick extension missing; ImageMagick CLI disabled unless POFF_ENABLE_IMAGEMAGICK_CLI=1.';
+            $disabledReason = $disabledReason !== '' ? $disabledReason : 'Imagick extension missing; ImageMagick CLI requires POFF_ENABLE_IMAGEMAGICK_CLI=1 and proc_open.';
         }
         $folder = (string) ($definition['folder'] ?? '');
         $templateFolder = (string) ($definition['templateFolder'] ?? ($folder !== '' ? $folder . '/.layout' : '.layout/converters/' . $name));

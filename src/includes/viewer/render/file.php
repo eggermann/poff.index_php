@@ -4,9 +4,9 @@
 
 function renderFileViewer(string $relativePath, string $fullPath, ?array $fileConfigOverride = null, ?array $treeConfigOverride = null, ?string $nodeRootDir = null): void
 {
-    $converterTarget = cmsResolveConverterDefinitionViewerTarget($relativePath, $fullPath);
+    $converterTarget = cmsResolveConverterDefinitionViewerTarget($relativePath, $fullPath, $nodeRootDir);
     if (is_array($converterTarget)) {
-        renderFolderViewer((string) $converterTarget['relativePath'], (string) $converterTarget['fullPath']);
+        renderFolderViewer((string) $converterTarget['relativePath'], (string) $converterTarget['fullPath'], $nodeRootDir);
         return;
     }
 
@@ -27,6 +27,7 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
     $configuredBaseUrl = $linkState['baseUrl'];
     $renderedHtml = $linkState['renderedHtml'];
     $previewUrl = $linkState['previewUrl'];
+    $remoteAvailability = $linkState['remoteAvailability'];
 
     $externalMeta = is_array($fileConfig['external'] ?? null)
         ? $fileConfig['external']
@@ -34,7 +35,7 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
     if ($externalMeta !== []) {
         $externalMeta['generatedBy'] = $externalMeta['generatedBy'] ?? ($fileConfig['generatedBy'] ?? ($treeConfig['generatedBy'] ?? []));
     }
-    if ($type !== 'htaccess' && ($externalMeta !== [] || $renderedHtml !== '' || $previewUrl !== '' || ($type === 'link' && trim((string) ($linkUrl ?? '')) !== ''))) {
+    if ($type !== 'htaccess' && ($externalMeta !== [] || $remoteAvailability !== null || $renderedHtml !== '' || $previewUrl !== '' || ($type === 'link' && trim((string) ($linkUrl ?? '')) !== ''))) {
         $work['template'] = 'external';
         $work['layout']['section'] = 'work';
         $work['layout']['sectionTemplate'] = '';
@@ -62,7 +63,8 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
         $previewUrl,
         $configuredBaseUrl,
         $renderedHtml,
-        $externalMeta
+        $externalMeta,
+        $remoteAvailability
     );
     if (is_array($converterPreview['context'] ?? null)) {
         $context = array_merge($context, $converterPreview['context']);
@@ -84,9 +86,13 @@ function renderFileViewer(string $relativePath, string $fullPath, ?array $fileCo
 
 function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, ?array $fileConfigOverride = null, ?array $treeConfigOverride = null, ?string $nodeRootDir = null): array
 {
-    $converterTarget = cmsResolveConverterDefinitionViewerTarget($relativePath, $fullPath);
+    $converterTarget = cmsResolveConverterDefinitionViewerTarget($relativePath, $fullPath, $nodeRootDir);
     if (is_array($converterTarget) && function_exists('cmsBuildFolderViewerSnapshotPayload')) {
-        return cmsBuildFolderViewerSnapshotPayload((string) $converterTarget['relativePath'], (string) $converterTarget['fullPath']);
+        return cmsBuildFolderViewerSnapshotPayload(
+            (string) $converterTarget['relativePath'],
+            (string) $converterTarget['fullPath'],
+            $nodeRootDir
+        );
     }
 
     $hasPhysicalFile = is_file($fullPath);
@@ -106,11 +112,12 @@ function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, 
     $configuredBaseUrl = $linkState['baseUrl'];
     $renderedHtml = $linkState['renderedHtml'];
     $previewUrl = $linkState['previewUrl'];
+    $remoteAvailability = $linkState['remoteAvailability'];
 
     $externalMeta = is_array($fileConfig['external'] ?? null)
         ? $fileConfig['external']
         : (is_array($treeConfig['external'] ?? null) ? $treeConfig['external'] : []);
-    if ($externalMeta !== []) {
+    if ($externalMeta !== [] || $remoteAvailability !== null) {
         $externalMeta['generatedBy'] = $externalMeta['generatedBy'] ?? ($fileConfig['generatedBy'] ?? ($treeConfig['generatedBy'] ?? []));
         $work['template'] = 'external';
         $work['layout']['section'] = 'work';
@@ -138,7 +145,8 @@ function buildFileViewerSnapshotPayload(string $relativePath, string $fullPath, 
         $previewUrl,
         $configuredBaseUrl,
         $renderedHtml,
-        $externalMeta
+        $externalMeta,
+        $remoteAvailability
     );
     if (is_array($converterPreview['context'] ?? null)) {
         $snapshotContext = array_merge($snapshotContext, $converterPreview['context']);
@@ -171,7 +179,7 @@ function cmsResolveFileViewerTitle(string $rawName, array $treeConfig, array $fi
     return $rawName;
 }
 
-function cmsResolveConverterDefinitionViewerTarget(string $relativePath, string $fullPath): ?array
+function cmsResolveConverterDefinitionViewerTarget(string $relativePath, string $fullPath, ?string $nodeRootDir = null): ?array
 {
     if (!class_exists('Converter')) {
         return null;
@@ -191,18 +199,22 @@ function cmsResolveConverterDefinitionViewerTarget(string $relativePath, string 
         return null;
     }
 
-    $rootCandidates = [];
-    if (function_exists('cmsProjectRootDir')) {
+    $rootCandidates = is_string($nodeRootDir) && trim($nodeRootDir) !== ''
+        ? [$nodeRootDir]
+        : [];
+    if ($rootCandidates === [] && function_exists('cmsProjectRootDir')) {
         $rootCandidates[] = cmsProjectRootDir($parentFullPath);
     }
-    $currentRoot = $parentFullPath;
-    while ($currentRoot !== '' && $currentRoot !== DIRECTORY_SEPARATOR) {
-        $rootCandidates[] = $currentRoot;
-        $parentRoot = dirname($currentRoot);
-        if ($parentRoot === $currentRoot) {
-            break;
+    if ($rootCandidates === []) {
+        $currentRoot = $parentFullPath;
+        while ($currentRoot !== '' && $currentRoot !== DIRECTORY_SEPARATOR) {
+            $rootCandidates[] = $currentRoot;
+            $parentRoot = dirname($currentRoot);
+            if ($parentRoot === $currentRoot) {
+                break;
+            }
+            $currentRoot = $parentRoot;
         }
-        $currentRoot = $parentRoot;
     }
     $seen = [];
     foreach ($rootCandidates as $candidateRoot) {
@@ -279,8 +291,8 @@ function cmsResolveFileViewerLinkState(string $fullPath, string $type, array $tr
     }
 
     $renderedHtml = '';
-    $shouldInlineRemoteHtml = $previewUrl === ''
-        || ($hasPhysicalFile && cmsIsRemoteCmsViewerLink($previewUrl));
+    $remoteAvailability = null;
+    $shouldInlineRemoteHtml = $previewUrl === '' || cmsIsRemoteCmsViewerLink($previewUrl);
     if ($shouldInlineRemoteHtml) {
         $renderedHtml = cmsResolveRemoteRenderedHtml([
             'linkUrl' => $linkUrl ?? '',
@@ -288,7 +300,7 @@ function cmsResolveFileViewerLinkState(string $fullPath, string $type, array $tr
             'pageUrl' => $fileConfig['pageUrl'] ?? '',
             'baseUrl' => $configuredBaseUrl !== '' ? $configuredBaseUrl : ($fileConfig['baseUrl'] ?? ($linkUrl ?? '')),
             'renderedHtml' => $configuredRenderedHtml !== '' ? $configuredRenderedHtml : trim((string) ($fileConfig['renderedHtml'] ?? '')),
-        ]);
+        ], $remoteAvailability);
     }
 
     return [
@@ -296,6 +308,7 @@ function cmsResolveFileViewerLinkState(string $fullPath, string $type, array $tr
         'baseUrl' => $configuredBaseUrl !== '' ? $configuredBaseUrl : ($fileConfig['baseUrl'] ?? ($linkUrl ?? '')),
         'renderedHtml' => $renderedHtml,
         'previewUrl' => $previewUrl,
+        'remoteAvailability' => $remoteAvailability,
     ];
 }
 
@@ -306,6 +319,16 @@ function cmsIsRemoteCmsViewerLink(string $url): bool
     }
 
     $parts = parse_url(trim($url));
+    if (is_array($parts) && strtolower((string) ($parts['scheme'] ?? '')) === 'https') {
+        parse_str((string) ($parts['query'] ?? ''), $params);
+        $nodeId = PoffNodeIdentity::normalizeId($params['nodeId'] ?? null);
+        $workId = PoffConfig::normalizeWorkId($params['workId'] ?? null);
+        if (($params['ajax'] ?? '') === 'resolve'
+            && $nodeId !== ''
+            && $workId !== '') {
+            return true;
+        }
+    }
     $fragment = is_array($parts) ? trim((string) ($parts['fragment'] ?? '')) : '';
     return str_starts_with($fragment, '/');
 }
@@ -322,16 +345,20 @@ function cmsBuildFileViewerContext(
     string $previewUrl,
     string $configuredBaseUrl,
     string $renderedHtml,
-    array $externalMeta
+    array $externalMeta,
+    ?string $remoteAvailability = null
 ): array {
     $showInlineTextPreview = false;
     $textContent = '';
+    $textPreviewTruncated = false;
     if (in_array($type, ['text', 'htaccess'], true) && is_file($fullPath)) {
         $showInlineTextPreview = MediaType::shouldUseInlineTextPreview(basename($fullPath), $mimeType);
         if ($showInlineTextPreview) {
-            $contents = @file_get_contents($fullPath);
-            if ($contents !== false) {
-                $textContent = $contents;
+            $maxPreviewBytes = class_exists('PoffConfig') ? PoffConfig::MAX_LAYOUT_TEXT_FILE_BYTES : 2097152;
+            $contents = cmsReadFilePrefix($fullPath, $maxPreviewBytes);
+            if (is_string($contents)) {
+                $textPreviewTruncated = strlen($contents) > $maxPreviewBytes;
+                $textContent = $textPreviewTruncated ? substr($contents, 0, $maxPreviewBytes) : $contents;
             }
         }
     }
@@ -362,7 +389,9 @@ function cmsBuildFileViewerContext(
         'slug' => $rawSlug === '' ? 'item' : $rawSlug,
         'showInlineTextPreview' => $showInlineTextPreview,
         'textContent' => $textContent,
+        'textPreviewTruncated' => $textPreviewTruncated,
         'renderedHtml' => $renderedHtml,
+        'remoteAvailability' => $remoteAvailability,
         'external' => $externalMeta,
         'work' => $work,
     ];
@@ -541,6 +570,6 @@ function cmsReadConverterPreviewSourceText(string $relativePath, string $fullPat
         return '';
     }
 
-    $contents = @file_get_contents($fullPath);
-    return $contents === false ? '' : $contents;
+    $contents = cmsReadFilePrefix($fullPath, 1024 * 1024);
+    return is_string($contents) && strlen($contents) <= 1024 * 1024 ? $contents : '';
 }

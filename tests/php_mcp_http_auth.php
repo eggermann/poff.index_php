@@ -9,6 +9,7 @@ use PhpMcp\Server\Transports\StreamableHttpServerTransport;
 use React\Http\Message\Response;
 use React\Http\Message\ServerRequest;
 use React\Promise\PromiseInterface;
+use React\Promise\Deferred;
 use function React\Promise\resolve;
 
 function mcpHttpAuthAssert(bool $condition, string $message): void
@@ -79,11 +80,88 @@ try {
     mcpHttpAuthAssert($asyncResponse instanceof Response, 'Asynchronous downstream response was not transformed.');
     mcpHttpAuthAssert($asyncResponse->getHeaderLine('Access-Control-Allow-Origin') === 'https://editor.example.test', 'Asynchronous responses must reflect only the allowed origin.');
 
+    $admission = mcpStreamableAdmissionMiddleware(1);
+    $pending = new Deferred();
+    $first = $admission($asyncRequest, static fn() => $pending->promise());
+    $rejected = $admission($asyncRequest, static fn() => new Response(200));
+    mcpHttpAuthAssert($rejected instanceof Response && $rejected->getStatusCode() === 503, 'Excess MCP work must be rejected instead of queued.');
+    $pending->resolve(new Response(200));
+    $first->then(static function (): void {});
+    $afterRelease = $admission($asyncRequest, static fn() => new Response(200));
+    mcpHttpAuthAssert($afterRelease instanceof Response && $afterRelease->getStatusCode() === 200, 'Completed requests must release admission capacity.');
+
+    $batchLimit = mcpStreamableBatchLimitMiddleware(2);
+    $batchBody = json_encode([['jsonrpc' => '2.0'], ['jsonrpc' => '2.0'], ['jsonrpc' => '2.0']]);
+    $batchRequest = new ServerRequest('POST', 'http://127.0.0.1:8080/mcp', [], $batchBody);
+    $batchDispatched = false;
+    $batchResponse = $batchLimit($batchRequest, static function () use (&$batchDispatched): Response {
+        $batchDispatched = true;
+        return new Response(200);
+    });
+    mcpHttpAuthAssert($batchResponse instanceof Response && $batchResponse->getStatusCode() === 413 && !$batchDispatched, 'Oversized JSON-RPC batches must be denied before dispatch.');
+    $nestedBatch = '[{"items":[1,{"value":","}]},{"text":"comma, bracket ] brace }"}]';
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount($nestedBatch, 2) === 2, 'Batch counting must ignore nested separators and delimiters inside strings.');
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount($nestedBatch, 1) === 2, 'Batch counting must stop as soon as the request limit is exceeded.');
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount('[]  ', 2) === 0, 'Empty top-level batches must count as empty.');
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount('[1,,2]', 2) === null, 'Malformed batches must be left for the protocol parser.');
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount('{"items":[1,2]}', 2) === null, 'A JSON object must not be mistaken for a batch.');
+
+    putenv('MCP_JSON=1');
+    $jsonBatchLimit = mcpStreamableBatchLimitMiddleware();
+    $jsonBatchRequest = new ServerRequest('POST', 'http://127.0.0.1:8080/mcp', [], json_encode([
+        ['jsonrpc' => '2.0'],
+        ['jsonrpc' => '2.0'],
+    ]));
+    $jsonBatchDispatched = false;
+    $jsonBatchResponse = $jsonBatchLimit($jsonBatchRequest, static function () use (&$jsonBatchDispatched): Response {
+        $jsonBatchDispatched = true;
+        return new Response(200);
+    });
+    mcpHttpAuthAssert($jsonBatchResponse instanceof Response && $jsonBatchResponse->getStatusCode() === 200 && $jsonBatchDispatched, 'JSON mode must admit two bounded tool results.');
+    $jsonOverBatchRequest = new ServerRequest('POST', 'http://127.0.0.1:8080/mcp', [], json_encode([
+        ['jsonrpc' => '2.0'],
+        ['jsonrpc' => '2.0'],
+        ['jsonrpc' => '2.0'],
+    ]));
+    $jsonOverBatchDispatched = false;
+    $jsonOverBatchResponse = $jsonBatchLimit($jsonOverBatchRequest, static function () use (&$jsonOverBatchDispatched): Response {
+        $jsonOverBatchDispatched = true;
+        return new Response(200);
+    });
+    mcpHttpAuthAssert($jsonOverBatchResponse instanceof Response && $jsonOverBatchResponse->getStatusCode() === 413 && !$jsonOverBatchDispatched, 'JSON batches above the aggregate result budget must be rejected before dispatch.');
+
+    putenv('MCP_JSON=0');
+    $sseBatchLimit = mcpStreamableBatchLimitMiddleware();
+    $sseBatchRequest = new ServerRequest('POST', 'http://127.0.0.1:8080/mcp', [], json_encode([
+        ['jsonrpc' => '2.0'],
+        ['jsonrpc' => '2.0'],
+    ]));
+    $sseBatchDispatched = false;
+    $sseBatchResponse = $sseBatchLimit($sseBatchRequest, static function () use (&$sseBatchDispatched): Response {
+        $sseBatchDispatched = true;
+        return new Response(200);
+    });
+    mcpHttpAuthAssert($sseBatchResponse instanceof Response && $sseBatchResponse->getStatusCode() === 413 && !$sseBatchDispatched, 'SSE mode must reject multi-request batches before any operation can run.');
+    putenv('MCP_JSON');
+
     $smallResponse = mcpStreamableBoundedResponse(new Response(200, [], 'small'), 5);
     mcpHttpAuthAssert($smallResponse->getStatusCode() === 200, 'Responses within the configured byte limit must pass through.');
     $oversizedResponse = mcpStreamableBoundedResponse(new Response(200, [], 'oversized'), 5);
     mcpHttpAuthAssert($oversizedResponse->getStatusCode() === 413, 'Known-length responses above the configured byte limit must fail closed.');
     mcpHttpAuthAssert(str_contains((string) $oversizedResponse->getBody(), 'maxBytes'), 'Oversized response must include the configured limit.');
+
+    $unknownLengthBody = new React\Stream\ThroughStream();
+    $unknownLengthResponse = mcpStreamableBoundedResponse(new Response(200, ['Content-Type' => 'application/json'], $unknownLengthBody), 5);
+    mcpHttpAuthAssert($unknownLengthResponse->getStatusCode() === 413, 'Unknown-length non-SSE responses must fail closed.');
+    mcpHttpAuthAssert(!$unknownLengthBody->isReadable(), 'Unknown-length non-SSE response streams must close before returning the rejection.');
+
+    $sseBody = new React\Stream\ThroughStream();
+    $sseResponse = mcpStreamableBoundedResponse(new Response(200, ['Content-Type' => 'text/event-stream'], $sseBody), 5);
+    mcpHttpAuthAssert($sseBody->isReadable(), 'SSE streams within the cumulative byte limit must remain open.');
+    $sseBody->write('1234');
+    mcpHttpAuthAssert($sseBody->isReadable(), 'SSE streams must remain open at the exact cumulative byte limit.');
+    $sseBody->write('67');
+    mcpHttpAuthAssert(!$sseBody->isReadable(), 'SSE streams must close after exceeding the cumulative byte limit.');
 
     $toolFixture = ['title' => 'Work "eins"', 'items' => ['grün', "line\nfeed"]];
     $prettyToolJson = json_encode($toolFixture, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);

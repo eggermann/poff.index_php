@@ -85,7 +85,9 @@ trait ConverterEnginesImage
 
     private static function cliEnabled(): bool
     {
-        return getenv('POFF_ENABLE_IMAGEMAGICK_CLI') === '1' && (self::findCliBinary() !== null);
+        return getenv('POFF_ENABLE_IMAGEMAGICK_CLI') === '1'
+            && PoffConverterImageOperation::cliProcessAvailable()
+            && (self::findCliBinary() !== null);
     }
 
     private static function findCliBinary(): ?string

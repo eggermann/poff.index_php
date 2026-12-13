@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../project-root.php';
+require_once __DIR__ . '/../Core/FilesystemPathPolicy.php';
 require_once __DIR__ . '/../prompt-template-sanitize.php';
 require_once __DIR__ . '/../viewer/link-targets.php';
 require_once __DIR__ . '/layout-helpers.php';

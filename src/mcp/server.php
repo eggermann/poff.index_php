@@ -50,4 +50,6 @@ try {
         'ok' => false,
         'error' => 'Folder exceeds the safe tree limits.',
     ], 413);
+} catch (McpRouteFailure $failure) {
+    mcpJsonResponse($failure->payload(), $failure->status);
 }

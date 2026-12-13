@@ -3,6 +3,43 @@
 function cmsHandleEditUploadAction(array $ctx): void
 {
     cmsEditRequirePost('Upload');
+
+    $rootDir = (string) ($ctx['rootDir'] ?? $ctx['targetDir'] ?? getcwd() ?: '.');
+    try {
+        $operation = PoffConfig::withNodeMutationLock(
+            $rootDir,
+            static function () use ($ctx): array {
+                $subjectType = (string) ($ctx['subjectType'] ?? '');
+                if (in_array($subjectType, ['file', 'folder'], true)) {
+                    $snapshotContext = $ctx;
+                    $snapshotContext['rootDir'] = (string) ($ctx['rootDir'] ?? $ctx['targetDir'] ?? '.');
+                    $snapshotContext['subjectRelativePath'] = (string) ($ctx['subjectRelativePath'] ?? $ctx['path'] ?? '');
+                    $snapshotContext['config'] = is_array($ctx['config'] ?? null)
+                        ? $ctx['config']
+                        : PoffConfig::read((string) ($ctx['targetDir'] ?? $ctx['rootDir'] ?? '.'));
+                    if (!cmsEditSaveTargetMatchesSnapshot($snapshotContext)) {
+                        return ['staleTarget' => true];
+                    }
+                }
+
+                cmsHandleEditUploadActionLocked($ctx);
+                return ['completed' => true];
+            }
+        );
+    } catch (RuntimeException) {
+        cmsJsonResponse(['allowed' => true, 'error' => 'Could not acquire the Node mutation lock.'], 503);
+    }
+
+    if (!empty($operation['staleTarget'])) {
+        cmsJsonResponse([
+            'allowed' => true,
+            'error' => 'This destination Work moved or changed while the upload was being prepared. Reload before uploading.',
+        ], 409);
+    }
+}
+
+function cmsHandleEditUploadActionLocked(array $ctx): void
+{
     if (!$ctx['isLayoutTarget'] && $ctx['subjectType'] !== 'folder') {
         cmsJsonResponse(['allowed' => true, 'error' => 'Uploads are only supported for folders.'], 400);
     }
@@ -25,7 +62,9 @@ function cmsHandleEditUploadAction(array $ctx): void
         cmsJsonResponse(['allowed' => false, 'error' => 'External link submissions are only supported for folders.', 'auth' => cmsBuildEditorAuthView($rootDir, (bool) ($ctx['editModeAllowed'] ?? true))], 403);
     }
 
-    $uploadTarget = cmsResolveUploadTargetDir($targetDir, $data, $source);
+    // Guests can submit a link to this Folder. Destination setup is an editor action.
+    $targetOptions = $editorAuthenticated ? $data : [];
+    $uploadTarget = cmsResolveUploadTargetDir($targetDir, $targetOptions, $source);
     if (is_array($uploadTarget['error'] ?? null)) {
         cmsJsonResponse(['allowed' => true, 'error' => $uploadTarget['error']['errors'][0] ?? 'Failed to prepare upload target.'], 400);
     }
@@ -68,8 +107,16 @@ function cmsHandleEditUploadAction(array $ctx): void
         cmsJsonResponse(['allowed' => true, 'error' => $result['errors'][0] ?? 'Upload failed.'], 400);
     }
 
-    if (!empty($data['hideTargetFolder'])) {
-        cmsSetFolderVisibleState(dirname($targetDir), basename($targetDir), false);
+    $warnings = [];
+    if ($editorAuthenticated && !empty($data['hideTargetFolder'])) {
+        $nodeRoot = realpath($rootDir);
+        $destination = realpath($targetDir);
+        $canUpdateParent = is_string($nodeRoot) && is_string($destination)
+            && $destination !== $nodeRoot
+            && str_starts_with($destination, rtrim($nodeRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR);
+        if (!$canUpdateParent || !cmsSetFolderVisibleState(dirname($destination), basename($destination), false)) {
+            $warnings[] = 'Upload completed, but destination folder visibility could not be updated.';
+        }
     }
 
     $updatedConfig = $ctx['subjectType'] === 'file'
@@ -82,6 +129,7 @@ function cmsHandleEditUploadAction(array $ctx): void
         'subjectTarget' => $ctx['subjectType'],
         'uploaded' => $result['stored'],
         'errors' => $result['errors'],
+        'warnings' => $warnings,
         'config' => $updatedConfig,
         'createdWorkFolder' => !empty($uploadTarget['createdWorkFolder']),
         'workFolderName' => (string) ($uploadTarget['folderName'] ?? ''),

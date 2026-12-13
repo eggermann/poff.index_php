@@ -1,5 +1,5 @@
 import { getLayoutState } from '../../core/utils.js';
-import { requestPromptTemplate, requestPromptTemplateStream } from '../../api/edit.js';
+import { requestMcpRoute, requestPromptTemplate, requestPromptTemplateStream } from '../../api/edit.js';
 import { filterAllowedWork, inferWorkChangesFromPrompt, buildTemplateHistorySnapshot, serializeHistoryForRequest } from './history.js';
 import { readPromptEditorDraft } from './draft.js';
 import { summarizePromptError, summarizePromptRequest, summarizePromptResponse } from './summary.js';
@@ -7,6 +7,7 @@ import { debugPromptLog } from './log.js';
 import { materializeWorkFields } from '../work-fields.js';
 import { buildPromptLayoutPayload, separatePromptGeneratedScript } from './layout-payload.js';
 import { appendStreamingChunk, beginStreaming, finishStreaming, stopStreaming } from './stream.js';
+import { confirmAndApplyPromptRelationshipProposals } from './relationships.js';
 
 export function buildPromptResetSavePayload(path, layoutPayload) {
     return {
@@ -14,6 +15,39 @@ export function buildPromptResetSavePayload(path, layoutPayload) {
         layout: layoutPayload,
         promptHistory: [],
     };
+}
+
+export function reviewPromptCapabilityChange(
+    currentWork,
+    proposedWork,
+    confirmAction = (message) => window.confirm(message),
+) {
+    if (!proposedWork || typeof proposedWork !== 'object'
+        || !Object.prototype.hasOwnProperty.call(proposedWork, 'capabilities')) {
+        return { work: proposedWork, changed: false, approved: true };
+    }
+
+    const currentCapabilities = currentWork?.capabilities ?? null;
+    const proposedCapabilities = proposedWork.capabilities ?? null;
+    if (JSON.stringify(currentCapabilities) === JSON.stringify(proposedCapabilities)) {
+        return { work: proposedWork, changed: false, approved: true };
+    }
+
+    const detail = JSON.stringify(proposedCapabilities, null, 2);
+    const preview = detail.length > 2000 ? `${detail.slice(0, 2000)}\n… (truncated)` : detail;
+    const approved = typeof confirmAction === 'function'
+        && confirmAction(`The AI proposes changing this Work's capability configuration. Apply it?\n\n${preview}`) === true;
+    if (approved) {
+        return { work: proposedWork, changed: true, approved: true };
+    }
+
+    const work = { ...proposedWork };
+    if (Object.prototype.hasOwnProperty.call(currentWork || {}, 'capabilities')) {
+        work.capabilities = currentWork.capabilities;
+    } else {
+        delete work.capabilities;
+    }
+    return { work, changed: true, approved: false };
 }
 
 export function createPromptWindowWorkflows({
@@ -160,6 +194,33 @@ export function createPromptWindowWorkflows({
         if (state.isSending || (!promptInputEl.value.trim() && !state.imageAttachment)) {
             return;
         }
+        const targetPath = state.activePath;
+        const selection = currentSelection({ path: targetPath, previewPath: targetPath, previewIsFile: false, isLayout: false });
+        const targetConfig = getConfig ? (getConfig() || {}) : {};
+        const targetWorkId = String(targetConfig.id || '');
+        const targetUpdatedAt = String(targetConfig.updatedAt || '');
+        const targetSelectionKey = JSON.stringify([
+            selection?.path ?? null,
+            selection?.previewPath ?? null,
+            selection?.isLayout ?? null,
+            selection?.previewIsFile ?? null,
+            selection?.layoutIsFile ?? null,
+        ]);
+        const promptTargetIsCurrent = () => {
+            const currentSelectionState = currentSelection(null);
+            const currentConfig = getConfig ? (getConfig() || {}) : {};
+            const currentSelectionKey = JSON.stringify([
+                currentSelectionState?.path ?? null,
+                currentSelectionState?.previewPath ?? null,
+                currentSelectionState?.isLayout ?? null,
+                currentSelectionState?.previewIsFile ?? null,
+                currentSelectionState?.layoutIsFile ?? null,
+            ]);
+            return state.activePath === targetPath
+                && currentSelectionKey === targetSelectionKey
+                && String(currentConfig.id || '') === targetWorkId
+                && String(currentConfig.updatedAt || '') === targetUpdatedAt;
+        };
         state.isSending = true;
         setGeneratingState(true, 'Generating answer...');
         stopStreaming(stream);
@@ -172,6 +233,12 @@ export function createPromptWindowWorkflows({
             }
             stopStreaming(stream);
             setGeneratingState(false);
+            if (!promptTargetIsCurrent()) {
+                settled = true;
+                setPromptStatus('Prompt timed out after the selected Work changed. Nothing was saved.');
+                state.isSending = false;
+                return;
+            }
             const errMsg = 'Prompt timed out after 5 minutes.';
             setHistory(dropPendingAssistantHistory(pendingAssistantIndex));
             renderHistory({ forceScroll: true });
@@ -183,7 +250,6 @@ export function createPromptWindowWorkflows({
             const providerValue = providerEl ? providerEl.value : 'local';
             const apiKeyValue = apiKeyEl ? apiKeyEl.value.trim() : '';
             const modelValue = modelEl ? modelEl.value.trim() : '';
-            const selection = currentSelection({ path: state.activePath, previewPath: state.activePath, previewIsFile: false, isLayout: false });
             if ((providerValue === 'openai' || providerValue === 'gemini') && apiKeyValue === '') {
                 setGeneratingState(false);
                 setPromptStatus(providerValue === 'openai'
@@ -212,7 +278,7 @@ export function createPromptWindowWorkflows({
             });
             const systemPromptValue = (systemPromptEl?.value || '').trim();
             const payload = {
-                path: state.activePath,
+                path: targetPath,
                 provider: providerValue,
                 model: modelValue,
                 endpoint: endpointEl ? endpointEl.value.trim() : '',
@@ -256,6 +322,14 @@ export function createPromptWindowWorkflows({
                 })
                 : await requestPromptTemplate(payload);
             settled = true;
+            if (!promptTargetIsCurrent()) {
+                stopStreaming(stream);
+                setGeneratingState(false);
+                const message = 'Prompt result discarded because the selected Work changed. Nothing was saved.';
+                setPromptStatus(message);
+                renderSummary(message);
+                return;
+            }
             debugPromptLog('response', summarizePromptResponse(response, requestSummary));
             const templateText = (response && typeof response.template === 'string') ? response.template.trim() : '';
             const nextTitle = typeof response.title === 'string' ? response.title.trim() : null;
@@ -264,7 +338,7 @@ export function createPromptWindowWorkflows({
             const nextJs = typeof response.js === 'string' ? response.js : null;
             const isLayoutTarget = !!selection.isLayout;
             const promptScript = separatePromptGeneratedScript(isLayoutTarget, nextJs);
-            const currentConfig = getConfig ? getConfig() : null;
+            const currentConfig = targetConfig;
             const layoutSectionKey = isLayoutTarget
                 ? ((selection?.previewIsFile || selection?.layoutIsFile) ? 'work.hbs' : 'works.hbs')
                 : '';
@@ -285,16 +359,7 @@ export function createPromptWindowWorkflows({
                 ...(inferredWork || {}),
                 ...(rawResponseWork || {}),
             };
-            const nextWork = filterAllowedWork(mergedWork, currentConfig);
-            const nextLayoutValue = nextWork && Object.prototype.hasOwnProperty.call(nextWork, 'layout')
-                ? nextWork.layout
-                : null;
-            const persistedWork = nextWork && typeof nextWork === 'object'
-                ? materializeWorkFields(nextWork)
-                : null;
-            if (persistedWork && Object.prototype.hasOwnProperty.call(persistedWork, 'layout')) {
-                delete persistedWork.layout;
-            }
+            let nextWork = filterAllowedWork(mergedWork, currentConfig);
             if (response.error || !templateText) {
                 stopStreaming(stream);
                 setGeneratingState(false);
@@ -305,6 +370,17 @@ export function createPromptWindowWorkflows({
                 setPromptStatus(errMsg);
                 renderSummary(errMsg);
                 return;
+            }
+            const capabilityReview = reviewPromptCapabilityChange(currentConfig.work || {}, nextWork);
+            nextWork = capabilityReview.work;
+            const nextLayoutValue = nextWork && Object.prototype.hasOwnProperty.call(nextWork, 'layout')
+                ? nextWork.layout
+                : null;
+            const persistedWork = nextWork && typeof nextWork === 'object'
+                ? materializeWorkFields(nextWork)
+                : null;
+            if (persistedWork && Object.prototype.hasOwnProperty.call(persistedWork, 'layout')) {
+                delete persistedWork.layout;
             }
             const templateSnapshot = buildTemplateHistorySnapshot({
                 templateText,
@@ -386,7 +462,8 @@ export function createPromptWindowWorkflows({
                 layoutPreset: effectiveLayoutPreset,
             });
             const savePayload = {
-                path: state.activePath,
+                path: targetPath,
+                workId: targetWorkId,
                 layout: layoutPayload,
             };
             if (nextTitle !== null) {
@@ -404,9 +481,23 @@ export function createPromptWindowWorkflows({
             savePayload.promptHistory = state.promptHistory.slice(-12);
             await saveConfig(savePayload, statusEl);
             renderContext();
+            const relationshipResult = await confirmAndApplyPromptRelationshipProposals(
+                response?.relationships,
+                selection,
+                requestMcpRoute
+            );
             const providerLabel = response.provider || payload.provider;
             const modelLabel = response.model || payload.model || '';
-            setPromptStatus(`${isLayoutTarget ? 'Layout' : 'Template'} updated via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}`, true);
+            const relationshipNotice = relationshipResult.message ? ` · ${relationshipResult.message}` : '';
+            const capabilityNotice = capabilityReview.changed
+                ? (capabilityReview.approved
+                    ? ' · capability configuration approved'
+                    : ' · existing capability configuration kept')
+                : '';
+            setPromptStatus(
+                `${isLayoutTarget ? 'Layout' : 'Template'} updated via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}${capabilityNotice}${relationshipNotice}`,
+                !['failed', 'partial', 'skipped'].includes(relationshipResult.status)
+            );
             const extra = [];
             if (nextTitle !== null) extra.push('title');
             if (nextDescription !== null) extra.push('description');
@@ -414,6 +505,12 @@ export function createPromptWindowWorkflows({
             if (nextLayoutValue) extra.push('layout');
             if (isLayoutTarget && nextCss !== null) extra.push('css');
             if (promptScript.requiresReview) extra.push('JavaScript pending review');
+            if (capabilityReview.changed) {
+                extra.push(capabilityReview.approved
+                    ? 'capability configuration approved'
+                    : 'existing capability configuration kept');
+            }
+            if (relationshipResult.message) extra.push(relationshipResult.message);
             const summaryText = `Saved ${templateText.length} ${isLayoutTarget ? 'layout ' : ''}HBS chars via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}${extra.length ? ` · updated ${extra.join('; ')}` : ''}`;
             renderSummary(summaryText);
             clearAttachment();

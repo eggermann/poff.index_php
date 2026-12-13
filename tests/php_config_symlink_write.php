@@ -9,6 +9,116 @@ require_once __DIR__ . '/../src/includes/Converter.php';
 require_once __DIR__ . '/../src/includes/viewer/utils.php';
 require_once __DIR__ . '/../src/mcp/helpers.php';
 
+final class PoffMismatchedConfigStream
+{
+    public mixed $context = null;
+    private int $position = 0;
+    private string $contents = '{"id":"poff_external_config"}';
+
+    public function url_stat(string $path, int $flags): array
+    {
+        return self::statFor($path, 101);
+    }
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
+    {
+        $openedPath = $path;
+        return true;
+    }
+
+    public function stream_stat(): array
+    {
+        return self::statFor('', 202);
+    }
+
+    public function stream_read(int $count): string
+    {
+        $contents = substr($this->contents, $this->position, $count);
+        $this->position += strlen($contents);
+        return $contents;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->position >= strlen($this->contents);
+    }
+
+    public function stream_tell(): int
+    {
+        return $this->position;
+    }
+
+    private static function statFor(string $path, int $inode): array
+    {
+        $isDirectory = str_ends_with($path, '/.works');
+        $mode = $isDirectory ? 0040000 | 0700 : 0100000 | 0600;
+        $values = [1, $inode, $mode, 1, 501, 20, 0, 27, 0, 0, 0, 4096, 1];
+        $keys = ['dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'atime', 'mtime', 'ctime', 'blksize', 'blocks'];
+        $stat = $values;
+        foreach ($keys as $index => $key) {
+            $stat[$key] = $values[$index];
+        }
+        return $stat;
+    }
+}
+
+final class PoffGrowingConfigStream
+{
+    public mixed $context = null;
+    public static int $bytesServed = 0;
+    private int $position = 0;
+    private string $contents = 'growing stream bytes that exceed the observed size';
+
+    public function url_stat(string $path, int $flags): array
+    {
+        return self::statFor($path, 303, 16);
+    }
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
+    {
+        $openedPath = $path;
+        return true;
+    }
+
+    public function stream_stat(): array
+    {
+        $size = $this->position === 0 ? 16 : strlen($this->contents);
+        return self::statFor('', 303, $size);
+    }
+
+    public function stream_read(int $count): string
+    {
+        $boundedCount = min($count, max(0, 17 - $this->position));
+        $contents = substr($this->contents, $this->position, $boundedCount);
+        $this->position += strlen($contents);
+        self::$bytesServed += strlen($contents);
+        return $contents;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->position >= strlen($this->contents);
+    }
+
+    public function stream_tell(): int
+    {
+        return $this->position;
+    }
+
+    private static function statFor(string $path, int $inode, int $size): array
+    {
+        $isDirectory = str_ends_with($path, '/.works');
+        $mode = $isDirectory ? 0040000 | 0700 : 0100000 | 0600;
+        $values = [1, $inode, $mode, 1, 501, 20, 0, $size, 0, 0, 0, 4096, 1];
+        $keys = ['dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'atime', 'mtime', 'ctime', 'blksize', 'blocks'];
+        $stat = $values;
+        foreach ($keys as $index => $key) {
+            $stat[$key] = $values[$index];
+        }
+        return $stat;
+    }
+}
+
 $baseDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'poff-config-symlink-' . bin2hex(random_bytes(8));
 $rootDir = $baseDir . DIRECTORY_SEPARATOR . 'node';
 $outsideDir = $baseDir . DIRECTORY_SEPARATOR . 'outside';
@@ -34,7 +144,14 @@ file_put_contents($outsideAuth, "<?php file_put_contents(" . var_export($authExe
 try {
     $rootConfigLink = $rootDir . DIRECTORY_SEPARATOR . 'poff.config.json';
     symlink($outsideConfig, $rootConfigLink);
-    $folderResult = PoffConfig::ensure($rootDir);
+    try {
+        PoffConfig::ensure($rootDir);
+        $folderResult = [];
+        $rootConfigEnsureFailureReported = false;
+    } catch (RuntimeException) {
+        $folderResult = [];
+        $rootConfigEnsureFailureReported = true;
+    }
     $directLinkedWriteAccepted = PoffConfig::writeMetadataJsonAtomically($rootConfigLink, [
         'title' => 'direct-write-secret-marker',
     ]);
@@ -48,7 +165,14 @@ try {
     mkdir($worksDir, 0700);
     $fileConfigLink = $worksDir . DIRECTORY_SEPARATOR . 'note.txt.config.json';
     symlink($outsideConfig, $fileConfigLink);
-    $fileResult = PoffConfig::ensureFileConfig($rootDir, 'note.txt');
+    try {
+        PoffConfig::ensureFileConfig($rootDir, 'note.txt');
+        $fileResult = [];
+        $fileConfigEnsureFailureReported = false;
+    } catch (RuntimeException) {
+        $fileResult = [];
+        $fileConfigEnsureFailureReported = true;
+    }
     $fileLinkSafe = is_link($fileConfigLink)
         && file_get_contents($outsideConfig) === $outsideContents
         && ($fileResult['title'] ?? '') !== 'outside-secret-marker';
@@ -59,7 +183,14 @@ try {
     mkdir($outsideWorks, 0700);
     $worksLink = $rootDir . DIRECTORY_SEPARATOR . '.works';
     symlink($outsideWorks, $worksLink);
-    $fileResultThroughLinkedWorks = PoffConfig::ensureFileConfig($rootDir, 'note.txt');
+    try {
+        PoffConfig::ensureFileConfig($rootDir, 'note.txt');
+        $fileResultThroughLinkedWorks = [];
+        $worksDirectoryEnsureFailureReported = false;
+    } catch (RuntimeException) {
+        $fileResultThroughLinkedWorks = [];
+        $worksDirectoryEnsureFailureReported = true;
+    }
     $worksDirectorySafe = is_link($worksLink)
         && !is_file($outsideWorks . DIRECTORY_SEPARATOR . 'note.txt.config.json')
         && ($fileResultThroughLinkedWorks['title'] ?? '') !== 'outside-secret-marker';
@@ -143,11 +274,37 @@ try {
     $normalConfig = json_decode((string) file_get_contents($normalConfigPath), true);
     $atomicWriteValid = is_array($normalConfig)
         && !glob($rootDir . DIRECTORY_SEPARATOR . '.poff-config-*');
+    $inodeMismatchRejected = stream_wrapper_register('poffstat', PoffMismatchedConfigStream::class)
+        && PoffConfig::readStoredConfigFile('poffstat://node/.works/race.config.json') === null;
+    if (in_array('poffstat', stream_get_wrappers(), true)) {
+        stream_wrapper_unregister('poffstat');
+    }
+    $growthBytesRead = 0;
+    $growthRejected = false;
+    if (stream_wrapper_register('poffgrow', PoffGrowingConfigStream::class)) {
+        try {
+            PoffConfig::readStoredConfigFile(
+                'poffgrow://node/.works/growth.config.json',
+                16,
+                $growthBytesRead
+            );
+        } catch (LengthException) {
+            $growthRejected = true;
+        } finally {
+            stream_wrapper_unregister('poffgrow');
+        }
+    }
+    $growthReadBounded = $growthRejected
+        && $growthBytesRead === 17
+        && PoffGrowingConfigStream::$bytesServed === 17;
 
     echo json_encode([
         'rootConfigLinkSafe' => $rootLinkSafe,
+        'rootConfigEnsureFailureReported' => $rootConfigEnsureFailureReported,
         'fileConfigLinkSafe' => $fileLinkSafe,
+        'fileConfigEnsureFailureReported' => $fileConfigEnsureFailureReported,
         'worksDirectoryLinkSafe' => $worksDirectorySafe,
+        'worksDirectoryEnsureFailureReported' => $worksDirectoryEnsureFailureReported,
         'mcpConfigLinkSafe' => $mcpLinkSafe,
         'authConfigLinkSafe' => $authLinkSafe,
         'authRequireSafe' => $authRequireSafe,
@@ -157,6 +314,11 @@ try {
         'layoutFileLinkSafe' => $layoutFileLinkSafe,
         'layoutReadSafe' => $layoutReadSafe,
         'layoutDirectoryLinkSafe' => $layoutDirectoryLinkSafe,
+        'inodeMismatchRejected' => $inodeMismatchRejected,
+        'concurrentGrowthReadBounded' => $growthReadBounded,
+        'growthReadRejected' => $growthRejected,
+        'growthBytesRead' => $growthBytesRead,
+        'growthBytesServed' => PoffGrowingConfigStream::$bytesServed,
         'atomicWriteValid' => $atomicWriteValid,
     ], JSON_UNESCAPED_SLASHES);
 } finally {

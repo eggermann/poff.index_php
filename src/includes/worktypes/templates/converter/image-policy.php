@@ -9,10 +9,8 @@ final class PoffConverterImagePolicy
 
     public static function dimensionsWithinBudget(?array $info): bool
     {
-        // Some supported ISO-BMFF formats expose brands but no PHP dimensions.
-        // Their decoding still relies on ImageMagick/host resource policy.
         if ($info === null) {
-            return true;
+            return false;
         }
         $width = (int) ($info[0] ?? 0);
         $height = (int) ($info[1] ?? 0);

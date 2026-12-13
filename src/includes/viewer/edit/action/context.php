@@ -3,6 +3,30 @@
  * Shared edit action request context.
  */
 
+require_once __DIR__ . '/../../../Core/FilesystemPathPolicy.php';
+
+function cmsEditActionContextTargetIdentity(?array $target): ?array
+{
+    if (!is_array($target)) {
+        return null;
+    }
+    if (($target['type'] ?? '') === 'remote-reference') {
+        $parent = realpath((string) ($target['dir'] ?? ''));
+        return is_string($parent) ? ['type' => 'remote-reference', 'parent' => $parent] : null;
+    }
+    $path = (string) ($target['path'] ?? $target['dir'] ?? '');
+    $identity = PoffFilesystemPathPolicy::captureIdentity($path);
+    if ($identity === null) {
+        return null;
+    }
+    return [
+        'type' => (string) ($target['type'] ?? ''),
+        'subjectType' => (string) ($target['subjectType'] ?? ''),
+    ] + $identity + [
+        'file' => (string) ($target['file'] ?? ''),
+    ];
+}
+
 function cmsBuildEditActionContext(): array
 {
     $action = (string) ($_GET['edit'] ?? '');
@@ -14,11 +38,27 @@ function cmsBuildEditActionContext(): array
     if (!empty($data['__poffRequestTooLarge'])) {
         cmsJsonResponse(['allowed' => false, 'error' => 'Request body exceeds the allowed size.'], 413);
     }
+    if (!empty($data['__poffRequestTooComplex'])) {
+        cmsJsonResponse(['allowed' => false, 'error' => 'Request body exceeds the allowed structure limit.'], 413);
+    }
     $path = isset($_GET['path']) ? (string) $_GET['path'] : '';
     if ($path === '' && isset($data['path'])) {
         $path = (string) $data['path'];
     }
-    $runtimeTarget = cmsResolveTarget($runtimeRootDir, $path);
+    $runtimeTarget = null;
+    if ($action === 'delete' && !empty($data['unmountOnly'])) {
+        $remoteReference = cmsResolveConfiguredRemoteTreeReference($runtimeRootDir, $path);
+        if (is_array($remoteReference)) {
+            $runtimeTarget = [
+                'type' => 'remote-reference',
+                'dir' => (string) ($remoteReference['parent']['dir'] ?? ''),
+                'virtual' => true,
+            ];
+        }
+    }
+    if ($runtimeTarget === null) {
+        $runtimeTarget = cmsResolveTarget($runtimeRootDir, $path);
+    }
     $runtimeAllowDir = $runtimeTarget['dir'] ?? $runtimeRootDir;
     $editModeAllowed = cmsEditModeAllowedForDirectory((string) $runtimeAllowDir, $runtimeRootDir);
     $editorAuthenticated = cmsAuthBypassEnabled() || cmsIsEditorAuthenticated($runtimeRootDir);
@@ -60,7 +100,7 @@ function cmsBuildEditActionContext(): array
         ];
     }
 
-    if (!$publicExternalLinkSubmission && !cmsRequestOriginIsAllowed()) {
+    if (($editorAuthenticated || !$publicExternalLinkSubmission) && !cmsRequestOriginIsAllowed()) {
         cmsJsonResponse(['allowed' => false, 'error' => 'Cross-origin request denied.'], 403);
     }
 
@@ -80,7 +120,7 @@ function cmsBuildEditActionContext(): array
         cmsJsonResponse(['allowed' => true, 'error' => 'PoffConfig unavailable.', 'auth' => cmsBuildEditorAuthView($runtimeRootDir, true)]);
     }
 
-    $target = cmsResolveTarget($runtimeRootDir, $path);
+    $target = $runtimeTarget;
     if ($target === null) {
         cmsJsonResponse(['allowed' => true, 'error' => 'Invalid folder path.', 'auth' => cmsBuildEditorAuthView($runtimeRootDir, true)]);
     }
@@ -91,10 +131,62 @@ function cmsBuildEditActionContext(): array
     $subjectRelativePath = $isLayoutTarget ? (string) ($target['subjectRelativePath'] ?? '') : trim($path, "/\\");
     $targetDir = (string) $target['dir'];
     $targetFile = $target['file'] ?? null;
+    $targetSnapshotIdentity = cmsEditActionContextTargetIdentity($target);
+    $subjectTargetIdentity = null;
+    if (in_array($subjectType, ['file', 'folder'], true)) {
+        $subjectTarget = cmsResolvePhysicalTarget($runtimeRootDir, $subjectRelativePath);
+        $subjectTargetIdentity = cmsEditActionContextTargetIdentity($subjectTarget);
+        if ($subjectTargetIdentity === null) {
+            cmsJsonResponse(['allowed' => true, 'staleTarget' => true, 'error' => 'Work changed before its editor context could be loaded.'], 409);
+        }
+    }
 
-    $config = $subjectType === 'file'
-        ? PoffConfig::ensureFileConfig($targetDir, (string) $targetFile)
-        : PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
+    if ($subjectType === 'file') {
+        try {
+            $prepared = PoffConfig::withNodeMutationLock($runtimeRootDir, static function () use (
+                $runtimeRootDir,
+                $path,
+                $targetSnapshotIdentity,
+                $targetDir,
+                $targetFile
+            ): array {
+                $currentTarget = cmsResolveTarget($runtimeRootDir, $path);
+                if ($targetSnapshotIdentity === null || cmsEditActionContextTargetIdentity($currentTarget) !== $targetSnapshotIdentity) {
+                    return ['staleTarget' => true];
+                }
+                return ['config' => PoffConfig::ensureFileConfig($targetDir, (string) $targetFile)];
+            });
+        } catch (RuntimeException) {
+            cmsJsonResponse(['allowed' => true, 'error' => 'Could not safely load this File Work.'], 503);
+        }
+        if (!empty($prepared['staleTarget'])) {
+            cmsJsonResponse(['allowed' => true, 'staleTarget' => true, 'error' => 'File Work moved or changed before it could be loaded.'], 409);
+        }
+        $config = is_array($prepared['config'] ?? null) ? $prepared['config'] : [];
+    } elseif ($action === 'config') {
+        try {
+            $prepared = PoffConfig::withNodeMutationLock($runtimeRootDir, static function () use (
+                $runtimeRootDir,
+                $path,
+                $targetSnapshotIdentity,
+                $targetDir
+            ): array {
+                $currentTarget = cmsResolveTarget($runtimeRootDir, $path);
+                if ($targetSnapshotIdentity === null || cmsEditActionContextTargetIdentity($currentTarget) !== $targetSnapshotIdentity) {
+                    return ['staleTarget' => true];
+                }
+                return ['config' => PoffConfig::ensure($targetDir)];
+            });
+        } catch (RuntimeException) {
+            cmsJsonResponse(['allowed' => true, 'error' => 'Could not safely persist this Folder Work identity.'], 503);
+        }
+        if (!empty($prepared['staleTarget'])) {
+            cmsJsonResponse(['allowed' => true, 'staleTarget' => true, 'error' => 'Folder Work moved or changed before it could be loaded.'], 409);
+        }
+        $config = is_array($prepared['config'] ?? null) ? $prepared['config'] : [];
+    } else {
+        $config = PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
+    }
 
     $folderViewData = $subjectType === 'folder'
         ? cmsPromptFolderViewData(
@@ -116,6 +208,7 @@ function cmsBuildEditActionContext(): array
         'data' => $data,
         'path' => $path,
         'target' => $target,
+        'subjectTargetIdentity' => $subjectTargetIdentity,
         'editModeAllowed' => $editModeAllowed,
         'targetType' => $targetType,
         'isLayoutTarget' => $isLayoutTarget,

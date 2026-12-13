@@ -40,11 +40,16 @@ trait ConverterTrust
 
         $root = realpath($rootDir);
         $resolvedPath = realpath($registeredPath);
+        $implementationSize = is_string($resolvedPath) && is_file($resolvedPath)
+            ? @filesize($resolvedPath)
+            : false;
         if (
             !is_string($root)
             || !is_string($resolvedPath)
             || is_link($registeredPath)
             || !is_file($resolvedPath)
+            || !is_int($implementationSize)
+            || $implementationSize > self::MAX_TRUSTED_PHP_IMPLEMENTATION_BYTES
             || ($resolvedPath === $root || str_starts_with($resolvedPath, rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR))
         ) {
             return null;
@@ -80,7 +85,10 @@ trait ConverterTrust
             return self::error('Trusted PHP execution timeout could not be enforced.');
         }
         try {
-            $implementationCode = @file_get_contents($implementationPath);
+            $implementationCode = self::readBoundedFileContents(
+                $implementationPath,
+                self::MAX_TRUSTED_PHP_IMPLEMENTATION_BYTES
+            );
             if (!is_string($implementationCode) || !is_string($expectedHash) || !hash_equals($expectedHash, hash('sha256', $implementationCode))) {
                 return self::error('Trusted PHP implementation changed after verification.');
             }

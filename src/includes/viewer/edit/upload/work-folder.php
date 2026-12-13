@@ -189,7 +189,7 @@ function cmsUploadSplitFolderLayoutCss(): string
 CSS;
 }
 
-function cmsConfigureActiveWorkFolder(string $folderPath, string $folderName, string $activeWorkName, string $activeWorkPath, bool $activeWorkIsFile): void
+function cmsConfigureActiveWorkFolder(string $folderPath, string $folderName, string $activeWorkName, string $activeWorkPath, bool $activeWorkIsFile): array
 {
     $title = trim($activeWorkName) !== '' ? trim($activeWorkName) : $folderName;
     $activeWorkPath = trim($activeWorkPath, "/\\");
@@ -202,7 +202,7 @@ function cmsConfigureActiveWorkFolder(string $folderPath, string $folderName, st
         'css' => cmsUploadSplitFolderLayoutCss(),
         'js' => '',
     ];
-    PoffConfig::updateFolderConfig(
+    return PoffConfig::updateFolderConfig(
         $folderPath,
         static function (array $config) use ($folderName, $title, $activeWorkName, $activeWorkPath, $activeWorkIsFile, $layout): array {
             $config['folderName'] = $folderName;
@@ -277,13 +277,30 @@ function cmsResolveUploadTargetDir(string $targetDir, array $data, string $sourc
         ];
     }
 
-    cmsConfigureActiveWorkFolder(
-        $folderPath,
-        $folderName,
-        (string) ($data['activeWorkName'] ?? $folderName),
-        (string) ($data['activeWorkPath'] ?? ''),
-        !empty($data['activeWorkIsFile'])
-    );
+    try {
+        $configuration = cmsConfigureActiveWorkFolder(
+            $folderPath,
+            $folderName,
+            (string) ($data['activeWorkName'] ?? $folderName),
+            (string) ($data['activeWorkPath'] ?? ''),
+            !empty($data['activeWorkIsFile'])
+        );
+    } catch (Throwable) {
+        $configuration = ['error' => 'Failed to configure active work folder.'];
+    }
+    if (($configuration['error'] ?? null) !== null) {
+        // The folder was just created for this request. Remove it only when
+        // still empty; never clean up data another writer has added.
+        if (!is_link($folderPath) && is_dir($folderPath)) {
+            @rmdir($folderPath);
+        }
+        return [
+            'dir' => $targetDir,
+            'folderName' => '',
+            'createdWorkFolder' => false,
+            'error' => cmsUploadErrorResult('Failed to configure active work folder.'),
+        ];
+    }
 
     return [
         'dir' => $folderPath,

@@ -17,33 +17,46 @@ function mcpRemotePresentationError(string $message, array $extra = []): array
     ];
 }
 
-function mcpRemotePresentationCurrentOrigin(): ?array
+function mcpRemotePresentationCurrentOrigin(array $requestOrigin): ?array
 {
-    $hostHeader = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    $hostHeader = trim((string) ($requestOrigin['host'] ?? ''));
     if ($hostHeader === '') {
         return null;
     }
 
-    $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
-        || (string) ($_SERVER['SERVER_PORT'] ?? '') === '443'
-        ? 'https'
-        : 'http';
-    $parts = parse_url($scheme . '://' . $hostHeader);
-    if (!is_array($parts) || trim((string) ($parts['host'] ?? '')) === '') {
+    $scheme = strtolower(trim((string) ($requestOrigin['scheme'] ?? '')));
+    if (!in_array($scheme, ['http', 'https'], true)
+        || preg_match('/[\x00-\x20]/', $hostHeader)
+        || strpbrk($hostHeader, "/\\\\?#@") !== false) {
+        return null;
+    }
+    $parts = parse_url('http://' . $hostHeader);
+    if (!is_array($parts) || !isset($parts['host'])
+        || isset($parts['user']) || isset($parts['pass'])
+        || isset($parts['path']) || isset($parts['query']) || isset($parts['fragment'])
+        || (isset($parts['port']) && ((int) $parts['port'] < 1 || (int) $parts['port'] > 65535))) {
+        return null;
+    }
+    $authority = cmsRequestOriginAuthority(
+        (string) $parts['host'],
+        (int) ($parts['port'] ?? 0),
+        $scheme
+    );
+    if ($authority === null) {
         return null;
     }
 
     return [
         'scheme' => $scheme,
-        'host' => strtolower((string) $parts['host']),
-        'port' => (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80)),
+        'host' => $authority[0],
+        'port' => $authority[1],
     ];
 }
 
-function mcpRemotePresentationUrlMatchesCurrentOrigin(string $url): bool
+function mcpRemotePresentationUrlMatchesCurrentOrigin(string $url, array $requestOrigin): bool
 {
     $parts = parse_url(trim($url));
-    $current = mcpRemotePresentationCurrentOrigin();
+    $current = mcpRemotePresentationCurrentOrigin($requestOrigin);
     if (!is_array($parts) || $current === null) {
         return false;
     }
@@ -59,7 +72,7 @@ function mcpRemotePresentationUrlMatchesCurrentOrigin(string $url): bool
         && (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80)) === $current['port'];
 }
 
-function mcpRemotePresentationUrlAllowed(string $url): bool
+function mcpRemotePresentationUrlAllowed(string $url, array $requestOrigin): bool
 {
     $parts = parse_url(trim($url));
     if (!is_array($parts)
@@ -72,15 +85,15 @@ function mcpRemotePresentationUrlAllowed(string $url): bool
 
     $host = strtolower((string) $parts['host']);
     return !mcpRemoteUrlHostIsPrivate($host)
-        || mcpRemotePresentationUrlMatchesCurrentOrigin($url);
+        || mcpRemotePresentationUrlMatchesCurrentOrigin($url, $requestOrigin);
 }
 
-function mcpRemotePresentationPrivateAccessAllowed(string $url): bool
+function mcpRemotePresentationPrivateAccessAllowed(string $url, array $requestOrigin): bool
 {
     $host = strtolower((string) (parse_url($url, PHP_URL_HOST) ?? ''));
     return $host !== ''
         && mcpRemoteUrlHostIsPrivate($host)
-        && mcpRemotePresentationUrlMatchesCurrentOrigin($url);
+        && mcpRemotePresentationUrlMatchesCurrentOrigin($url, $requestOrigin);
 }
 
 function mcpRemotePresentationBaseUrl(array $parts): string
@@ -96,7 +109,7 @@ function mcpRemotePresentationBaseUrl(array $parts): string
     return $scheme . '://' . $host . $port . $path;
 }
 
-function mcpRemotePresentationSnapshotUrl(string $sourceUrl): array
+function mcpRemotePresentationSnapshotUrl(string $sourceUrl, array $requestOrigin): array
 {
     $parts = parse_url(trim($sourceUrl));
     if (!is_array($parts)) {
@@ -105,7 +118,7 @@ function mcpRemotePresentationSnapshotUrl(string $sourceUrl): array
 
     $scheme = strtolower((string) ($parts['scheme'] ?? ''));
     $host = strtolower((string) ($parts['host'] ?? ''));
-    if (!in_array($scheme, ['http', 'https'], true) || !mcpRemotePresentationUrlAllowed($sourceUrl)) {
+    if (!in_array($scheme, ['http', 'https'], true) || !mcpRemotePresentationUrlAllowed($sourceUrl, $requestOrigin)) {
         return ['error' => 'Remote work host is not allowed.'];
     }
 
@@ -125,7 +138,7 @@ function mcpRemotePresentationSnapshotUrl(string $sourceUrl): array
                 $resolveUrl,
                 ['Accept: application/json'],
                 8388608,
-                mcpRemotePresentationPrivateAccessAllowed($resolveUrl)
+                mcpRemotePresentationPrivateAccessAllowed($resolveUrl, $requestOrigin)
             );
             if ((int) ($resolvedResponse['status'] ?? 0) < 200 || (int) ($resolvedResponse['status'] ?? 0) >= 300) {
                 return ['error' => 'Remote work route could not be resolved.'];
@@ -203,15 +216,31 @@ function mcpRemotePresentationCompatibility(array $local, array $remote): array
     ];
 }
 
-function mcpRemotePresentationLocalState(string $targetDir, string $targetFile): array
+function mcpRemotePresentationPathHasSymlinkComponent(string $rootDir, string $path): bool
+{
+    $root = realpath($rootDir);
+    if (!is_string($root) || !is_dir($root)) {
+        return true;
+    }
+    $normalizedPath = str_replace('\\', '/', $path);
+    $normalizedRoot = rtrim(str_replace('\\', '/', $root), '/');
+    if (!str_starts_with($normalizedPath, $normalizedRoot . '/')) {
+        return true;
+    }
+
+    return mcpPathHasSymlinkComponent($root, substr($normalizedPath, strlen($normalizedRoot) + 1));
+}
+
+function mcpRemotePresentationLocalState(string $rootDir, string $targetDir, string $targetFile): array
 {
     $layoutDir = PoffConfig::fileLayoutDir($targetDir, $targetFile);
     $files = [];
     foreach (['work.hbs', 'style.css', 'script.js'] as $fileName) {
         $path = $layoutDir . DIRECTORY_SEPARATOR . $fileName;
+        $safe = !mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path);
         $files[$fileName] = [
-            'exists' => is_file($path),
-            'bytes' => is_file($path) ? (int) (filesize($path) ?: 0) : 0,
+            'exists' => $safe && is_file($path),
+            'bytes' => $safe && is_file($path) ? (int) (filesize($path) ?: 0) : 0,
         ];
     }
 
@@ -222,10 +251,16 @@ function mcpRemotePresentationLocalState(string $targetDir, string $targetFile):
     ];
 }
 
-function mcpRemotePresentationAtomicWrite(string $path, string $content): bool
+function mcpRemotePresentationAtomicWrite(string $rootDir, string $path, string $content): bool
 {
     $dir = dirname($path);
+    if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path)) {
+        return false;
+    }
     if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+        return false;
+    }
+    if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path)) {
         return false;
     }
     try {
@@ -234,7 +269,12 @@ function mcpRemotePresentationAtomicWrite(string $path, string $content): bool
         $suffix = str_replace('.', '', uniqid('', true));
     }
     $temporary = $path . '.tmp-' . $suffix;
-    if (file_put_contents($temporary, $content, LOCK_EX) === false) {
+    $writer = $GLOBALS['__poff_mcp_remote_presentation_writer'] ?? null;
+    $written = is_callable($writer)
+        ? $writer($temporary, $content)
+        : @file_put_contents($temporary, $content, LOCK_EX);
+    if (!is_int($written) || $written !== strlen($content)) {
+        @unlink($temporary);
         return false;
     }
     if (!rename($temporary, $path)) {
@@ -242,13 +282,18 @@ function mcpRemotePresentationAtomicWrite(string $path, string $content): bool
         return false;
     }
 
+    $afterPublish = $GLOBALS['__poff_remote_presentation_after_publish'] ?? null;
+    if (is_callable($afterPublish)) {
+        $afterPublish($path);
+    }
+
     return true;
 }
 
-function mcpRemotePresentationReadLocalFile(string $path, int $maxBytes): ?string
+function mcpRemotePresentationReadLocalFile(string $rootDir, string $path, int $maxBytes): ?string
 {
-    if (is_link($path) || !is_file($path)) {
-        return file_exists($path) || is_link($path) ? null : '';
+    if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path) || !is_file($path)) {
+        return file_exists($path) ? null : '';
     }
     $stream = @fopen($path, 'rb');
     if (!is_resource($stream)) {
@@ -268,18 +313,31 @@ function mcpRemotePresentationReadLocalFile(string $path, int $maxBytes): ?strin
         : null;
 }
 
-function mcpRemotePresentationRestoreFiles(array $before): void
+function mcpRemotePresentationRestoreFiles(string $rootDir, array $before): void
 {
     foreach ($before as $path => $state) {
         if (!empty($state['exists'])) {
-            mcpRemotePresentationAtomicWrite($path, (string) ($state['content'] ?? ''));
-        } elseif (is_file($path)) {
+            mcpRemotePresentationAtomicWrite($rootDir, $path, (string) ($state['content'] ?? ''));
+        } elseif (!mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path) && is_file($path)) {
             @unlink($path);
         }
     }
 }
 
+function mcpRemotePresentationRemoveBackup(string $rootDir, string $backupDir, array $backupPaths): void
+{
+    foreach ($backupPaths as $path) {
+        if (!mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path) && is_file($path)) {
+            @unlink($path);
+        }
+    }
+    if (!mcpRemotePresentationPathHasSymlinkComponent($rootDir, $backupDir)) {
+        @rmdir($backupDir);
+    }
+}
+
 function mcpRemotePresentationApply(
+    string $rootDir,
     string $targetDir,
     string $targetFile,
     array $presentation,
@@ -287,7 +345,7 @@ function mcpRemotePresentationApply(
     bool $confirmReplace,
     bool $trustRemoteScript
 ): array {
-    $localState = mcpRemotePresentationLocalState($targetDir, $targetFile);
+    $localState = mcpRemotePresentationLocalState($rootDir, $targetDir, $targetFile);
     if ($localState['hasPresentation'] && !$confirmReplace) {
         return mcpRemotePresentationError('Local work presentation exists. Confirm replacement.', [
             'requiresConfirmation' => true,
@@ -295,9 +353,10 @@ function mcpRemotePresentationApply(
         ]);
     }
 
-    $configPath = PoffConfig::fileConfigPath($targetDir, $targetFile);
-    $config = PoffConfig::ensureFileConfig($targetDir, $targetFile);
     $layoutDir = PoffConfig::fileLayoutDir($targetDir, $targetFile);
+    if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $layoutDir)) {
+        return mcpRemotePresentationError('Local presentation layout path contains a symbolic link.');
+    }
     $managed = [
         'work.hbs' => (string) $presentation['workHbs'],
         'style.css' => (string) $presentation['styleCss'],
@@ -309,7 +368,7 @@ function mcpRemotePresentationApply(
         $maxBytes = $fileName === 'work.hbs'
             ? MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES
             : MCP_REMOTE_PRESENTATION_MAX_ASSET_BYTES;
-        $content = mcpRemotePresentationReadLocalFile($path, $maxBytes);
+        $content = mcpRemotePresentationReadLocalFile($rootDir, $path, $maxBytes);
         if ($content === null) {
             return mcpRemotePresentationError('Existing local presentation file exceeds its safe read limit or is invalid.');
         }
@@ -319,7 +378,7 @@ function mcpRemotePresentationApply(
         ];
     }
     $wrapperPath = $layoutDir . DIRECTORY_SEPARATOR . 'template.hbs';
-    $wrapperContent = mcpRemotePresentationReadLocalFile($wrapperPath, MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES);
+    $wrapperContent = mcpRemotePresentationReadLocalFile($rootDir, $wrapperPath, MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES);
     if ($wrapperContent === null) {
         return mcpRemotePresentationError('Existing local presentation wrapper exceeds its safe read limit or is invalid.');
     }
@@ -328,7 +387,22 @@ function mcpRemotePresentationApply(
         'content' => $wrapperContent,
     ];
 
+    $workId = PoffConfig::storedWorkId($targetDir, $targetFile);
+    if ($workId === '') {
+        $fileConfig = PoffConfig::ensureFileConfig($targetDir, $targetFile);
+        $workId = trim((string) ($fileConfig['id'] ?? ''));
+    }
+    if ($workId === '') {
+        return mcpRemotePresentationError('Could not establish a stable File Work identity before presentation save.');
+    }
+    $layoutSnapshot = PoffConfig::snapshotManagedLayoutDirectories([$layoutDir]);
+    if ($layoutSnapshot === false) {
+        return mcpRemotePresentationError('Could not safely snapshot the current presentation before save.');
+    }
+
     $backupPath = '';
+    $backupDir = '';
+    $backupPaths = [];
     if ($localState['hasPresentation']) {
         try {
             $backupSuffix = bin2hex(random_bytes(4));
@@ -336,60 +410,146 @@ function mcpRemotePresentationApply(
             $backupSuffix = substr(hash('sha256', uniqid('', true)), 0, 8);
         }
         $backupName = gmdate('Ymd-His') . '-' . $backupSuffix;
+        $worksDir = dirname($layoutDir);
+        $backupStageDir = $worksDir . DIRECTORY_SEPARATOR . '.poff-presentation-backup-stage-' . $backupSuffix;
+        if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $worksDir)
+            || mcpRemotePresentationPathHasSymlinkComponent($rootDir, $backupStageDir)
+            || file_exists($backupStageDir)
+            || is_link($backupStageDir)
+            || !@mkdir($backupStageDir, 0700)) {
+            return mcpRemotePresentationError('Could not safely prepare presentation backup.');
+        }
         $backupDir = $layoutDir . '.history' . DIRECTORY_SEPARATOR . $backupName;
+        $stagedBackupPaths = [];
         foreach ($before as $path => $state) {
+            $backupFile = $backupStageDir . DIRECTORY_SEPARATOR . basename($path);
             if (!empty($state['exists']) && !mcpRemotePresentationAtomicWrite(
-                $backupDir . DIRECTORY_SEPARATOR . basename($path),
+                $rootDir,
+                $backupFile,
                 (string) $state['content']
             )) {
+                mcpRemotePresentationRemoveBackup($rootDir, $backupStageDir, $stagedBackupPaths);
                 return mcpRemotePresentationError('Could not create presentation backup.');
             }
+            if (!empty($state['exists'])) {
+                $stagedBackupPaths[] = $backupFile;
+            }
         }
+        $historyRoot = dirname($backupDir);
+        if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $historyRoot)
+            || (!is_dir($historyRoot) && !@mkdir($historyRoot, 0775, true))
+            || mcpRemotePresentationPathHasSymlinkComponent($rootDir, $historyRoot)
+            || file_exists($backupDir)
+            || is_link($backupDir)
+            || !@rename($backupStageDir, $backupDir)) {
+            mcpRemotePresentationRemoveBackup($rootDir, $backupStageDir, $stagedBackupPaths);
+            return mcpRemotePresentationError('Could not publish complete presentation backup.');
+        }
+        $backupPaths = array_map(
+            static fn(string $path): string => $backupDir . DIRECTORY_SEPARATOR . basename($path),
+            $stagedBackupPaths
+        );
         $backupPath = '.works/' . $targetFile . '.layout.history/' . $backupName;
+    }
+
+    $transactionId = PoffLayoutMutationRecovery::begin(
+        $rootDir,
+        $layoutSnapshot,
+        PoffConfig::fileConfigPath($targetDir, $targetFile),
+        $workId
+    );
+    if ($transactionId === '') {
+        if ($backupPath !== '') {
+            mcpRemotePresentationRemoveBackup($rootDir, $backupDir, $backupPaths);
+        }
+        return mcpRemotePresentationError('Could not safely prepare presentation recovery before save.');
     }
 
     if (!is_file($wrapperPath)) {
         $defaultWrapper = Worktype::layoutBundleAsset(Worktype::defaultLayoutName(), 'template.hbs');
-        if (!is_string($defaultWrapper) || trim($defaultWrapper) === '' || !mcpRemotePresentationAtomicWrite($wrapperPath, $defaultWrapper)) {
-            mcpRemotePresentationRestoreFiles($before);
-            return mcpRemotePresentationError('Could not create local presentation wrapper.');
+        if (!is_string($defaultWrapper) || trim($defaultWrapper) === '' || !mcpRemotePresentationAtomicWrite($rootDir, $wrapperPath, $defaultWrapper)) {
+            $restored = $transactionId === null
+                ? (mcpRemotePresentationRestoreFiles($rootDir, $before) ?? true)
+                : PoffLayoutMutationRecovery::recover($rootDir);
+            if ($backupPath !== '') {
+                mcpRemotePresentationRemoveBackup($rootDir, $backupDir, $backupPaths);
+            }
+            return mcpRemotePresentationError($restored
+                ? 'Could not create local presentation wrapper.'
+                : 'Could not create local presentation wrapper; layout recovery is incomplete.');
         }
     }
     foreach ($managed as $fileName => $content) {
-        if (!mcpRemotePresentationAtomicWrite($layoutDir . DIRECTORY_SEPARATOR . $fileName, $content)) {
-            mcpRemotePresentationRestoreFiles($before);
-            return mcpRemotePresentationError('Could not replace complete work presentation.');
+        if (!mcpRemotePresentationAtomicWrite($rootDir, $layoutDir . DIRECTORY_SEPARATOR . $fileName, $content)) {
+            $restored = $transactionId === null
+                ? (mcpRemotePresentationRestoreFiles($rootDir, $before) ?? true)
+                : PoffLayoutMutationRecovery::recover($rootDir);
+            if ($backupPath !== '') {
+                mcpRemotePresentationRemoveBackup($rootDir, $backupDir, $backupPaths);
+            }
+            return mcpRemotePresentationError($restored
+                ? 'Could not replace complete work presentation.'
+                : 'Could not replace complete work presentation; layout recovery is incomplete.');
         }
     }
 
-    $work = is_array($config['work'] ?? null) ? $config['work'] : [];
-    $layout = is_array($work['layout'] ?? null) ? $work['layout'] : [];
-    foreach ([
-        'template', 'css', 'js', 'sectionTemplate', 'workTemplate', 'worksTemplate',
-        'storage', 'directory', 'localDirectory', 'inheritedDirectory', 'sectionDirectory',
-        'baseHref', 'sectionBaseHref', 'cssHref', 'jsHref', 'assets', 'files', 'assetCount',
-    ] as $legacyKey) {
-        unset($layout[$legacyKey]);
+    try {
+        $update = PoffConfig::updateFileConfig($targetDir, $targetFile, static function (array $config) use (
+            $remote,
+            $managed,
+            $presentation,
+            $trustRemoteScript
+        ): array {
+            $work = is_array($config['work'] ?? null) ? $config['work'] : [];
+            $layout = is_array($work['layout'] ?? null) ? $work['layout'] : [];
+            foreach ([
+                'template', 'css', 'js', 'sectionTemplate', 'workTemplate', 'worksTemplate',
+                'storage', 'directory', 'localDirectory', 'inheritedDirectory', 'sectionDirectory',
+                'baseHref', 'sectionBaseHref', 'cssHref', 'jsHref', 'assets', 'files', 'assetCount',
+            ] as $legacyKey) {
+                unset($layout[$legacyKey]);
+            }
+            $layout['mode'] = Worktype::filesystemLayoutName();
+            $layout['name'] = Worktype::filesystemLayoutName();
+            $layout['preset'] = 'custom';
+            $work['layout'] = $layout;
+            $work['presentationSource'] = [
+                'url' => (string) ($remote['url'] ?? ''),
+                'title' => (string) ($remote['title'] ?? $remote['path'] ?? 'Remote work'),
+                'mimeType' => (string) ($remote['mimeType'] ?? ''),
+                'copiedAt' => date('c'),
+                'files' => array_keys($managed),
+                'scriptExecutionApproved' => trim((string) $presentation['scriptJs']) !== '' && $trustRemoteScript,
+            ];
+            $config['work'] = $work;
+            $config['updatedAt'] = date('c');
+            return ['config' => $config];
+        }, static fn(string $configPath, array $updatedConfig): bool => PoffLayoutMutationRecovery::markCommitting(
+            $rootDir,
+            $transactionId,
+            $configPath,
+            $updatedConfig
+        ));
+    } catch (Throwable $error) {
+        $update = ['error' => $error->getMessage()];
     }
-    $layout['mode'] = Worktype::filesystemLayoutName();
-    $layout['name'] = Worktype::filesystemLayoutName();
-    $layout['preset'] = 'custom';
-    $work['layout'] = $layout;
-    $work['presentationSource'] = [
-        'url' => (string) ($remote['url'] ?? ''),
-        'title' => (string) ($remote['title'] ?? $remote['path'] ?? 'Remote work'),
-        'mimeType' => (string) ($remote['mimeType'] ?? ''),
-        'copiedAt' => date('c'),
-        'files' => array_keys($managed),
-        'scriptExecutionApproved' => trim((string) $presentation['scriptJs']) !== '' && $trustRemoteScript,
-    ];
-    $config['work'] = $work;
-    $config['updatedAt'] = date('c');
-    $writeError = mcpWriteJsonFile($configPath, $config);
-    if ($writeError !== null) {
-        mcpRemotePresentationRestoreFiles($before);
-        return mcpRemotePresentationError($writeError);
+    if (is_string($update['error'] ?? null)) {
+        $restored = PoffLayoutMutationRecovery::recover($rootDir);
+        if ($backupPath !== '') {
+            mcpRemotePresentationRemoveBackup($rootDir, $backupDir, $backupPaths);
+        }
+        return mcpRemotePresentationError((string) $update['error'] . ($restored ? '' : ' Layout recovery is incomplete.'));
     }
+    $afterConfigCommit = $GLOBALS['__poff_remote_presentation_after_config_commit'] ?? null;
+    if (is_callable($afterConfigCommit)) {
+        $afterConfigCommit();
+    }
+    $recoveryWarning = null;
+    if (!PoffLayoutMutationRecovery::complete($rootDir, $transactionId)
+        && !PoffLayoutMutationRecovery::recover($rootDir)) {
+        $recoveryWarning = 'Presentation and Work were saved, but recovery journal cleanup failed.';
+    }
+    $config = is_array($update['config'] ?? null) ? $update['config'] : [];
 
     return [
         'ok' => true,
@@ -397,7 +557,8 @@ function mcpRemotePresentationApply(
         'copied' => true,
         'replaced' => $localState['hasPresentation'],
         'backupPath' => $backupPath,
-        'localPresentation' => mcpRemotePresentationLocalState($targetDir, $targetFile),
+        'warning' => $recoveryWarning,
+        'localPresentation' => mcpRemotePresentationLocalState($rootDir, $targetDir, $targetFile),
         'config' => PoffConfig::hydrateConfigLayout($config, $targetDir, $targetFile),
     ];
 }
@@ -405,7 +566,8 @@ function mcpRemotePresentationApply(
 function handleRemoteWorkPresentation(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $input = is_array($opts['input'] ?? null) ? $opts['input'] : mcpReadRequestData();
+    $input = is_array($opts['input'] ?? null) ? $opts['input'] : [];
+    $requestOrigin = is_array($opts['requestOrigin'] ?? null) ? $opts['requestOrigin'] : [];
     $path = trim((string) ($input['path'] ?? ''), "/\\");
     $sourceUrl = trim((string) ($input['url'] ?? ''));
     $action = trim((string) ($input['action'] ?? 'inspect'));
@@ -416,13 +578,22 @@ function handleRemoteWorkPresentation(array $opts): array
     if ($sourceUrl === '') {
         return mcpRemotePresentationError('Enter a remote work URL.');
     }
+    if (!in_array($action, ['inspect', 'copy'], true)) {
+        return mcpRemotePresentationError('Unsupported presentation action.');
+    }
 
     $localFile = mcpResolveFileInsideRoot($rootDir, $path);
     if (!is_string($localFile) || !is_file($localFile)) {
         return mcpRemotePresentationError('Local presentation target must be a file work.');
     }
+    $targetSnapshot = $action === 'copy'
+        ? mcpFileMutationTargetSnapshot($rootDir, $path)
+        : null;
+    if ($action === 'copy' && !is_array($targetSnapshot)) {
+        return mcpRemotePresentationError('Local presentation target changed or could not be verified.');
+    }
 
-    $snapshotTarget = mcpRemotePresentationSnapshotUrl($sourceUrl);
+    $snapshotTarget = mcpRemotePresentationSnapshotUrl($sourceUrl, $requestOrigin);
     if (isset($snapshotTarget['error'])) {
         return mcpRemotePresentationError((string) $snapshotTarget['error']);
     }
@@ -431,7 +602,7 @@ function handleRemoteWorkPresentation(array $opts): array
         $snapshotUrl,
         ['Accept: application/json'],
         8388608,
-        mcpRemotePresentationPrivateAccessAllowed($snapshotUrl)
+        mcpRemotePresentationPrivateAccessAllowed($snapshotUrl, $requestOrigin)
     );
     $status = (int) ($response['status'] ?? 0);
     $body = (string) ($response['body'] ?? '');
@@ -493,19 +664,40 @@ function handleRemoteWorkPresentation(array $opts): array
                 'requiresScriptTrust' => true,
             ]);
         }
-        return mcpRemotePresentationApply(
-            $targetDir,
-            $targetFile,
-            $presentation,
-            $remote,
-            (bool) ($input['confirmReplace'] ?? false),
-            $trustRemoteScript
-        );
-    }
-    if ($action !== 'inspect') {
-        return mcpRemotePresentationError('Unsupported presentation action.');
-    }
+        try {
+            return PoffConfig::withNodeMutationLock($rootDir, static function () use (
+                $rootDir,
+                $path,
+                $targetSnapshot,
+                $targetDir,
+                $targetFile,
+                $presentation,
+                $remote,
+                $input,
+                $trustRemoteScript
+            ): array {
+                $access = mcpEditorAccessState($rootDir, $path);
+                if (!$access['allowed']) {
+                    return array_merge(mcpRemotePresentationError('Edit authorization expired or was revoked.'), $access);
+                }
+                if (!mcpFileMutationTargetMatchesSnapshot($rootDir, $path, $targetSnapshot)) {
+                    return mcpRemotePresentationError('Local presentation target moved or changed while the remote presentation was loading.');
+                }
 
+                return mcpRemotePresentationApply(
+                    $rootDir,
+                    $targetDir,
+                    $targetFile,
+                    $presentation,
+                    $remote,
+                    (bool) ($input['confirmReplace'] ?? false),
+                    $trustRemoteScript
+                );
+            });
+        } catch (Throwable) {
+            return mcpRemotePresentationError('Could not lock the local presentation target.');
+        }
+    }
     return [
         'ok' => true,
         'route' => 'remote-work-presentation',
@@ -521,6 +713,6 @@ function handleRemoteWorkPresentation(array $opts): array
             'script.js' => strlen($presentation['scriptJs']),
         ],
         'scriptRequiresTrust' => $scriptRequiresTrust,
-        'localPresentation' => mcpRemotePresentationLocalState($targetDir, $targetFile),
+        'localPresentation' => mcpRemotePresentationLocalState($rootDir, $targetDir, $targetFile),
     ];
 }

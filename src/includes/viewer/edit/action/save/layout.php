@@ -25,113 +25,87 @@ function cmsEditSavePruneLayoutState(array $layout, string $layoutPreset): array
     return $layout;
 }
 
-function cmsEditSaveApplyLayoutFields(array &$config, array $data, string $subjectType, string $targetDir, ?string $targetFile): void
+function cmsEditSaveLayoutPayload(array $data): ?array
 {
-    $layoutPayload = isset($data['layout']) && is_array($data['layout']) ? $data['layout'] : null;
-    $layoutMode = '';
-    $layoutPreset = '';
-    $layoutModel = null;
-    $layoutTemplateProvided = false;
-    $layoutTemplate = null;
-    $layoutSectionTemplateProvided = false;
-    $layoutSectionTemplate = null;
-    $layoutCssProvided = false;
-    $layoutCss = null;
-    $layoutJsProvided = false;
-    $layoutJs = null;
-    $hasLayoutUpdate = false;
-    $originalLayoutTarget = '';
-    $originalLayoutTemplateProvided = false;
-    $originalLayoutTemplate = null;
-    $originalLayoutCssProvided = false;
-    $originalLayoutCss = null;
-    $originalLayoutJsProvided = false;
-    $originalLayoutJs = null;
-
-    if (is_array($layoutPayload)) {
-        $hasLayoutUpdate = true;
-        $layoutMode = trim((string) ($layoutPayload['mode'] ?? $layoutPayload['name'] ?? ''));
-        $layoutPreset = trim((string) ($layoutPayload['preset'] ?? ''));
-        $layoutModel = $layoutPayload['model'] ?? null;
-        if (array_key_exists('template', $layoutPayload)) {
-            $layoutTemplateProvided = true;
-            $layoutTemplate = (string) $layoutPayload['template'];
-        }
-        if (array_key_exists('sectionTemplate', $layoutPayload)) {
-            $layoutSectionTemplateProvided = true;
-            $layoutSectionTemplate = (string) $layoutPayload['sectionTemplate'];
-        }
-        foreach (['workTemplate', 'worksTemplate'] as $siblingSectionKey) {
-            if (array_key_exists($siblingSectionKey, $layoutPayload)) {
-                $hasLayoutUpdate = true;
-            }
-        }
-        if (array_key_exists('css', $layoutPayload) || array_key_exists('style', $layoutPayload)) {
-            $layoutCssProvided = true;
-            $layoutCss = (string) ($layoutPayload['css'] ?? $layoutPayload['style'] ?? '');
-        }
-        if (array_key_exists('js', $layoutPayload) || array_key_exists('script', $layoutPayload)) {
-            $layoutJsProvided = true;
-            $layoutJs = (string) ($layoutPayload['js'] ?? $layoutPayload['script'] ?? '');
-        }
-        if (array_key_exists('originalTarget', $layoutPayload)) {
-            $originalLayoutTarget = trim((string) $layoutPayload['originalTarget']);
-        }
-        if (array_key_exists('originalTemplate', $layoutPayload)) {
-            $originalLayoutTemplateProvided = true;
-            $originalLayoutTemplate = (string) $layoutPayload['originalTemplate'];
-        }
-        if (array_key_exists('originalCss', $layoutPayload) || array_key_exists('originalStyle', $layoutPayload)) {
-            $originalLayoutCssProvided = true;
-            $originalLayoutCss = (string) ($layoutPayload['originalCss'] ?? $layoutPayload['originalStyle'] ?? '');
-        }
-        if (array_key_exists('originalJs', $layoutPayload) || array_key_exists('originalScript', $layoutPayload)) {
-            $originalLayoutJsProvided = true;
-            $originalLayoutJs = (string) ($layoutPayload['originalJs'] ?? $layoutPayload['originalScript'] ?? '');
-        }
-    }
-
+    $layout = is_array($data['layout'] ?? null) ? $data['layout'] : null;
     foreach ([
-        'layout_mode' => 'layoutMode',
-        'layout_preset' => 'layoutPreset',
-        'layoutPreset' => 'layoutPreset',
-        'layout_model' => 'layoutModel',
-        'layout_template' => 'layoutTemplate',
-        'layoutTemplate' => 'layoutTemplate',
-        'section_template' => 'layoutSectionTemplate',
-        'sectionTemplate' => 'layoutSectionTemplate',
-        'layout_css' => 'layoutCss',
-        'layout_js' => 'layoutJs',
-        'original_layout_target' => 'originalLayoutTarget',
-        'originalLayoutTarget' => 'originalLayoutTarget',
-        'original_layout_template' => 'originalLayoutTemplate',
-        'originalLayoutTemplate' => 'originalLayoutTemplate',
-        'original_layout_css' => 'originalLayoutCss',
-        'originalLayoutCss' => 'originalLayoutCss',
-        'original_layout_js' => 'originalLayoutJs',
-        'originalLayoutJs' => 'originalLayoutJs',
-    ] as $key => $slotName) {
-        if (!array_key_exists($key, $data)) {
-            continue;
+        'layout_mode' => 'mode',
+        'layout_preset' => 'preset',
+        'layoutPreset' => 'preset',
+        'layout_model' => 'model',
+        'layout_template' => 'template',
+        'layoutTemplate' => 'template',
+        'section_template' => 'sectionTemplate',
+        'sectionTemplate' => 'sectionTemplate',
+        'layout_css' => 'css',
+        'layout_js' => 'js',
+        'original_layout_target' => 'originalTarget',
+        'originalLayoutTarget' => 'originalTarget',
+        'original_layout_template' => 'originalTemplate',
+        'originalLayoutTemplate' => 'originalTemplate',
+        'original_layout_css' => 'originalCss',
+        'originalLayoutCss' => 'originalCss',
+        'original_layout_js' => 'originalJs',
+        'originalLayoutJs' => 'originalJs',
+    ] as $key => $field) {
+        if (array_key_exists($key, $data)) {
+            $layout[$field] = $data[$key];
         }
-        $hasLayoutUpdate = true;
-        $$slotName = is_string($$slotName) ? trim((string) $data[$key]) : $data[$key];
     }
 
-    $workLayout = array_key_exists('work_layout', $data) ? trim((string) $data['work_layout']) : '';
+    if ($layout === null) {
+        return null;
+    }
+    foreach (['css' => 'style', 'js' => 'script', 'originalCss' => 'originalStyle', 'originalJs' => 'originalScript'] as $field => $alias) {
+        if (array_key_exists($field, $layout) || array_key_exists($alias, $layout)) {
+            $layout[$field] = (string) ($layout[$field] ?? $layout[$alias] ?? '');
+        }
+    }
+    $layout['mode'] = trim((string) ($layout['mode'] ?? $layout['name'] ?? ''));
+    $layout['preset'] = trim((string) ($layout['preset'] ?? ''));
+    $layout['originalTarget'] = trim((string) ($layout['originalTarget'] ?? ''));
+
+    return $layout;
+}
+
+function cmsEditSaveIsSectionOnly(array $layout): bool
+{
+    return array_key_exists('sectionTemplate', $layout)
+        && !array_key_exists('template', $layout)
+        && !array_key_exists('css', $layout)
+        && !array_key_exists('js', $layout)
+        && $layout['mode'] === ''
+        && $layout['preset'] === ''
+        && (!is_string($layout['model'] ?? null) || trim($layout['model']) === '')
+        && $layout['originalTarget'] === ''
+        && cmsEditSaveOriginalLayoutFiles($layout) === [];
+}
+
+function cmsEditSaveApplyLayoutFields(
+    array &$config,
+    array $data,
+    string $subjectType,
+    string $targetDir,
+    ?string $targetFile,
+    ?array $layoutPayload,
+    ?array $originalLayout
+): void {
+    $hasLayoutUpdate = $layoutPayload !== null;
+    $layoutPayload ??= [];
+    $layoutMode = $layoutPayload['mode'] ?? '';
+    $layoutPreset = $layoutPayload['preset'] ?? '';
+    $layoutModel = $layoutPayload['model'] ?? null;
+    $layoutTemplateProvided = array_key_exists('template', $layoutPayload);
+    $layoutSectionTemplateProvided = array_key_exists('sectionTemplate', $layoutPayload);
+    $layoutCssProvided = array_key_exists('css', $layoutPayload);
+    $layoutJsProvided = array_key_exists('js', $layoutPayload);
+    $layoutTemplate = (string) ($layoutPayload['template'] ?? '');
+    $layoutSectionTemplate = (string) ($layoutPayload['sectionTemplate'] ?? '');
+    $layoutCss = (string) ($layoutPayload['css'] ?? '');
+    $layoutJs = (string) ($layoutPayload['js'] ?? '');
+    $workLayout = trim((string) ($data['work_layout'] ?? ''));
     $layoutSection = $subjectType === 'folder' ? 'works' : 'work';
-    $sectionOnlyLayoutUpdate = $hasLayoutUpdate
-        && $layoutSectionTemplateProvided
-        && !$layoutTemplateProvided
-        && !$layoutCssProvided
-        && !$layoutJsProvided
-        && $layoutMode === ''
-        && $layoutPreset === ''
-        && (!is_string($layoutModel) || trim((string) $layoutModel) === '')
-        && $originalLayoutTarget === ''
-        && !$originalLayoutTemplateProvided
-        && !$originalLayoutCssProvided
-        && !$originalLayoutJsProvided;
+    $sectionOnlyLayoutUpdate = $hasLayoutUpdate && cmsEditSaveIsSectionOnly($layoutPayload);
 
     if ($hasLayoutUpdate) {
         $layoutValue = $config['work']['layout'] ?? null;
@@ -152,10 +126,10 @@ function cmsEditSaveApplyLayoutFields(array &$config, array $data, string $subje
         if (in_array($layoutPreset, ['actual', 'none', 'custom', 'shared'], true)) {
             $layout['preset'] = $layoutPreset;
         }
-        if (is_array($layoutPayload) && array_key_exists('source', $layoutPayload)) {
+        if (array_key_exists('source', $layoutPayload)) {
             $layout['source'] = trim((string) $layoutPayload['source']);
         }
-        if (is_array($layoutPayload) && array_key_exists('sharedName', $layoutPayload)) {
+        if (array_key_exists('sharedName', $layoutPayload)) {
             $layout['sharedName'] = trim((string) $layoutPayload['sharedName']);
         }
         if ($layoutTemplateProvided) {
@@ -164,11 +138,9 @@ function cmsEditSaveApplyLayoutFields(array &$config, array $data, string $subje
         if ($layoutSectionTemplateProvided) {
             $layout['sectionTemplate'] = $layoutSectionTemplate;
         }
-        if (is_array($layoutPayload)) {
-            foreach (['workTemplate', 'worksTemplate'] as $siblingSectionKey) {
-                if (array_key_exists($siblingSectionKey, $layoutPayload)) {
-                    $layout[$siblingSectionKey] = (string) $layoutPayload[$siblingSectionKey];
-                }
+        foreach (['workTemplate', 'worksTemplate'] as $siblingSectionKey) {
+            if (array_key_exists($siblingSectionKey, $layoutPayload)) {
+                $layout[$siblingSectionKey] = (string) $layoutPayload[$siblingSectionKey];
             }
         }
         if ($layoutCssProvided) {
@@ -184,8 +156,8 @@ function cmsEditSaveApplyLayoutFields(array &$config, array $data, string $subje
             $wasProvided = match ($layoutFileKey) {
                 'template' => $layoutTemplateProvided,
                 'sectionTemplate' => $layoutSectionTemplateProvided,
-                'workTemplate' => is_array($layoutPayload) && array_key_exists('workTemplate', $layoutPayload),
-                'worksTemplate' => is_array($layoutPayload) && array_key_exists('worksTemplate', $layoutPayload),
+                'workTemplate' => array_key_exists('workTemplate', $layoutPayload),
+                'worksTemplate' => array_key_exists('worksTemplate', $layoutPayload),
                 'css' => $layoutCssProvided,
                 'js' => $layoutJsProvided,
             };
@@ -195,9 +167,9 @@ function cmsEditSaveApplyLayoutFields(array &$config, array $data, string $subje
         }
         $layout = cmsEditSavePruneLayoutState($layout, (string) ($layout['preset'] ?? ''));
         $config['work']['layout'] = Worktype::normalizeLayout($layout, $layoutSection);
-        } elseif ($workLayout !== '') {
-            $config['work']['layout'] = Worktype::normalizeLayout($workLayout, $layoutSection);
-        }
+    } elseif ($workLayout !== '') {
+        $config['work']['layout'] = Worktype::normalizeLayout($workLayout, $layoutSection);
+    }
     cmsEditSaveApplySectionOnlyLayoutTemplate(
         $config,
         $sectionOnlyLayoutUpdate,
@@ -208,16 +180,9 @@ function cmsEditSaveApplyLayoutFields(array &$config, array $data, string $subje
         $subjectType
     );
 
-    cmsEditSavePersistOriginalLayoutFiles(
-        $config,
-        $originalLayoutTarget,
-        $originalLayoutTemplateProvided,
-        $originalLayoutTemplate,
-        $originalLayoutCssProvided,
-        $originalLayoutCss,
-        $originalLayoutJsProvided,
-        $originalLayoutJs
-    );
+    if ($originalLayout !== null) {
+        PoffConfig::persistOriginalLayoutAtDirectory($originalLayout['directory'], $originalLayout['files']);
+    }
     cmsEditSaveApplyLayoutTreeVisibility($config, $data, $subjectType);
     $config['updatedAt'] = date('c');
     if ($subjectType === 'folder') {

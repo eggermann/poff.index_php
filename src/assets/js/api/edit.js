@@ -301,6 +301,9 @@ export async function requestEditUpload(payload) {
     const url = buildCmsUrl('upload', payload.path || '');
     const formData = new FormData();
     formData.set('source', payload.source || 'upload');
+    if (typeof payload.workId === 'string') {
+        formData.set('workId', payload.workId);
+    }
     if (payload.hideTargetFolder) {
         formData.set('hideTargetFolder', '1');
     }

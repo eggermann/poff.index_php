@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../src/includes/functions.php';
+require_once __DIR__ . '/../src/includes/auth.php';
 require_once __DIR__ . '/../src/includes/MediaType.php';
 require_once __DIR__ . '/../src/includes/Worktype.php';
 require_once __DIR__ . '/../src/includes/PoffConfig.php';
@@ -12,6 +13,7 @@ require_once __DIR__ . '/../src/includes/viewer/render.php';
 require_once __DIR__ . '/../src/mcp/helpers.php';
 require_once __DIR__ . '/../src/mcp/routes/remote-content.php';
 require_once __DIR__ . '/../src/mcp/routes/reconnect-node.php';
+require_once __DIR__ . '/../src/mcp/routes/remote-reference-status.php';
 require_once __DIR__ . '/../src/mcp/routes/remote-presentation.php';
 
 $mode = $argv[1] ?? '';
@@ -24,9 +26,52 @@ if ($rootDir === '') {
     exit(1);
 }
 
+if ($mode === 'cleanup-stage-probe') {
+    $wideStage = $rootDir . DIRECTORY_SEPARATOR . '.poff-import-' . bin2hex(random_bytes(6));
+    mkdir($wideStage, 0700, true);
+    for ($index = 0; $index <= MCP_REMOTE_IMPORT_STAGE_MAX_ENTRIES; $index++) {
+        file_put_contents($wideStage . DIRECTORY_SEPARATOR . 'entry-' . $index, 'x');
+    }
+    mcpRemoteRemoveTemporaryDirectory($wideStage);
+
+    $nestedStage = $rootDir . DIRECTORY_SEPARATOR . '.poff-import-' . bin2hex(random_bytes(6));
+    mkdir($nestedStage . DIRECTORY_SEPARATOR . '.layout' . DIRECTORY_SEPARATOR . 'unexpected', 0700, true);
+    $nestedFile = $nestedStage . DIRECTORY_SEPARATOR . '.layout' . DIRECTORY_SEPARATOR . 'unexpected' . DIRECTORY_SEPARATOR . 'kept.txt';
+    file_put_contents($nestedFile, 'preserve unsupported nested stage');
+    mcpRemoteRemoveTemporaryDirectory($nestedStage);
+
+    echo json_encode([
+        'wideStageKept' => is_dir($wideStage),
+        'wideEntryCount' => iterator_count(new FilesystemIterator($wideStage, FilesystemIterator::SKIP_DOTS)),
+        'nestedStageKept' => is_dir($nestedStage),
+        'nestedFileKept' => is_file($nestedFile),
+    ]);
+    exit(0);
+}
+
 $payload = $payloadRaw !== '' ? json_decode($payloadRaw, true) : [];
 if (!is_array($payload)) {
     $payload = [];
+}
+
+if ($mode === 'recover-layout') {
+    try {
+        $recovered = PoffConfig::withNodeMutationLock($rootDir, static fn(): bool => true);
+    } catch (Throwable) {
+        $recovered = false;
+    }
+    $targetFile = (string) ($payload['targetFile'] ?? '');
+    $layoutDir = PoffConfig::fileLayoutDir($rootDir, $targetFile);
+    $config = PoffConfig::readFileConfig($rootDir, $targetFile);
+    echo json_encode([
+        'recovered' => $recovered,
+        'work' => @file_get_contents($layoutDir . DIRECTORY_SEPARATOR . 'work.hbs'),
+        'style' => @file_get_contents($layoutDir . DIRECTORY_SEPARATOR . 'style.css'),
+        'configTitle' => $config['title'] ?? null,
+        'presentationSource' => $config['work']['presentationSource']['url'] ?? null,
+        'journalExists' => is_file($rootDir . DIRECTORY_SEPARATOR . '.works' . DIRECTORY_SEPARATOR . '.poff-layout-recovery.json'),
+    ]);
+    exit(0);
 }
 
 if ($mode === 'remote-http-probe') {
@@ -58,10 +103,76 @@ if ($mode === 'reconnect') {
     exit(0);
 }
 
+if ($mode === 'reference-status') {
+    if (($payload['authenticated'] ?? true) === false) {
+        putenv('POFF_TEST_AUTH_BYPASS=0');
+    }
+    $requests = [];
+    $mockResponse = is_array($payload['mockResponse'] ?? null) ? $payload['mockResponse'] : [];
+    $result = handleRemoteReferenceStatus(
+        $rootDir,
+        ['path' => (string) ($payload['path'] ?? '')],
+        (string) ($payload['method'] ?? 'POST'),
+        static function (string $url) use (&$requests, $mockResponse): array {
+            $requests[] = $url;
+            return [
+                'ok' => (bool) ($mockResponse['ok'] ?? true),
+                'status' => (int) ($mockResponse['status'] ?? 200),
+                'body' => json_encode($mockResponse['body'] ?? [], JSON_UNESCAPED_SLASHES),
+            ];
+        }
+    );
+    echo json_encode(['result' => $result, 'requests' => $requests], JSON_UNESCAPED_SLASHES);
+    exit(0);
+}
+
 if ($mode === 'export') {
+    if (isset($payload['_testPauseAfterExportProjection']) && is_array($payload['_testPauseAfterExportProjection'])) {
+        $readyPath = (string) ($payload['_testPauseAfterExportProjection']['readyPath'] ?? '');
+        $releasePath = (string) ($payload['_testPauseAfterExportProjection']['releasePath'] ?? '');
+        $GLOBALS['__poff_remote_export_after_projection'] = static function () use ($readyPath, $releasePath): void {
+            if ($readyPath !== '') {
+                file_put_contents($readyPath, 'ready');
+            }
+            $deadline = microtime(true) + 10;
+            while ($releasePath !== '' && !is_file($releasePath) && microtime(true) < $deadline) {
+                usleep(1000);
+            }
+            if ($releasePath === '' || !is_file($releasePath)) {
+                throw new RuntimeException('Timed out waiting to release export snapshot test barrier.');
+            }
+        };
+    }
+    if (!empty($payload['_testReplaceWorkBeforeIdentityCommit'])) {
+        $GLOBALS['__poff_remote_export_before_identity_commit'] = static function (
+            string $nodeRoot,
+            string $relativePath,
+            string $targetDir
+        ): void {
+            PoffConfig::withNodeMutationLock($nodeRoot, static function () use ($nodeRoot, $relativePath, $targetDir): void {
+                $movedDir = $nodeRoot . DIRECTORY_SEPARATOR . 'albums-before-replacement';
+                if ($relativePath !== 'albums' || !rename($targetDir, $movedDir)
+                    || !mkdir($targetDir)
+                    || file_put_contents(PoffConfig::configPath($targetDir), json_encode([
+                        'id' => 'poff_replacement_folder',
+                        'folderName' => 'albums',
+                        'tree' => [],
+                    ])) === false) {
+                    throw new RuntimeException('Could not simulate Folder Move during export.');
+                }
+            });
+        };
+    }
+    if (!empty($payload['_testRotateNodeBeforeIdentityCommit'])) {
+        $GLOBALS['__poff_remote_export_before_identity_commit'] = static function (string $nodeRoot): void {
+            PoffNodeIdentity::rotate($nodeRoot);
+        };
+    }
     $result = handleExportContent([
         'rootDir' => $rootDir,
         'path' => $path,
+        'nodeId' => $payload['nodeId'] ?? '',
+        'workId' => $payload['workId'] ?? '',
         'baseUrl' => $payload['baseUrl'] ?? '',
         'sourceId' => $payload['sourceId'] ?? '',
     ]);
@@ -70,9 +181,69 @@ if ($mode === 'export') {
 }
 
 if ($mode === 'import') {
+    $crashImportAt = trim((string) ($payload['_crashImportAt'] ?? ''));
+    $importStageBarrier = trim((string) ($payload['_importStageBarrier'] ?? ''));
+    $localNodeIdBeforeMountCommit = PoffNodeIdentity::normalizeId($payload['_localNodeIdBeforeMountCommit'] ?? null);
+    unset($payload['_crashImportAt'], $payload['_importStageBarrier'], $payload['_localNodeIdBeforeMountCommit']);
+    if ($localNodeIdBeforeMountCommit !== '') {
+        $GLOBALS['__poff_remote_before_mount_commit'] = static function (string $nodeRoot) use ($localNodeIdBeforeMountCommit): void {
+            PoffConfig::withNodeMutationLock($nodeRoot, static function () use ($nodeRoot, $localNodeIdBeforeMountCommit): void {
+                $writeError = mcpWriteJsonFile(PoffNodeIdentity::path($nodeRoot), [
+                    'schemaVersion' => 1,
+                    'id' => $localNodeIdBeforeMountCommit,
+                    'createdAt' => date('c'),
+                ]);
+                if ($writeError !== null) {
+                    throw new RuntimeException('Could not simulate Node identity change before mount commit.');
+                }
+            });
+        };
+    }
+    if ($crashImportAt !== '' || $importStageBarrier !== '') {
+        $GLOBALS['__poff_remote_import_stage_hook'] = static function (string $point) use ($crashImportAt, $importStageBarrier): void {
+            if ($crashImportAt === $point) {
+                exit(74);
+            }
+            if ($importStageBarrier !== '' && $point === 'stage-ready') {
+                file_put_contents($importStageBarrier . '.ready.' . getmypid(), 'ready');
+                $deadline = microtime(true) + 10;
+                while (!is_file($importStageBarrier . '.start') && microtime(true) < $deadline) {
+                    usleep(1000);
+                }
+                if (!is_file($importStageBarrier . '.start')) {
+                    fwrite(STDERR, "Remote import stage test barrier timed out.\n");
+                    exit(1);
+                }
+            }
+        };
+    }
+    if (($payload['simulateShortWrite'] ?? false) === true) {
+        $GLOBALS['__poff_mcp_remote_copy_writer'] = static function (string $path, string $contents): int|false {
+            return file_put_contents($path, substr($contents, 0, max(0, strlen($contents) - 1)));
+        };
+    }
+    $mockResponseBarrier = trim((string) ($payload['_mockResponseBarrier'] ?? ''));
+    unset($payload['_mockResponseBarrier']);
+    $waitForMockResponse = static function () use ($mockResponseBarrier): void {
+        if ($mockResponseBarrier === '') {
+            return;
+        }
+        file_put_contents($mockResponseBarrier . '.ready.' . getmypid(), 'ready');
+        $deadline = microtime(true) + 10;
+        while (!is_file($mockResponseBarrier . '.start') && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        if (!is_file($mockResponseBarrier . '.start')) {
+            fwrite(STDERR, "Remote response test barrier timed out.\n");
+            exit(1);
+        }
+    };
+    $remoteRequests = [];
     if (isset($payload['mockResponses']) && is_array($payload['mockResponses'])) {
         $mockResponses = $payload['mockResponses'];
-        $GLOBALS['__poff_mcp_remote_http_get'] = static function (string $url, array $headers) use ($mockResponses): array {
+        $GLOBALS['__poff_mcp_remote_http_get'] = static function (string $url, array $headers) use ($mockResponses, $waitForMockResponse, &$remoteRequests): array {
+            $waitForMockResponse();
+            $remoteRequests[] = $url;
             $mockResponse = isset($mockResponses[$url]) && is_array($mockResponses[$url])
                 ? $mockResponses[$url]
                 : [];
@@ -87,7 +258,9 @@ if ($mode === 'import') {
         };
     } elseif (isset($payload['mockResponse']) && is_array($payload['mockResponse'])) {
         $mockResponse = $payload['mockResponse'];
-        $GLOBALS['__poff_mcp_remote_http_get'] = static function (string $url, array $headers) use ($mockResponse): array {
+        $GLOBALS['__poff_mcp_remote_http_get'] = static function (string $url, array $headers) use ($mockResponse, $waitForMockResponse, &$remoteRequests): array {
+            $waitForMockResponse();
+            $remoteRequests[] = $url;
             return [
                 'status' => (int) ($mockResponse['status'] ?? 200),
                 'headers' => $headers,
@@ -117,14 +290,42 @@ if ($mode === 'import') {
         'sourceId' => (string) ($payload['sourceId'] ?? ''),
         'replace' => (bool) ($payload['replace'] ?? false),
         'mode' => (string) ($payload['mode'] ?? 'follow'),
+        'mountPath' => (string) ($payload['mountPath'] ?? ''),
         'destinationName' => (string) ($payload['destinationName'] ?? ''),
         'createPlayer' => (bool) ($payload['createPlayer'] ?? false),
     ]);
+    if (!empty($payload['captureRemoteRequests'])) {
+        $result['remoteRequests'] = $remoteRequests;
+    }
     echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     exit(0);
 }
 
 if ($mode === 'presentation') {
+    $crashAfterLayoutFile = trim((string) ($payload['_crashPresentationAfterLayoutFile'] ?? ''));
+    $crashDuringBackup = !empty($payload['_crashPresentationDuringBackup']);
+    $crashAfterCommit = !empty($payload['_crashPresentationAfterConfigCommit']);
+    unset($payload['_crashPresentationAfterLayoutFile'], $payload['_crashPresentationDuringBackup'], $payload['_crashPresentationAfterConfigCommit']);
+    if ($crashAfterLayoutFile !== '' || $crashDuringBackup) {
+        $GLOBALS['__poff_remote_presentation_after_publish'] = static function (string $path) use ($crashAfterLayoutFile, $crashDuringBackup): void {
+            if ($crashDuringBackup && str_contains($path, '.poff-presentation-backup-stage-')) {
+                exit(74);
+            }
+            if (str_ends_with($path, '.layout' . DIRECTORY_SEPARATOR . $crashAfterLayoutFile)) {
+                exit(74);
+            }
+        };
+    }
+    if ($crashAfterCommit) {
+        $GLOBALS['__poff_remote_presentation_after_config_commit'] = static function (): void {
+            exit(75);
+        };
+    }
+    if (($payload['simulateShortWrite'] ?? false) === true) {
+        $GLOBALS['__poff_mcp_remote_presentation_writer'] = static function (string $path, string $contents): int|false {
+            return file_put_contents($path, substr($contents, 0, max(0, strlen($contents) - 1)), LOCK_EX);
+        };
+    }
     if (isset($payload['currentHost'])) {
         $_SERVER['HTTP_HOST'] = (string) $payload['currentHost'];
         $_SERVER['SERVER_PORT'] = (string) ($payload['currentPort'] ?? 80);
@@ -133,8 +334,29 @@ if ($mode === 'presentation') {
         } else {
             unset($_SERVER['HTTPS']);
         }
+        if (isset($payload['currentRequestScheme'])) {
+            $_SERVER['REQUEST_SCHEME'] = (string) $payload['currentRequestScheme'];
+        } else {
+            unset($_SERVER['REQUEST_SCHEME']);
+        }
     }
     $remoteRequests = [];
+    $mockResponseBarrier = trim((string) ($payload['_mockResponseBarrier'] ?? ''));
+    unset($payload['_mockResponseBarrier']);
+    $waitForMockResponse = static function () use ($mockResponseBarrier): void {
+        if ($mockResponseBarrier === '') {
+            return;
+        }
+        file_put_contents($mockResponseBarrier . '.ready.' . getmypid(), 'ready');
+        $deadline = microtime(true) + 10;
+        while (!is_file($mockResponseBarrier . '.start') && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        if (!is_file($mockResponseBarrier . '.start')) {
+            fwrite(STDERR, "Remote presentation test barrier timed out.\n");
+            exit(1);
+        }
+    };
     if (isset($payload['mockResponses']) && is_array($payload['mockResponses'])) {
         $mockResponses = $payload['mockResponses'];
         $GLOBALS['__poff_mcp_remote_http_get'] = static function (
@@ -142,7 +364,8 @@ if ($mode === 'presentation') {
             array $headers,
             int $maxResponseBytes = 8388608,
             bool $allowPrivate = false
-        ) use ($mockResponses, &$remoteRequests): array {
+        ) use ($mockResponses, &$remoteRequests, $waitForMockResponse): array {
+            $waitForMockResponse();
             $remoteRequests[] = [
                 'url' => $url,
                 'maxResponseBytes' => $maxResponseBytes,
@@ -161,6 +384,10 @@ if ($mode === 'presentation') {
 
     $result = handleRemoteWorkPresentation([
         'rootDir' => $rootDir,
+        'requestOrigin' => [
+            'host' => trim((string) ($_SERVER['HTTP_HOST'] ?? '')),
+            'scheme' => cmsRequestScheme(),
+        ],
         'input' => [
             'path' => $path,
             'url' => (string) ($payload['url'] ?? ''),

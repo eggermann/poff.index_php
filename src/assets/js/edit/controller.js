@@ -17,7 +17,7 @@ import { uploadValidationError } from './panel/shared.js';
 import { materializeWorkFields } from './work-fields.js';
 import { buildLayoutPayload, createLayoutNameForPreset } from './controller/layout.js';
 import { getAddWorkTargetPath, getContentTargetPath, getEditTargetPath } from './controller/paths.js';
-import { createPanelActions } from './controller/panel-actions.js';
+import { createPanelActions, formatUploadOutcome } from './controller/panel-actions.js';
 import { setStatusMessage } from './status.js';
 
 function buildPublicPoffWorkUrl(path, isFile = false) {
@@ -484,6 +484,7 @@ export function createEditController({ elements, context, editRequested }) {
                 setDropStatus('Uploading...');
                 const data = await requestEditUpload({
                     path: getContentTargetPath(selection),
+                    workId: String((selection?.previewIsFile ? folderConfig : editConfig)?.id || ''),
                     source: 'upload',
                     files,
                 });
@@ -491,8 +492,8 @@ export function createEditController({ elements, context, editRequested }) {
                     throw new Error(data?.error || 'Upload failed.');
                 }
                 await refreshCurrentEditState(selection);
-                const count = Array.isArray(data.uploaded) ? data.uploaded.length : files.length;
-                setDropStatus(count === 1 ? 'Uploaded 1 file.' : `Uploaded ${count} files.`, true);
+                const outcome = formatUploadOutcome(data, files.length);
+                setDropStatus(outcome.message, outcome.success);
                 window.dispatchEvent(new CustomEvent('poff:content-updated'));
             } catch (err) {
                 setDropStatus(err.message || 'Upload failed.');
@@ -555,7 +556,10 @@ export function createEditController({ elements, context, editRequested }) {
     async function saveConfig(payload, statusEl) {
         try {
             setStatusMessage(statusEl, 'Saving...');
-            const data = await requestEditConfig('save', payload);
+            const data = await requestEditConfig('save', {
+                ...payload,
+                workId: String(payload?.workId ?? editConfig?.id ?? ''),
+            });
             if (!data || data.error) {
                 throw new Error(data?.error || 'Save failed.');
             }
@@ -565,7 +569,11 @@ export function createEditController({ elements, context, editRequested }) {
                 folderConfig = editConfig;
                 renderFolderMeta();
             }
-            setStatusMessage(statusEl, 'Config saved.', true);
+            setStatusMessage(
+                statusEl,
+                data.warning || 'Config saved.',
+                !data.warning
+            );
             window.dispatchEvent(new CustomEvent('poff:content-updated', {
                 detail: {
                     path: data.routePath || payload?.path || '',
@@ -662,6 +670,7 @@ export function createEditController({ elements, context, editRequested }) {
             getContentTargetPath,
             getAddWorkTargetPath,
             getEditConfig: () => editConfig,
+            getFolderConfig: () => folderConfig,
             setEditConfig: (nextConfig) => {
                 editConfig = nextConfig;
                 if (status?.target !== 'file') {
@@ -838,6 +847,7 @@ export function createEditController({ elements, context, editRequested }) {
                 }
                 const data = await requestEditDelete({
                     path: targetPath,
+                    workId: String(editConfig?.id || ''),
                     return: selection.previewPath || selection.path || '',
                 });
                 if (!data || data.error) {
@@ -845,7 +855,15 @@ export function createEditController({ elements, context, editRequested }) {
                 }
                 drawerOpen = false;
                 syncDrawerVisibility();
-                setStatusMessage(statusEl, 'Deleted.', true);
+                const warnings = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
+                setStatusMessage(
+                    statusEl,
+                    warnings.length > 0 ? `Deleted. ${warnings.join(' ')}` : 'Deleted.',
+                    warnings.length === 0,
+                );
+                if (warnings.length > 0) {
+                    setAuthStatus(warnings.join(' '));
+                }
                 window.dispatchEvent(new CustomEvent('poff:content-updated'));
                 const nextPath = selection.previewPath ? selection.previewPath.split('/').slice(0, -1).join('/') : '';
                 window.location.hash = nextPath ? `#/${nextPath}` : '';

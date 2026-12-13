@@ -10,6 +10,8 @@ $cases = [
     ['edit-config', 'PUT'],
     ['export-content', 'GET'],
     ['convert-offered', 'GET'],
+    ['remote-reference-status', 'GET'],
+    ['remote-reference-status', 'POST'],
 ];
 $result = [];
 foreach ($cases as [$route, $method]) {

@@ -54,16 +54,16 @@ function cmsPromptFolderViewData(string $relativePath, string $fullPath, array $
     return buildFolderViewerData($relativePath, $fullPath, $config, $rootMeta, $options);
 }
 
-function cmsApplyParentTreeVisible(string $rootDir, string $subjectRelativePath, string $subjectType, string $targetDir, mixed $treeVisible): void
+function cmsApplyParentTreeVisible(string $rootDir, string $subjectRelativePath, string $subjectType, string $targetDir, mixed $treeVisible): bool
 {
     if (!is_array($treeVisible)) {
-        return;
+        return true;
     }
 
     $parentPrompt = cmsPromptParentConfig($rootDir, $subjectRelativePath, $subjectType, $targetDir);
     $parentConfig = is_array($parentPrompt['config'] ?? null) ? $parentPrompt['config'] : [];
     if ($parentConfig === [] || !is_array($parentConfig['tree'] ?? null)) {
-        return;
+        return true;
     }
 
     $visibleKeys = [];
@@ -75,45 +75,50 @@ function cmsApplyParentTreeVisible(string $rootDir, string $subjectRelativePath,
 
     $parentDir = $subjectType === 'file' ? $targetDir : dirname($targetDir);
     $parentRelativePath = trim(str_replace('\\', '/', (string) ($parentPrompt['relativePath'] ?? '')), '/');
-    PoffConfig::updateFolderConfig(
-        $parentDir,
-        static function (array $config) use ($visibleKeys, $parentRelativePath): array {
-            $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
-            $changed = false;
-            foreach ($tree as &$item) {
-                if (!is_array($item)) {
-                    continue;
+    try {
+        $result = PoffConfig::updateFolderConfig(
+            $parentDir,
+            static function (array $config) use ($visibleKeys, $parentRelativePath): array {
+                $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+                $changed = false;
+                foreach ($tree as &$item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    $key = trim((string) ($item['path'] ?? $item['name'] ?? ''), "/\\");
+                    $name = trim((string) ($item['name'] ?? ''), "/\\");
+                    if ($key === '' && $name === '') {
+                        continue;
+                    }
+                    $fullKey = trim($parentRelativePath . '/' . $key, '/');
+                    $nextVisible = isset($visibleKeys[$key]) || isset($visibleKeys[$fullKey]) || ($name !== '' && isset($visibleKeys[$name]));
+                    if (!array_key_exists('visible', $item) || (bool) $item['visible'] !== $nextVisible) {
+                        $item['visible'] = $nextVisible;
+                        $changed = true;
+                    }
                 }
-                $key = trim((string) ($item['path'] ?? $item['name'] ?? ''), "/\\");
-                $name = trim((string) ($item['name'] ?? ''), "/\\");
-                if ($key === '' && $name === '') {
-                    continue;
-                }
-                $fullKey = trim($parentRelativePath . '/' . $key, '/');
-                $nextVisible = isset($visibleKeys[$key]) || isset($visibleKeys[$fullKey]) || ($name !== '' && isset($visibleKeys[$name]));
-                if (!array_key_exists('visible', $item) || (bool) $item['visible'] !== $nextVisible) {
-                    $item['visible'] = $nextVisible;
-                    $changed = true;
-                }
-            }
-            unset($item);
+                unset($item);
 
-            if ($changed) {
-                $config['tree'] = $tree;
-                $config['treeHash'] = hash('sha256', json_encode($tree));
-                $config['updatedAt'] = date('c');
-            }
+                if ($changed) {
+                    $config['tree'] = $tree;
+                    $config['treeHash'] = hash('sha256', json_encode($tree));
+                    $config['updatedAt'] = date('c');
+                }
 
-            return ['config' => $config, 'error' => null];
-        }
-    );
+                return ['config' => $config, 'error' => null];
+            }
+        );
+        return ($result['error'] ?? null) === null;
+    } catch (Throwable) {
+        return false;
+    }
 }
 
-function cmsSyncParentTreeItemMeta(string $rootDir, string $subjectRelativePath, string $subjectType, array $config): void
+function cmsSyncParentTreeItemMeta(string $rootDir, string $subjectRelativePath, string $subjectType, array $config): bool
 {
     $normalizedPath = trim(str_replace('\\', '/', $subjectRelativePath), '/');
     if ($normalizedPath === '') {
-        return;
+        return true;
     }
 
     $itemName = basename($normalizedPath);
@@ -127,45 +132,50 @@ function cmsSyncParentTreeItemMeta(string $rootDir, string $subjectRelativePath,
         $parentDir .= DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $parentRelativePath);
     }
     if (!is_dir($parentDir)) {
-        return;
+        return true;
     }
 
-    PoffConfig::updateFolderConfig(
-        $parentDir,
-        static function (array $parentConfig) use ($itemName, $subjectType, $config): array {
-            $tree = is_array($parentConfig['tree'] ?? null) ? $parentConfig['tree'] : [];
-            $changed = false;
-            foreach ($tree as &$item) {
-                if (!is_array($item) || (string) ($item['name'] ?? '') !== $itemName) {
-                    continue;
+    try {
+        $result = PoffConfig::updateFolderConfig(
+            $parentDir,
+            static function (array $parentConfig) use ($itemName, $subjectType, $config): array {
+                $tree = is_array($parentConfig['tree'] ?? null) ? $parentConfig['tree'] : [];
+                $changed = false;
+                foreach ($tree as &$item) {
+                    if (!is_array($item) || (string) ($item['name'] ?? '') !== $itemName) {
+                        continue;
+                    }
+                    if (isset($config['slug']) && is_string($config['slug']) && trim($config['slug']) !== '') {
+                        $item['slug'] = trim($config['slug']);
+                        $changed = true;
+                    }
+                    if (isset($config['title']) && is_string($config['title'])) {
+                        $item['title'] = $config['title'];
+                        $changed = true;
+                    }
+                    if (array_key_exists('description', $config) && is_string($config['description'])) {
+                        $item['description'] = $config['description'];
+                        $changed = true;
+                    }
+                    if ((string) ($item['type'] ?? '') !== $subjectType) {
+                        $item['type'] = $subjectType;
+                        $changed = true;
+                    }
+                    break;
                 }
-                if (isset($config['slug']) && is_string($config['slug']) && trim($config['slug']) !== '') {
-                    $item['slug'] = trim($config['slug']);
-                    $changed = true;
-                }
-                if (isset($config['title']) && is_string($config['title'])) {
-                    $item['title'] = $config['title'];
-                    $changed = true;
-                }
-                if (array_key_exists('description', $config) && is_string($config['description'])) {
-                    $item['description'] = $config['description'];
-                    $changed = true;
-                }
-                if ((string) ($item['type'] ?? '') !== $subjectType) {
-                    $item['type'] = $subjectType;
-                    $changed = true;
-                }
-                break;
-            }
-            unset($item);
+                unset($item);
 
-            if ($changed) {
-                $parentConfig['tree'] = $tree;
-                $parentConfig['treeHash'] = hash('sha256', json_encode($tree));
-                $parentConfig['updatedAt'] = date('c');
-            }
+                if ($changed) {
+                    $parentConfig['tree'] = $tree;
+                    $parentConfig['treeHash'] = hash('sha256', json_encode($tree));
+                    $parentConfig['updatedAt'] = date('c');
+                }
 
-            return ['config' => $parentConfig, 'error' => null];
-        }
-    );
+                return ['config' => $parentConfig, 'error' => null];
+            }
+        );
+        return ($result['error'] ?? null) === null;
+    } catch (Throwable) {
+        return false;
+    }
 }

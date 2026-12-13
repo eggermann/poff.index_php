@@ -2,34 +2,19 @@
 
 trait PoffConfigLayoutCollectionHelpers
 {
-    private static function findInheritedLayoutDir(string $dir, string $localLayoutDir): ?array
+    private static function findInheritedLayoutDir(array $directories, string $localLayoutDir): ?array
     {
         $cwd = realpath(getcwd() ?: '.');
-        $current = realpath($dir);
-        if ($current === false) {
-            return null;
-        }
-
         $localLayoutRealpath = realpath($localLayoutDir) ?: $localLayoutDir;
 
-        while ($current !== false) {
+        foreach ($directories as $current) {
             $candidate = $current . DIRECTORY_SEPARATOR . self::DEFAULT_LAYOUT_FOLDER;
-            if ($candidate !== $localLayoutRealpath && is_dir($candidate)) {
+            if ($candidate !== $localLayoutRealpath && is_dir($candidate) && self::isSafeLayoutDirectory($candidate)) {
                 return [
                     'absolute' => $candidate,
                     'relative' => self::relativePathFromBase($candidate, $cwd ?: $current),
                 ];
             }
-
-            if ($cwd && $current === $cwd) {
-                break;
-            }
-
-            $parent = dirname($current);
-            if ($parent === $current) {
-                break;
-            }
-            $current = realpath($parent);
         }
 
         return null;
@@ -77,8 +62,16 @@ trait PoffConfigLayoutCollectionHelpers
 
         $currentLayoutDir = realpath($section === 'works' ? self::folderLayoutDir($dir) : $dir);
         $choices = [];
+        $directories = new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS);
+        $nodeBoundedDirectories = new RecursiveCallbackFilterIterator(
+            $directories,
+            static fn(SplFileInfo $entry): bool => !$entry->isLink()
+                && (!$entry->isDir()
+                    || $entry->getPathname() === $root
+                    || !PoffFilesystemPathPolicy::hasNodeBoundaryMarker($entry->getPathname()))
+        );
         $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+            $nodeBoundedDirectories,
             RecursiveIteratorIterator::SELF_FIRST,
             RecursiveIteratorIterator::CATCH_GET_CHILD
         );
@@ -179,7 +172,7 @@ trait PoffConfigLayoutCollectionHelpers
                 return false;
             }
             $cursor .= DIRECTORY_SEPARATOR . $segment;
-            if (is_link($cursor)) {
+            if (is_link($cursor) || PoffFilesystemPathPolicy::hasNodeBoundaryMarker($cursor)) {
                 return false;
             }
         }
@@ -189,42 +182,43 @@ trait PoffConfigLayoutCollectionHelpers
     private static function layoutCollectionRoot(string $dir): ?string
     {
         $current = realpath($dir);
-        $cwd = realpath(getcwd() ?: '.');
         if ($current === false) {
             return null;
         }
 
-        if ($cwd !== false) {
-            $pagesRoot = $cwd . DIRECTORY_SEPARATOR . 'pages';
-            if (str_starts_with($current, $pagesRoot . DIRECTORY_SEPARATOR)) {
-                $relative = substr($current, strlen($pagesRoot) + 1);
-                $parts = explode(DIRECTORY_SEPARATOR, $relative);
-                if (($parts[0] ?? '') !== '') {
-                    return $pagesRoot . DIRECTORY_SEPARATOR . $parts[0];
-                }
-            }
+        return self::presentationNodeRoot($current) ?? $current;
+    }
 
-            $testsRoot = $cwd . DIRECTORY_SEPARATOR . 'tests' . DIRECTORY_SEPARATOR . 'poff-tests';
-            if ($current === $testsRoot || str_starts_with($current, $testsRoot . DIRECTORY_SEPARATOR)) {
-                return $testsRoot;
+    private static function presentationNodeRoot(string $directory): ?string
+    {
+        $cwd = realpath(getcwd() ?: '.');
+        $configured = defined('POFF_BASE_DIR') && is_string(POFF_BASE_DIR)
+            ? trim(POFF_BASE_DIR)
+            : '';
+        $operatorRoot = $configured !== '' ? realpath($configured) : false;
+        $boundary = null;
+        if (is_string($operatorRoot) && is_dir($operatorRoot)
+            && ($directory === $operatorRoot || str_starts_with($directory, rtrim($operatorRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR))) {
+            $boundary = $operatorRoot;
+        } elseif ($cwd !== false) {
+            $pagesRoot = $cwd . DIRECTORY_SEPARATOR . 'pages';
+            if (str_starts_with($directory, $pagesRoot . DIRECTORY_SEPARATOR)) {
+                $relative = substr($directory, strlen($pagesRoot) + 1);
+                $boundary = $pagesRoot . DIRECTORY_SEPARATOR . explode(DIRECTORY_SEPARATOR, $relative, 2)[0];
             }
         }
 
-        $cursor = $current;
-        while ($cursor !== false) {
-            foreach (['.poff-auth.php', 'auth.config.php'] as $authConfig) {
-                if (is_file($cursor . DIRECTORY_SEPARATOR . $authConfig)) {
-                    return $cursor;
-                }
+        for ($cursor = $directory; ; $cursor = $parent) {
+            if ($cursor === $boundary || PoffFilesystemPathPolicy::hasNodeBoundaryMarker($cursor)) {
+                return $cursor;
             }
             $parent = dirname($cursor);
-            if ($parent === $cursor || ($cwd !== false && $cursor === $cwd)) {
+            if ($parent === $cursor || ($boundary === null && $cursor === $cwd)) {
                 break;
             }
-            $cursor = realpath($parent);
         }
 
-        return $current;
+        return null;
     }
 
     private static function readOptionalLayoutFile(string $layoutDir, string $file): ?string

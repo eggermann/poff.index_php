@@ -93,7 +93,7 @@ export function renderUploadSectionHtml({ isFileTarget, isEmptyFolder, externalO
                     <div class="edit-poff-takeover" id="editPoffTakeoverWrap" hidden>
                         <div class="edit-poff-social-note">
                             <strong>Add work from another Pageoff page</strong>
-                            <span>Paste its public work or collection URL. It appears here as an <b>External work</b>, while source creator keeps files and layout.</span>
+                            <span>Paste its public work or collection URL. It appears here as an <b>External work</b>, while source creator keeps files and layout. Use HTTPS when available: HTTP exports can be changed in transit. Imported Node IDs and Work details are unverified; HTTPS reconnect checks the Node ID only, not who owns the Work.</span>
                         </div>
                         <div>
                             <label class="edit-label" for="edit-poff-url">Remote Poff work URL</label>
@@ -107,8 +107,16 @@ export function renderUploadSectionHtml({ isFileTarget, isEmptyFolder, externalO
                             <div class="edit-poff-primary-modes">
                                 <label class="edit-poff-mode">
                                     <input type="radio" name="poff_takeover_mode" value="follow" checked>
-                                    <span><strong>External work · live</strong><small>Show it on this page. Source files and template stay remote; source changes appear here.</small></span>
+                                    <span><strong>Follow external works</strong><small>Add the Folder’s direct Work links here. The source keeps its files and layout; re-import to refresh the list.</small></span>
                                     <em>Recommended</em>
+                                </label>
+                                <label class="edit-poff-mode">
+                                    <input type="radio" name="poff_takeover_mode" value="mount">
+                                    <span><strong>Mount this Work</strong><small>Add one stable Work reference here. Folder children are not mounted; the source keeps its files and layout.</small></span>
+                                </label>
+                                <label class="edit-poff-mode">
+                                    <input type="radio" name="poff_takeover_mode" value="mount-node">
+                                    <span><strong>Mount this Node</strong><small>Add a link to the source Node. This does not connect, trust, or grant access to it.</small></span>
                                 </label>
                                 <label class="edit-poff-mode">
                                     <input type="radio" name="poff_takeover_mode" value="copy">
@@ -226,7 +234,11 @@ export function bindUploadDialog({
             const takeoverMode = poffModeEls.find((input) => input.checked)?.value || 'copy';
             const destination = poffDestinationEl?.value?.trim() || 'new local folder';
             uploadSummaryEl.textContent = sourceUrl
-                ? (takeoverMode === 'copy'
+                ? (takeoverMode === 'mount'
+                    ? `Mount one Work from ${poffNodeLabel()}; its identity stays with the source Node.`
+                    : takeoverMode === 'mount-node'
+                    ? `Add a link to ${poffNodeLabel()}; no trust or access is granted.`
+                    : takeoverMode === 'copy'
                     ? `${poffNodeLabel()} → ${destination} → player or converter when needed.`
                     : `External work: ${poffNodeLabel()} → shown on this page. Source stays remote and updates live.`)
                 : 'Paste a public Poff work URL.';
@@ -304,7 +316,13 @@ export function bindUploadDialog({
                     : mode === 'url'
                         ? (externalOnly ? 'Submit for review' : 'Add link')
                     : mode === 'poff'
-                        ? (takeoverMode === 'copy' ? 'Create local copy' : 'Add external work')
+                        ? (takeoverMode === 'copy'
+                            ? 'Create local copy'
+                            : takeoverMode === 'mount-node'
+                                ? 'Mount Node'
+                                : takeoverMode === 'mount'
+                                    ? 'Mount Work'
+                                    : 'Follow works')
                     : 'Upload';
         }
         if (poffCopyOptionsEl) {

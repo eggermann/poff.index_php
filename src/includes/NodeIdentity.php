@@ -79,6 +79,18 @@ final class PoffNodeIdentity
 
     public static function rotate(string $rootDir): array
     {
+        if (!class_exists('PoffConfig', false)) {
+            require_once __DIR__ . '/PoffConfig.php';
+        }
+
+        return PoffConfig::withNodeMutationLock(
+            $rootDir,
+            static fn(): array => self::rotateWithIdentityLock($rootDir)
+        );
+    }
+
+    private static function rotateWithIdentityLock(string $rootDir): array
+    {
         $resolvedRoot = realpath($rootDir);
         if (!is_string($resolvedRoot) || $resolvedRoot === '' || !is_dir($resolvedRoot)) {
             throw new RuntimeException('PageOff node root is not an existing directory.');
@@ -143,7 +155,12 @@ final class PoffNodeIdentity
 
         try {
             $json = json_encode($identity, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            if (!is_string($json) || file_put_contents($temporaryPath, $json . "\n") === false) {
+            $contents = is_string($json) ? $json . "\n" : '';
+            $writer = $GLOBALS['__poff_node_identity_writer'] ?? null;
+            $written = is_callable($writer)
+                ? $writer($temporaryPath, $contents)
+                : @file_put_contents($temporaryPath, $contents);
+            if (!is_string($json) || !is_int($written) || $written !== strlen($contents)) {
                 throw new RuntimeException('Could not write PageOff node identity file.');
             }
             if (!rename($temporaryPath, $identityPath)) {

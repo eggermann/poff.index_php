@@ -27,6 +27,26 @@ if ($payloadRaw !== '') {
                 'ok' => (bool) ($mockResponse['ok'] ?? true),
                 'status' => (int) ($mockResponse['status'] ?? 200),
                 'statusLine' => (string) ($mockResponse['statusLine'] ?? 'HTTP/1.1 200 OK'),
+                'body' => isset($mockResponse['repeatBodyBytes'])
+                    ? str_repeat('x', min(20000000, max(0, (int) $mockResponse['repeatBodyBytes'])))
+                    : (string) ($mockResponse['body'] ?? ''),
+            ];
+        };
+        $GLOBALS['__poff_public_http_get'] = $GLOBALS['__poff_prompt_http_get'];
+    }
+    if (is_array($payload) && isset($payload['mockResponsesByUrl']) && is_array($payload['mockResponsesByUrl'])) {
+        $mockResponsesByUrl = $payload['mockResponsesByUrl'];
+        $GLOBALS['__poff_render_remote_requests'] = [];
+        $GLOBALS['__poff_prompt_http_get'] = static function (string $url, array $headers = []) use ($mockResponsesByUrl): array {
+            $GLOBALS['__poff_render_remote_requests'][] = $url;
+            $mockResponse = $mockResponsesByUrl[$url] ?? null;
+            if (!is_array($mockResponse)) {
+                return ['ok' => false, 'status' => 404, 'statusLine' => 'HTTP/1.1 404 Not Found', 'body' => ''];
+            }
+            return [
+                'ok' => (bool) ($mockResponse['ok'] ?? true),
+                'status' => (int) ($mockResponse['status'] ?? 200),
+                'statusLine' => (string) ($mockResponse['statusLine'] ?? 'HTTP/1.1 200 OK'),
                 'body' => (string) ($mockResponse['body'] ?? ''),
             ];
         };
@@ -57,4 +77,13 @@ if (($payload['mode'] ?? '') === 'snapshot') {
 
 ob_start();
 renderViewer($baseDir, $relativePath);
-echo ob_get_clean();
+$rendered = ob_get_clean();
+if (($payload['includeStatus'] ?? false) === true) {
+    echo json_encode([
+        'status' => http_response_code() ?: 200,
+        'body' => $rendered,
+        'requests' => $GLOBALS['__poff_render_remote_requests'] ?? [],
+    ], JSON_UNESCAPED_SLASHES);
+    return;
+}
+echo $rendered;

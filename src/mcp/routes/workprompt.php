@@ -14,17 +14,17 @@ function handleWorkPrompt(array $opts): array
     }
 
     if ($targetFile === '') {
-        mcpJsonError('Missing file parameter (?file=relative/path)', ['route' => 'workprompt']);
+        throw new McpRouteFailure('Missing file parameter (?file=relative/path)', ['route' => 'workprompt']);
     }
     $absPath = mcpResolveFileInsideRoot($rootDir, $targetFile);
     if ($absPath === null) {
-        mcpJsonError('File not found or outside workspace', ['route' => 'workprompt', 'file' => $targetFile]);
+        throw new McpRouteFailure('File not found or outside workspace', ['route' => 'workprompt', 'file' => $targetFile]);
+    }
+    $targetSnapshot = mcpFileMutationTargetSnapshot($rootDir, (string) $targetFile);
+    if (!is_array($targetSnapshot)) {
+        throw new McpRouteFailure('File target changed or could not be verified.', ['route' => 'workprompt', 'file' => $targetFile], 409);
     }
 
-    $fileConfig = null;
-    if (class_exists('PoffConfig')) {
-        $fileConfig = PoffConfig::ensureFileConfig(dirname($absPath), basename($absPath));
-    }
     $kind = class_exists('MediaType') ? MediaType::classifyExtension($absPath) : 'other';
     $mime = class_exists('MediaType') ? MediaType::detectMimeType($absPath, basename($absPath)) : null;
     $model = class_exists('Worktype') ? Worktype::definition($kind, $mime) : ['type' => $kind];
@@ -35,30 +35,131 @@ function handleWorkPrompt(array $opts): array
     $configPath = class_exists('PoffConfig')
         ? PoffConfig::fileConfigPath(dirname($absPath), basename($absPath))
         : null;
+    $fileConfig = null;
     if ($configPath) {
-        $currentConfig = $fileConfig ?? [];
-        $existingWork = isset($currentConfig['work']) && is_array($currentConfig['work']) ? $currentConfig['work'] : [];
-        $mergedWork = array_merge($model, $existingWork);
-        $mergedWork['layout'] = PoffConfig::persistLayoutFiles(
-            dirname($absPath),
-            basename($absPath),
-            [
-                'name' => 'filesystem-layout',
-                'engine' => 'lightncandy',
-                'section' => 'work',
-                'model' => $model,
-                'template' => $template,
-                'stylePrompt' => $stylePrompt,
-            ],
-            'work'
-        );
-        $currentConfig['work'] = $mergedWork;
-        $currentConfig['updatedAt'] = date('c');
-        $writeError = mcpWriteJsonFile($configPath, $currentConfig);
-        if ($writeError !== null) {
-            mcpJsonError($writeError, ['route' => 'workprompt', 'file' => $targetFile], 500);
+        try {
+            $writeState = PoffConfig::withNodeMutationLock($rootDir, static function () use (
+                $rootDir,
+                $targetFile,
+                $targetSnapshot,
+                $model,
+                $template,
+                $stylePrompt
+            ): array {
+                $currentAccess = mcpEditorAccessState($rootDir, (string) $targetFile);
+                if (!$currentAccess['allowed']) {
+                    return ['access' => $currentAccess];
+                }
+                if (!mcpFileMutationTargetMatchesSnapshot($rootDir, (string) $targetFile, $targetSnapshot)) {
+                    return ['error' => 'File Work moved or changed before its layout could be saved.', 'status' => 409];
+                }
+
+                $currentPath = mcpResolveFileInsideRoot($rootDir, (string) $targetFile);
+                if (!is_string($currentPath)) {
+                    return ['error' => 'File not found or outside workspace.', 'status' => 409];
+                }
+                $targetDir = dirname($currentPath);
+                $fileName = basename($currentPath);
+                $workId = trim((string) ($targetSnapshot['workId'] ?? ''));
+                if ($workId === '') {
+                    $currentConfig = PoffConfig::ensureFileConfig($targetDir, $fileName);
+                    $workId = trim((string) ($currentConfig['id'] ?? ''));
+                }
+                if ($workId === '') {
+                    return ['error' => 'Could not establish a stable File Work identity before saving.', 'status' => 503];
+                }
+                $layoutDir = PoffConfig::fileLayoutDir($targetDir, $fileName);
+                $layoutSnapshot = PoffConfig::snapshotManagedLayoutDirectories([$layoutDir]);
+                if ($layoutSnapshot === false) {
+                    return ['error' => 'Could not safely snapshot the current layout before saving.', 'status' => 500];
+                }
+                $transactionId = PoffLayoutMutationRecovery::begin(
+                    $rootDir,
+                    $layoutSnapshot,
+                    PoffConfig::fileConfigPath($targetDir, $fileName),
+                    $workId
+                );
+                if ($transactionId === '') {
+                    return ['error' => 'Could not safely prepare layout recovery before saving.', 'status' => 500];
+                }
+                try {
+                    $layout = PoffConfig::persistLayoutFiles(
+                        $targetDir,
+                        $fileName,
+                        [
+                            'name' => 'filesystem-layout',
+                            'engine' => 'lightncandy',
+                            'section' => 'work',
+                            'model' => $model,
+                            'template' => $template,
+                            'stylePrompt' => $stylePrompt,
+                        ],
+                        'work'
+                    );
+                    $update = PoffConfig::updateFileConfig(
+                        $targetDir,
+                        $fileName,
+                        static function (array $currentConfig) use ($model, $layout): array {
+                            $existingWork = is_array($currentConfig['work'] ?? null) ? $currentConfig['work'] : [];
+                            $mergedWork = array_merge($model, $existingWork);
+                            $mergedWork['layout'] = $layout;
+                            $currentConfig['work'] = $mergedWork;
+                            $currentConfig['updatedAt'] = date('c');
+                            return ['config' => $currentConfig];
+                        },
+                        $transactionId === null
+                            ? null
+                            : static fn(string $configPath, array $updatedConfig): bool => PoffLayoutMutationRecovery::markCommitting(
+                                $rootDir,
+                                $transactionId,
+                                $configPath,
+                                $updatedConfig
+                            )
+                    );
+                } catch (Throwable $error) {
+                    $restored = $transactionId === null
+                        ? PoffConfig::restoreManagedLayoutDirectories($layoutSnapshot)
+                        : PoffLayoutMutationRecovery::recover($rootDir);
+                    return [
+                        'error' => $restored
+                            ? $error->getMessage()
+                            : $error->getMessage() . ' Layout rollback was incomplete.',
+                        'status' => 500,
+                    ];
+                }
+                if (is_string($update['error'] ?? null)) {
+                    $restored = $transactionId === null
+                        ? PoffConfig::restoreManagedLayoutDirectories($layoutSnapshot)
+                        : PoffLayoutMutationRecovery::recover($rootDir);
+                    return [
+                        'error' => $restored
+                            ? (string) $update['error']
+                            : (string) $update['error'] . ' Layout rollback was incomplete.',
+                        'status' => 500,
+                    ];
+                }
+                if (is_string($transactionId)
+                    && !PoffLayoutMutationRecovery::complete($rootDir, $transactionId)
+                    && !PoffLayoutMutationRecovery::recover($rootDir)) {
+                    return [
+                        'error' => 'Layout and Work were saved, but recovery journal cleanup failed. Retry after inspecting Node recovery status.',
+                        'status' => 500,
+                        'saved' => true,
+                    ];
+                }
+
+                return ['config' => $update['config'] ?? null];
+            });
+        } catch (Throwable) {
+            throw new McpRouteFailure('Could not lock or save the file Work layout.', ['route' => 'workprompt', 'file' => $targetFile], 500);
         }
-        $fileConfig = PoffConfig::hydrateConfigLayout($currentConfig, dirname($absPath), basename($absPath));
+        if (is_array($writeState['access'] ?? null) && !$writeState['access']['allowed']) {
+            return array_merge(['route' => 'workprompt', 'file' => $targetFile], $writeState['access']);
+        }
+        if (is_string($writeState['error'] ?? null)) {
+            throw new McpRouteFailure((string) $writeState['error'], ['route' => 'workprompt', 'file' => $targetFile], (int) ($writeState['status'] ?? 500));
+        }
+        $fileConfig = is_array($writeState['config'] ?? null) ? $writeState['config'] : null;
     }
 
     return [

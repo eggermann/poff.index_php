@@ -369,7 +369,7 @@ trait ConverterRemote
                 'SNI_enabled' => true,
             ],
         ]);
-        $response = self::readHttpResponse($url, $context, $maxResponseBytes);
+        $response = self::readHttpResponse($url, $context, $maxResponseBytes, max(1, $timeoutSeconds));
         return [
             'ok' => !$response['tooLarge'] && $response['body'] !== false && $response['status'] >= 200 && $response['status'] < 300,
             'status' => $response['status'],
@@ -569,8 +569,9 @@ trait ConverterRemote
         );
     }
 
-    private static function readHttpResponse(string $url, $context, int $maxBytes): array
+    private static function readHttpResponse(string $url, $context, int $maxBytes, float $timeoutSeconds): array
     {
+        $deadline = microtime(true) + max(0.001, $timeoutSeconds);
         $stream = @fopen($url, 'rb', false, $context);
         if ($stream === false) {
             return ['body' => false, 'status' => 0, 'tooLarge' => false];
@@ -588,9 +589,22 @@ trait ConverterRemote
 
         $body = '';
         while (!feof($stream)) {
+            if (!self::setRemainingStreamTimeout($stream, $deadline)) {
+                fclose($stream);
+                return ['body' => false, 'status' => self::statusFromHeaders($headers), 'tooLarge' => false];
+            }
             $remaining = $maxBytes + 1 - strlen($body);
             $chunk = fread($stream, min(8192, $remaining));
             if ($chunk === false) {
+                fclose($stream);
+                return ['body' => false, 'status' => self::statusFromHeaders($headers), 'tooLarge' => false];
+            }
+            $streamMetadata = stream_get_meta_data($stream);
+            if (($streamMetadata['timed_out'] ?? false) || microtime(true) >= $deadline) {
+                fclose($stream);
+                return ['body' => false, 'status' => self::statusFromHeaders($headers), 'tooLarge' => false];
+            }
+            if ($chunk === '' && !feof($stream)) {
                 fclose($stream);
                 return ['body' => false, 'status' => self::statusFromHeaders($headers), 'tooLarge' => false];
             }
@@ -602,6 +616,21 @@ trait ConverterRemote
         }
         fclose($stream);
         return ['body' => $body, 'status' => self::statusFromHeaders($headers), 'tooLarge' => false];
+    }
+
+    private static function setRemainingStreamTimeout(mixed $stream, float $deadline): bool
+    {
+        $remaining = $deadline - microtime(true);
+        if (!is_resource($stream) || $remaining <= 0) {
+            return false;
+        }
+        $seconds = (int) floor($remaining);
+        $microseconds = (int) ceil(($remaining - $seconds) * 1000000);
+        if ($microseconds >= 1000000) {
+            $seconds++;
+            $microseconds = 0;
+        }
+        return @stream_set_timeout($stream, $seconds, $microseconds);
     }
 
     private static function remoteEndpointOrigin(string $url): string

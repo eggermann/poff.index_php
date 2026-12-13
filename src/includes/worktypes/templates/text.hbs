@@ -1,5 +1,6 @@
 {{#if showInlineTextPreview}}
 <pre class="min-h-screen w-full overflow-auto whitespace-pre-wrap break-words rounded-md bg-slate-950 p-4 text-sm text-slate-100">{{textContent}}</pre>
+{{#if textPreviewTruncated}}<p role="status">Preview shows the first 2 MiB. Open the original file to read the rest.</p>{{/if}}
 {{else}}
 <iframe class="min-h-screen w-full rounded-md bg-slate-300" src="{{srcUrl}}" title="{{title}}"></iframe>
 {{/if}}

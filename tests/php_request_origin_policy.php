@@ -22,6 +22,13 @@ $cases = [
         'HTTP_HOST' => 'node.example:443',
         'HTTP_ORIGIN' => 'https://node.example',
     ]),
+    'same_origin_tls_proxy_request_scheme' => originPolicyCase([
+        'REQUEST_METHOD' => 'POST',
+        'REQUEST_SCHEME' => 'https',
+        'SERVER_PORT' => '8080',
+        'HTTP_HOST' => 'node.example',
+        'HTTP_ORIGIN' => 'https://node.example',
+    ]),
     'same_site_sibling_origin' => originPolicyCase([
         'REQUEST_METHOD' => 'POST',
         'HTTPS' => 'on',

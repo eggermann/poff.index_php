@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/edit-mode.php';
+require_once __DIR__ . '/../includes/Core/FilesystemPathPolicy.php';
+require_once __DIR__ . '/../includes/Core/JsonRequestLimit.php';
+require_once __DIR__ . '/../includes/Core/JsonResponseLimit.php';
 
 if (!defined('MCP_JSON_MAX_RESPONSE_BYTES')) {
     define('MCP_JSON_MAX_RESPONSE_BYTES', 33554432);
@@ -16,8 +19,17 @@ if (!defined('MCP_FILE_TREE_MAX_DEPTH')) {
 if (!defined('MCP_FILE_TREE_MAX_DIRECTORY_ENTRIES')) {
     define('MCP_FILE_TREE_MAX_DIRECTORY_ENTRIES', 5000);
 }
+if (!defined('MCP_FILE_TREE_MAX_METADATA_BYTES')) {
+    define('MCP_FILE_TREE_MAX_METADATA_BYTES', 16777216);
+}
 if (!defined('MCP_CONFIG_MAX_BYTES')) {
     define('MCP_CONFIG_MAX_BYTES', 8388608);
+}
+if (!defined('MCP_JSON_MAX_REQUEST_NODES')) {
+    define('MCP_JSON_MAX_REQUEST_NODES', PoffJsonRequestLimit::MAX_NODES);
+}
+if (!defined('MCP_JSON_MAX_REQUEST_DEPTH')) {
+    define('MCP_JSON_MAX_REQUEST_DEPTH', PoffJsonRequestLimit::MAX_DEPTH);
 }
 
 function mcpPoffDirOverride(): ?string
@@ -63,6 +75,27 @@ function mcpRouteDest(): string
     return mcpQueryString('dest', '') ?? '';
 }
 
+function mcpRequestNodeUrl(): string
+{
+    $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
+    $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '/index.php');
+    return $host !== '' ? $scheme . '://' . $host . $script : $script;
+}
+
+function mcpRequestExportBaseUrl(): string
+{
+    $https = ($_SERVER['HTTPS'] ?? '') === 'on' || (string) ($_SERVER['SERVER_PORT'] ?? '') === '443';
+    $scheme = $https ? 'https' : 'http';
+    $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    $scriptName = trim((string) ($_SERVER['SCRIPT_NAME'] ?? '/index.php'));
+    if ($host === '') {
+        return $scriptName !== '' ? $scriptName : '/index.php';
+    }
+
+    return $scheme . '://' . $host . ($scriptName !== '' ? $scriptName : '/index.php');
+}
+
 function mcpApplyEditorAuthTokenFromEnvironment(): bool
 {
     if (PHP_SAPI !== 'cli') {
@@ -85,6 +118,7 @@ function mcpHttpRouteMethodPolicy(string $route, string $method): array
         'create',
         'prompt-template',
         'reconnect-node',
+        'remote-reference-status',
         'import-remote',
         'remote-work-presentation',
         'convert',
@@ -156,7 +190,12 @@ function mcpCreateArgs(string $rootDir, array $input): array
 
 function mcpBuildFileTree(string $dir, string $base, ?array &$budget = null, int $depth = 0): array
 {
-    $budget ??= ['entries' => 0];
+    $budget ??= [];
+    $budget += [
+        'entries' => 0,
+        'metadataBytes' => 0,
+        'maxMetadataBytes' => MCP_FILE_TREE_MAX_METADATA_BYTES,
+    ];
     if ($depth > MCP_FILE_TREE_MAX_DEPTH) {
         throw new LengthException('File tree exceeds the safe depth limit.');
     }
@@ -209,8 +248,16 @@ function mcpBuildFileTree(string $dir, string $base, ?array &$budget = null, int
             continue;
         }
         $relPath = ltrim(substr($fullPath, strlen($baseReal)), DIRECTORY_SEPARATOR);
+        $metadataBytes = strlen($entry) + strlen($relPath);
+        if ($metadataBytes > $budget['maxMetadataBytes'] - $budget['metadataBytes']) {
+            throw new LengthException('File tree exceeds the safe metadata byte limit.');
+        }
+        $budget['metadataBytes'] += $metadataBytes;
 
         if (is_dir($fullPath)) {
+            if (PoffFilesystemPathPolicy::hasNodeBoundaryMarker($fullPath)) {
+                continue;
+            }
             $items[] = [
                 'type' => 'directory',
                 'name' => $entry,
@@ -321,9 +368,18 @@ function mcpReadJsonFileBounded(string $path, int $maxBytes): ?array
     return is_array($decoded) ? $decoded : null;
 }
 
-function mcpJsonError(string $msg, array $extra = [], int $status = 400): void
+/** A route failure that an adapter can report without ending its process. */
+final class McpRouteFailure extends RuntimeException
 {
-    mcpJsonResponse(array_merge(['error' => $msg], $extra), $status);
+    public function __construct(string $message, private array $details, public int $status = 400)
+    {
+        parent::__construct($message);
+    }
+
+    public function payload(): array
+    {
+        return array_merge(['error' => $this->getMessage()], $this->details);
+    }
 }
 
 function mcpWriteJsonFile(string $path, array $data): ?string
@@ -364,6 +420,17 @@ function mcpWriteJsonFile(string $path, array $data): ?string
 
 function mcpJsonResponse(array $payload, int $status = 200): void
 {
+    $fitsResponseLimit = mcpJsonResponsePreflightFits($payload, MCP_JSON_MAX_RESPONSE_BYTES);
+    if ($fitsResponseLimit === false) {
+        http_response_code(413);
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Response exceeds the allowed size.',
+            'maxBytes' => MCP_JSON_MAX_RESPONSE_BYTES,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+
     $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     if ($json === false) {
         http_response_code(500);
@@ -389,6 +456,15 @@ function mcpJsonResponse(array $payload, int $status = 200): void
     exit;
 }
 
+/**
+ * Count JSON-native response bytes without building the encoded response.
+ * Null means the value needs json_encode() to determine its behavior.
+ */
+function mcpJsonResponsePreflightFits(mixed $value, int $maxBytes): ?bool
+{
+    return PoffJsonResponseLimit::fits($value, $maxBytes);
+}
+
 function mcpQueryString(string $key, ?string $default = ''): ?string
 {
     if (!array_key_exists($key, $_GET)) {
@@ -402,6 +478,9 @@ function mcpDecodeRequestData(string $raw, array $post, int $maxBytes): array
     if (strlen($raw) > max(0, $maxBytes)) {
         return ['__poffRequestTooLarge' => true];
     }
+    if ($raw !== '' && mcpJsonRequestExceedsStructureLimit($raw)) {
+        return ['__poffRequestTooComplex' => true];
+    }
     $data = $raw !== '' ? json_decode($raw, true) : [];
     if (!is_array($data) || $data === []) {
         $data = $post;
@@ -414,8 +493,20 @@ function mcpRequireRequestDataWithinLimit(array $data): array
     if (($data['__poffRequestTooLarge'] ?? false) === true) {
         mcpJsonResponse(['ok' => false, 'error' => 'Request body exceeds the allowed size.'], 413);
     }
+    if (($data['__poffRequestTooComplex'] ?? false) === true) {
+        mcpJsonResponse(['ok' => false, 'error' => 'Request body exceeds the allowed structure limit.'], 413);
+    }
 
     return $data;
+}
+
+/** Count JSON values and container depth before json_decode can expand them into PHP arrays. */
+function mcpJsonRequestExceedsStructureLimit(
+    string $json,
+    int $maxNodes = MCP_JSON_MAX_REQUEST_NODES,
+    int $maxDepth = MCP_JSON_MAX_REQUEST_DEPTH
+): bool {
+    return PoffJsonRequestLimit::exceedsStructureLimit($json, $maxNodes, $maxDepth);
 }
 
 function mcpReadRequestData(int $maxBytes = 33554432): array
@@ -432,14 +523,7 @@ function mcpReadRequestData(int $maxBytes = 33554432): array
 
 function mcpReadLimitedRequestData(int $maxBytes): array
 {
-    $maxBytes = max(0, $maxBytes);
-    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
-    if (!is_string($raw)) {
-        return [];
-    }
-    return mcpRequireRequestDataWithinLimit(
-        mcpDecodeRequestData($raw, is_array($_POST) ? $_POST : [], $maxBytes)
-    );
+    return mcpReadRequestData($maxBytes);
 }
 
 function mcpResolvePathInsideRoot(string $rootDir, string $relativePath): ?string
@@ -449,7 +533,8 @@ function mcpResolvePathInsideRoot(string $rootDir, string $relativePath): ?strin
         return null;
     }
     $trimmed = trim($relativePath, "/\\");
-    if (mcpPathHasSymlinkComponent($base, $trimmed)) {
+    if (mcpPathHasSymlinkComponent($base, $trimmed)
+        || PoffFilesystemPathPolicy::crossesNodeBoundary($base, $trimmed)) {
         return null;
     }
     $candidate = $trimmed === ''
@@ -467,27 +552,7 @@ function mcpResolvePathInsideRoot(string $rootDir, string $relativePath): ?strin
 
 function mcpPathHasSymlinkComponent(string $rootDir, string $relativePath): bool
 {
-    $base = realpath($rootDir);
-    if (!is_string($base) || !is_dir($base)) {
-        return true;
-    }
-
-    $normalized = str_replace('\\', '/', trim($relativePath, "/\\"));
-    $current = $base;
-    foreach (explode('/', $normalized) as $segment) {
-        if ($segment === '' || $segment === '.') {
-            continue;
-        }
-        if ($segment === '..') {
-            return true;
-        }
-        $current .= DIRECTORY_SEPARATOR . $segment;
-        if (is_link($current)) {
-            return true;
-        }
-    }
-
-    return false;
+    return PoffFilesystemPathPolicy::hasSymlinkComponent($rootDir, $relativePath);
 }
 
 function mcpResolveDirectoryInsideRoot(string $rootDir, string $relativePath): ?string
@@ -500,6 +565,77 @@ function mcpResolveFileInsideRoot(string $rootDir, string $relativePath): ?strin
 {
     $path = mcpResolvePathInsideRoot($rootDir, $relativePath);
     return $path !== null && is_file($path) ? $path : null;
+}
+
+function mcpFileMutationTargetSnapshot(string $rootDir, string $relativePath): ?array
+{
+    return mcpMutationTargetSnapshot($rootDir, $relativePath, 'file');
+}
+
+function mcpFileMutationTargetMatchesSnapshot(string $rootDir, string $relativePath, array $snapshot): bool
+{
+    return mcpMutationTargetMatchesSnapshot(mcpFileMutationTargetSnapshot($rootDir, $relativePath), $snapshot);
+}
+
+function mcpFolderMutationTargetSnapshot(string $rootDir, string $relativePath): ?array
+{
+    return mcpMutationTargetSnapshot($rootDir, $relativePath, 'folder');
+}
+
+function mcpFolderMutationTargetMatchesSnapshot(string $rootDir, string $relativePath, array $snapshot): bool
+{
+    return mcpMutationTargetMatchesSnapshot(mcpFolderMutationTargetSnapshot($rootDir, $relativePath), $snapshot);
+}
+
+function mcpMutationTargetSnapshot(string $rootDir, string $relativePath, string $type): ?array
+{
+    $path = mcpResolvePathInsideRoot($rootDir, $relativePath);
+    if ($path === null) {
+        return null;
+    }
+
+    $identity = PoffFilesystemPathPolicy::captureIdentity($path, $type);
+    if ($identity === null || $identity['path'] !== $path) {
+        return null;
+    }
+    if (!class_exists('PoffConfig')) {
+        return $type === 'file' ? $identity + ['workId' => ''] : null;
+    }
+
+    $root = realpath($rootDir);
+    if (!is_string($root) || !is_dir($root)) {
+        return null;
+    }
+
+    $directory = $type === 'file' ? dirname($path) : $path;
+    $fileName = $type === 'file' ? basename($path) : null;
+    $configPath = $fileName === null
+        ? PoffConfig::configPath($directory)
+        : PoffConfig::fileConfigPath($directory, $fileName);
+    $relativeConfigPath = PoffConfig::relativePathFromBase($configPath, $root);
+    if (mcpPathHasSymlinkComponent($root, $relativeConfigPath)) {
+        return null;
+    }
+    try {
+        $workId = PoffConfig::storedWorkId($directory, $fileName);
+    } catch (Throwable) {
+        return null;
+    }
+
+    return $identity + ['workId' => $workId];
+}
+
+function mcpMutationTargetMatchesSnapshot(?array $current, array $snapshot): bool
+{
+    if ($current === null
+        || $current['path'] !== ($snapshot['path'] ?? null)
+        || $current['device'] !== ($snapshot['device'] ?? null)
+        || $current['inode'] !== ($snapshot['inode'] ?? null)) {
+        return false;
+    }
+
+    $expectedWorkId = trim((string) ($snapshot['workId'] ?? ''));
+    return $expectedWorkId === '' || hash_equals($expectedWorkId, (string) ($current['workId'] ?? ''));
 }
 
 function mcpEditorAccessState(string $rootDir, ?string $path = null): array

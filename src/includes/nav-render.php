@@ -40,6 +40,35 @@ function cmsNavEntry(string $name, string $path, string $type, string $icon, arr
     return $entry;
 }
 
+function cmsNavExternalFolderUrl(array $item, array $addresses): string
+{
+    $resolvedUrl = class_exists('PoffRemoteNodeAddresses')
+        ? PoffRemoteNodeAddresses::workUrl($addresses, $item)
+        : '';
+    if ($resolvedUrl === '') {
+        $resolvedUrl = cmsConfiguredTreeLinkTarget($item);
+    }
+
+    $parts = parse_url(trim($resolvedUrl));
+    if (!is_array($parts)
+        || !in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+        || trim((string) ($parts['host'] ?? '')) === '') {
+        return '';
+    }
+
+    return $resolvedUrl;
+}
+
+function cmsNavFolderOpenUrl(array $item, array $addresses): string
+{
+    if (class_exists('PoffRemoteNodeAddresses')
+        && PoffRemoteNodeAddresses::workUrl($addresses, $item) !== '') {
+        return '';
+    }
+
+    return cmsNavExternalFolderUrl($item, $addresses);
+}
+
 function cmsNavCopyPasteAttr(string $text): string
 {
     $escaped = htmlspecialchars($text);
@@ -176,8 +205,23 @@ function cmsNavRenderItem(array $item, bool $editMode, bool $isFile, string $bas
 {
     $isHidden = !empty($item['hidden']);
     $isPendingApproval = !empty($item['pendingApproval']);
-    $isApprovedExternal = !empty($item['approvedExternal']);
+    $isApprovedExternal = !empty($item['approvedExternal']) || !empty($item['externalWork']) || !empty($item['externalNode']);
+    $isRemoteReference = (!empty($item['externalWork']) || !empty($item['externalNode']))
+        && cmsResolvePhysicalTarget($baseDir, (string) ($item['path'] ?? '')) === null;
+    $isDirectLocalTreeEntry = ($item['_directLocalTreeEntry'] ?? false) === true;
+    $resolvedRemoteReference = $isRemoteReference && !$isDirectLocalTreeEntry && function_exists('cmsResolveConfiguredRemoteTreeReference')
+        ? cmsResolveConfiguredRemoteTreeReference($baseDir, (string) ($item['path'] ?? ''))
+        : null;
+    $canChangeRemoteReference = !$isRemoteReference
+        || $isDirectLocalTreeEntry
+        || (is_array($resolvedRemoteReference) && ($resolvedRemoteReference['directEdge'] ?? false) === true);
     $remoteNodeId = (string) ($item['remoteNodeId'] ?? '');
+    $remoteWorkId = trim((string) ($item['remoteWorkId'] ?? ''));
+    $canCheckRemoteReference = $remoteNodeId !== ''
+        && (($item['externalNode'] ?? false) === true
+            || (class_exists('PoffConfig')
+                ? PoffConfig::normalizeWorkId($remoteWorkId) !== ''
+                : preg_match('/^poff_[a-z0-9._-]{1,120}$/iD', $remoteWorkId) === 1));
     $isConverter = cmsNavIsConverterItem($item, $isFile, $baseDir);
     $displayName = (string) ($item['title'] ?? $item['name']);
     $hiddenAttrs = $isHidden
@@ -197,6 +241,9 @@ function cmsNavRenderItem(array $item, bool $editMode, bool $isFile, string $bas
             $dataAttrs .= ' data-view-url="' . htmlspecialchars((string) $item['view_url']) . '"';
         }
     }
+    if (trim((string) ($item['externalFolderUrl'] ?? '')) !== '') {
+        $dataAttrs .= ' data-external-folder-url="' . htmlspecialchars((string) $item['externalFolderUrl']) . '"';
+    }
 
     return '<li class="' . cmsNavRowClass($isHidden && !$isPendingApproval) . '">'
         . '<a class="' . $navLinkClasses . '" href="' . htmlspecialchars($href) . '"' . $dataAttrs . ' title="' . htmlspecialchars((string) ($item['name'] ?? $displayName)) . '"' . $hiddenAttrs . '>'
@@ -204,10 +251,18 @@ function cmsNavRenderItem(array $item, bool $editMode, bool $isFile, string $bas
         . cmsNavActionGroup(
             $isPendingApproval ? cmsNavActionButton('Review', 'Review external link submission', 'nav-row-action-review', cmsNavIcon('pending'), ' data-nav-action="review-external" data-nav-path="' . htmlspecialchars($item['path']) . '"') : '',
             $editMode && !$isPendingApproval && $remoteNodeId !== '' ? cmsNavActionButton('Reconnect', 'Update the source node address', 'nav-row-action-reconnect', cmsNavIcon('move'), ' data-nav-action="reconnect-node" data-node-id="' . htmlspecialchars($remoteNodeId) . '"') : '',
+            $editMode && !$isPendingApproval && $canCheckRemoteReference ? cmsNavActionButton('Check', 'Check source Node and Work identity now', 'nav-row-action-check-reference', cmsNavIcon('show'), ' data-nav-action="check-reference" data-nav-path="' . htmlspecialchars((string) ($item['path'] ?? '')) . '"') : '',
             $editMode ? cmsNavActionButton('Copy', 'Copy + paste', 'nav-row-action-copy', cmsNavIcon('copy'), cmsNavCopyPasteAttr((string) ($item['copyText'] ?? $item['name']))) : '',
-            $editMode && !$isPendingApproval ? cmsNavActionButton('Move', 'Move or rename this work', 'nav-row-action-move', cmsNavIcon('move'), ' data-nav-action="move-target" data-nav-path="' . htmlspecialchars($item['path']) . '"') : '',
+            $editMode && !$isPendingApproval && $canChangeRemoteReference ? cmsNavActionButton('Move', 'Move or rename this work', 'nav-row-action-move', cmsNavIcon('move'), ' data-nav-action="move-target" data-nav-path="' . htmlspecialchars($item['path']) . '"') : '',
             $editMode && !$isPendingApproval ? cmsNavActionButton($isHidden ? 'Unhide' : 'Hide', $isHidden ? 'Unhide in sidebar' : 'Hide from sidebar', 'nav-row-action-toggle', $isHidden ? cmsNavIcon('show') : cmsNavIcon('hide'), ' data-nav-action="toggle-visibility" data-nav-path="' . htmlspecialchars($item['path']) . '" data-nav-hidden="' . ($isHidden ? '1' : '0') . '"') : '',
-            $editMode && !$isPendingApproval ? cmsNavActionButton('Delete', 'Delete item', 'nav-row-action-delete', cmsNavIcon('delete'), ' data-nav-action="delete-target" data-nav-path="' . htmlspecialchars($item['path']) . '"') : ''
+            $editMode && !$isPendingApproval && $canChangeRemoteReference ? cmsNavActionButton(
+                $isRemoteReference ? 'Unmount' : 'Delete',
+                $isRemoteReference ? 'Remove this local reference; the source Work stays unchanged' : 'Delete item',
+                'nav-row-action-delete',
+                cmsNavIcon('delete'),
+                ' data-nav-action="delete-target" data-nav-path="' . htmlspecialchars($item['path']) . '"'
+                    . ($isRemoteReference ? ' data-nav-unmount="1"' : '')
+            ) : ''
         )
         . '</li>';
 }
@@ -301,6 +356,7 @@ function cmsRenderNavListMarkup(array $context): string
                 continue;
             }
             $itemType = $item['type'] ?? 'file';
+            $item['_directLocalTreeEntry'] = true;
             $itemStoredPath = trim((string) ($item['path'] ?? $itemName), "/\\");
             $relativePath = $navFolder
                 ? rtrim($navFolder, "/\\") . '/' . ($itemStoredPath !== '' ? $itemStoredPath : $itemName)
@@ -311,10 +367,15 @@ function cmsRenderNavListMarkup(array $context): string
                 'pendingApproval' => $isPendingApproval,
                 'approvedExternal' => $isApprovedExternal,
                 'remoteNodeId' => $navEditorAuthenticated ? PoffNodeIdentity::normalizeId($item['remoteNodeId'] ?? null) : '',
+                'remoteWorkId' => $navEditorAuthenticated ? trim((string) ($item['remoteWorkId'] ?? '')) : '',
             ];
 
             if ($itemType === 'folder') {
-                $directories[] = cmsNavEntry($itemName, $relativePath, 'folder', $folderIcon, $item, null, $editQuery) + $entry;
+                $folderEntry = cmsNavEntry($itemName, $relativePath, 'folder', $folderIcon, $item, null, $editQuery);
+                if (!empty($item['externalWork']) || !empty($item['externalNode'])) {
+                    $folderEntry['externalFolderUrl'] = cmsNavFolderOpenUrl($item, $addresses);
+                }
+                $directories[] = $folderEntry + $entry;
             } else {
                 $fileEntry = cmsNavEntry($itemName, $relativePath, 'file', $fileIcon, $item, $relativePath, $editQuery);
                 if (PoffRemoteNodeAddresses::workUrl($addresses, $item) !== '') {

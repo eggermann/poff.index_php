@@ -16,8 +16,9 @@ function extractLinkFileUrl(string $filePath): ?string {
         return null;
     }
 
-    $content = @file_get_contents($filePath);
-    if (!$content) {
+    $maxBytes = 65536;
+    $content = cmsReadFilePrefix($filePath, $maxBytes);
+    if (!is_string($content) || strlen($content) > $maxBytes || $content === '') {
         return null;
     }
 
@@ -36,4 +37,28 @@ function extractLinkFileUrl(string $filePath): ?string {
             break;
     }
     return null;
+}
+
+/** Read a bounded prefix from one regular, non-symlink file. */
+function cmsReadFilePrefix(string $filePath, int $maxBytes): ?string
+{
+    if ($maxBytes < 0 || is_link($filePath)) {
+        return null;
+    }
+
+    $handle = @fopen($filePath, 'rb');
+    if (!is_resource($handle)) {
+        return null;
+    }
+
+    try {
+        $stat = fstat($handle);
+        if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+            return null;
+        }
+        $contents = stream_get_contents($handle, $maxBytes + 1);
+        return is_string($contents) ? $contents : null;
+    } finally {
+        fclose($handle);
+    }
 }

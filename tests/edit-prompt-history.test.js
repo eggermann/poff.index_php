@@ -66,7 +66,7 @@ module.exports = {
   return module.exports;
 }
 
-function loadPromptWorkflowHelpers() {
+function loadPromptWorkflowHelpers(overrides = {}) {
   const filePath = path.join(__dirname, '..', 'src/assets/js/edit/prompt/workflows.js');
   const source = fs.readFileSync(filePath, 'utf8')
     .replace(/^import .*;\r?\n/gm, '')
@@ -80,14 +80,63 @@ function loadPromptWorkflowHelpers() {
     require,
     __dirname: path.dirname(filePath),
     __filename: filePath,
+    window: {
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      confirm: () => true,
+    },
+    getLayoutState: () => ({}),
+    requestPromptTemplate: async () => ({ template: '' }),
+    requestPromptTemplateStream: async () => ({ template: '' }),
+    requestMcpRoute: async () => ({ allowed: false }),
+    confirmAndApplyPromptRelationshipProposals: async () => ({ status: 'none', message: '' }),
+    filterAllowedWork: (work) => work,
+    inferWorkChangesFromPrompt: () => null,
+    buildTemplateHistorySnapshot: () => ({}),
+    serializeHistoryForRequest: (history) => history,
+    readPromptEditorDraft: () => null,
+    summarizePromptError: () => ({}),
+    summarizePromptRequest: () => ({}),
+    summarizePromptResponse: () => ({}),
+    debugPromptLog: () => {},
+    materializeWorkFields: (work) => work,
+    buildPromptLayoutPayload: () => ({ layoutPayload: {} }),
+    separatePromptGeneratedScript: (_isLayoutTarget, script) => ({
+      editorScript: script,
+      saveScript: script,
+      requiresReview: false,
+    }),
+    appendStreamingChunk: () => {},
+    beginStreaming: () => {},
+    finishStreaming: () => {},
+    stopStreaming: () => {},
+    ...overrides,
   });
 
   vm.runInContext(`${source}
 module.exports = {
   buildPromptResetSavePayload,
+  reviewPromptCapabilityChange,
+  createPromptWindowWorkflows,
 };
 `, context);
 
+  return module.exports;
+}
+
+function loadPromptRelationshipHelpers() {
+  const filePath = path.join(__dirname, '..', 'src/assets/js/edit/prompt/relationships.js');
+  const source = fs.readFileSync(filePath, 'utf8')
+    .replace(/export function /g, 'function ')
+    .replace(/export async function /g, 'async function ');
+  const module = { exports: {} };
+  const context = vm.createContext({ module, exports: module.exports, URL });
+  vm.runInContext(`${source}
+module.exports = {
+  normalizePromptRelationshipProposals,
+  confirmAndApplyPromptRelationshipProposals,
+};
+`, context);
   return module.exports;
 }
 
@@ -274,7 +323,7 @@ describe('prompt history renderer', () => {
 });
 
 describe('prompt workflows', () => {
-  const { buildPromptResetSavePayload } = loadPromptWorkflowHelpers();
+  const { buildPromptResetSavePayload, reviewPromptCapabilityChange, createPromptWindowWorkflows } = loadPromptWorkflowHelpers();
 
   test('reset template save clears persisted prompt history', () => {
     expect(buildPromptResetSavePayload('folder/file.jpg', {
@@ -286,5 +335,206 @@ describe('prompt workflows', () => {
       },
       promptHistory: [],
     });
+  });
+
+  test('keeps AI-proposed capability changes behind explicit confirmation', () => {
+    const current = { capabilities: { converter: { type: 'converter', engine: 'imagemagick' } } };
+    const proposed = { capabilities: { converter: { type: 'converter', engine: 'trusted-php' } } };
+    const confirm = jest.fn(() => false);
+
+    const result = reviewPromptCapabilityChange(current, proposed, confirm);
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('trusted-php'));
+    expect(result).toEqual({
+      work: current,
+      changed: true,
+      approved: false,
+    });
+    expect(reviewPromptCapabilityChange(current, proposed, () => true)).toEqual({
+      work: proposed,
+      changed: true,
+      approved: true,
+    });
+    expect(reviewPromptCapabilityChange(current, { capabilities: current.capabilities }, confirm).changed).toBe(false);
+  });
+
+  test('saves ordinary Prompt edits while retaining capability settings when approval is declined', async () => {
+    const currentCapabilities = { converter: { type: 'converter', engine: 'imagemagick' } };
+    const config = {
+      id: 'work-a',
+      updatedAt: '2026-12-08T10:00:00Z',
+      work: { capabilities: currentCapabilities },
+    };
+    const response = {
+      template: '<div>Updated</div>',
+      work: { capabilities: { converter: { type: 'converter', engine: 'trusted-php' } } },
+    };
+    const requestPromptTemplate = jest.fn(async () => response);
+    const confirm = jest.fn(() => false);
+    const saveConfig = jest.fn(async () => {});
+    const state = { activePath: 'folder-a', promptHistory: [], imageAttachment: null, isSending: false };
+    const workflows = loadPromptWorkflowHelpers({
+      requestPromptTemplate,
+      window: { setTimeout: () => 1, clearTimeout: () => {}, confirm },
+    }).createPromptWindowWorkflows({
+      state,
+      promptInputEl: { value: 'Update the template', focus: jest.fn() },
+      providerEl: { value: 'local' },
+      modelEl: { value: 'test-model' },
+      getConfig: () => config,
+      currentSelection: () => ({ path: 'folder-a', previewPath: 'folder-a', previewIsFile: false, isLayout: false }),
+      requestPromptTemplate,
+      saveConfig,
+      setHistory: value => { state.promptHistory = value; },
+      setPromptStatus: () => {},
+      setGeneratingState: () => {},
+      writeHistoryForSelection: () => {},
+      renderHistory: () => {},
+      renderContext: () => {},
+      renderSummary: () => {},
+      getCurrentTemplateText: () => '<div>Before</div>',
+      getLayoutPreset: () => 'actual',
+      updatePromptEditorFields: () => {},
+      syncWorkFieldEditors: () => {},
+      focusPromptTemplateField: () => {},
+      reloadViewer: () => {},
+      clearAttachment: () => {},
+      stream: { state: {} },
+    });
+
+    await workflows.onSendPrompt();
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('trusted-php'));
+    expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      work: { capabilities: currentCapabilities },
+    }), undefined);
+    expect(saveConfig.mock.calls[0][0].layout).toEqual({});
+  });
+
+  test('discards delayed AI edits when selection changes before response', async () => {
+    let activeSelection = { path: 'folder-a', previewPath: 'folder-a', previewIsFile: false, isLayout: false };
+    let config = { id: 'work-a', updatedAt: '2026-12-08T10:00:00Z' };
+    let resolvePrompt;
+    const promptRequest = new Promise(resolve => { resolvePrompt = resolve; });
+    const requestPromptTemplate = jest.fn(() => promptRequest);
+    const { createPromptWindowWorkflows: createWorkflows } = loadPromptWorkflowHelpers({ requestPromptTemplate });
+    const saveConfig = jest.fn(async () => {});
+    const messages = [];
+    const statuses = [];
+    const state = { activePath: 'folder-a', promptHistory: [], imageAttachment: null, isSending: false };
+    const promptInputEl = { value: 'Change this Work', focus: jest.fn() };
+    const workflows = createWorkflows({
+      state,
+      promptInputEl,
+      providerEl: { value: 'local' },
+      modelEl: { value: 'test-model' },
+      getConfig: () => config,
+      currentSelection: () => activeSelection,
+      requestPromptTemplate,
+      saveConfig,
+      setHistory: value => { state.promptHistory = value; },
+      setPromptStatus: message => statuses.push(message),
+      setGeneratingState: () => {},
+      writeHistoryForSelection: () => {},
+      renderHistory: () => {},
+      renderContext: () => {},
+      renderSummary: message => messages.push(message),
+      getCurrentTemplateText: () => '<div>{{title}}</div>',
+      getLayoutPreset: () => 'actual',
+      updatePromptEditorFields: () => {},
+      syncWorkFieldEditors: () => {},
+      focusPromptTemplateField: () => {},
+      reloadViewer: () => {},
+      clearAttachment: () => {},
+      stream: { state: {} },
+    });
+
+    const pending = workflows.onSendPrompt();
+    expect(requestPromptTemplate).toHaveBeenCalledWith(expect.objectContaining({ path: 'folder-a' }));
+    activeSelection = { path: 'folder-b', previewPath: 'folder-b', previewIsFile: false, isLayout: false };
+    config = { id: 'work-b', updatedAt: '2026-12-08T10:01:00Z' };
+    state.activePath = 'folder-b';
+    resolvePrompt({ template: '<div>AI result from A</div>' });
+    await pending;
+
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(statuses.at(-1)).toContain('selected Work changed');
+    expect(messages.at(-1)).toContain('Nothing was saved');
+    expect(state.isSending).toBe(false);
+    expect(promptInputEl.focus).toHaveBeenCalled();
+  });
+});
+
+describe('prompt Graph relationship proposals', () => {
+  const {
+    normalizePromptRelationshipProposals,
+    confirmAndApplyPromptRelationshipProposals,
+  } = loadPromptRelationshipHelpers();
+
+  test('keeps only bounded, supported, non-credentialed proposal fields', () => {
+    expect(normalizePromptRelationshipProposals([
+      { mode: 'mount', url: 'https://origin.example/export', mountPath: 'images/cover.jpg', replace: true },
+      { mode: 'follow', url: 'https://user:secret@origin.example/export' },
+      { mode: 'mount-node', url: 'file:///etc/passwd' },
+      { mode: 'follow', url: 'https://fourth.example/export' },
+    ])).toEqual([
+      { mode: 'mount', url: 'https://origin.example/export', mountPath: 'images/cover.jpg' },
+    ]);
+    expect(normalizePromptRelationshipProposals([
+      { mode: 'follow', url: 'https://origin.example/export\n' },
+    ])).toEqual([]);
+  });
+
+  test('requires a Folder Work and explicit confirmation before authenticated route calls', async () => {
+    const request = jest.fn();
+    const proposal = [{ mode: 'mount-node', url: 'https://origin.example/export' }];
+    const fileResult = await confirmAndApplyPromptRelationshipProposals(
+      proposal,
+      { path: 'note.txt', previewPath: 'note.txt', previewIsFile: true },
+      request,
+      jest.fn(() => true),
+    );
+    const declined = await confirmAndApplyPromptRelationshipProposals(
+      proposal,
+      { path: 'gallery', previewPath: 'gallery', previewIsFile: false },
+      request,
+      jest.fn(() => false),
+    );
+
+    expect(fileResult.status).toBe('skipped');
+    expect(declined.status).toBe('declined');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('applies each confirmed proposal only through import-remote and reports partial failure', async () => {
+    const request = jest.fn()
+      .mockResolvedValueOnce({ allowed: true, saved: true })
+      .mockResolvedValueOnce({ allowed: false, error: 'Remote export unavailable.' });
+    const proposals = [
+      { mode: 'mount', url: 'https://origin.example/export', mountPath: 'images/cover.jpg' },
+      { mode: 'follow', url: 'https://other.example/export' },
+    ];
+    const confirm = jest.fn(() => true);
+
+    const result = await confirmAndApplyPromptRelationshipProposals(
+      proposals,
+      { path: 'gallery', previewPath: 'gallery', previewIsFile: false },
+      request,
+      confirm,
+    );
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('gallery'));
+    expect(request).toHaveBeenNthCalledWith(1, 'import-remote', {
+      path: 'gallery',
+      url: 'https://origin.example/export',
+      mode: 'mount',
+      mountPath: 'images/cover.jpg',
+    });
+    expect(request).toHaveBeenNthCalledWith(2, 'import-remote', {
+      path: 'gallery',
+      url: 'https://other.example/export',
+      mode: 'follow',
+    });
+    expect(result).toEqual(expect.objectContaining({ status: 'partial', applied: 1, failed: 1, total: 2 }));
   });
 });

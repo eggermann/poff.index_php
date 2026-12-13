@@ -65,21 +65,46 @@ function formatStoredNames(uploaded = []) {
     return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
 }
 
-function buildRemoteExportUrl(sourceUrl) {
-    const url = new URL(String(sourceUrl || '').trim());
-    if (url.searchParams.get('route') === 'export-content') {
-        return url.toString();
+export function formatUploadOutcome(data, fallbackCount = 0, targetLabel = '') {
+    const uploaded = Array.isArray(data?.uploaded) ? data.uploaded : [];
+    const errors = Array.isArray(data?.errors)
+        ? data.errors.map((error) => String(error || '').trim()).filter(Boolean)
+        : [];
+    const names = formatStoredNames(uploaded);
+    const storedCount = uploaded.length || fallbackCount;
+    const storedCountLabel = storedCount === 1 ? '1 file' : `${storedCount} files`;
+    const successMessage = names
+        ? `Uploaded ${names}${targetLabel}.`
+        : `Uploaded ${storedCountLabel}${targetLabel}.`;
+
+    if (errors.length === 0) {
+        return { message: successMessage, success: true };
     }
 
+    const storedMessage = uploaded.length > 0
+        ? `${names ? `Uploaded ${names}` : `Uploaded ${uploaded.length === 1 ? '1 file' : `${uploaded.length} files`}`}${targetLabel}. `
+        : '';
+    const errorCount = errors.length === 1 ? '1 upload failed' : `${errors.length} uploads failed`;
+    return { message: `${storedMessage}${errorCount}: ${errors[0]}`, success: false };
+}
+
+function buildRemoteExportRequest(sourceUrl) {
+    const url = new URL(String(sourceUrl || '').trim());
+    const nodeUrl = `${url.origin}${url.pathname || '/'}`;
+    let selectedPath = url.searchParams.get('file') || url.searchParams.get('path') || '';
+    if (url.searchParams.get('route') === 'export-content' && !url.searchParams.get('file')) {
+        return { exportUrl: url.toString(), mountPath: selectedPath, nodeUrl };
+    }
     let sourcePath = url.searchParams.get('path') || '';
     const sourceFile = url.searchParams.get('file') || '';
-    if (!sourcePath && sourceFile) {
+    if (sourceFile) {
         const parts = sourceFile.split('/').filter(Boolean);
         parts.pop();
         sourcePath = parts.join('/');
     }
-    if (!sourcePath && url.hash) {
-        sourcePath = decodeURIComponent(url.hash.replace(/^#\/?/, '')).replace(/^\/+/, '');
+    if (!selectedPath && url.hash) {
+        selectedPath = decodeURIComponent(url.hash.replace(/^#\/?/, '')).replace(/^\/+/, '');
+        sourcePath = selectedPath;
     }
 
     url.hash = '';
@@ -89,7 +114,7 @@ function buildRemoteExportUrl(sourceUrl) {
     if (sourcePath) {
         url.searchParams.set('path', sourcePath);
     }
-    return url.toString();
+    return { exportUrl: url.toString(), mountPath: selectedPath, nodeUrl };
 }
 
 export function createPanelActions({
@@ -98,6 +123,7 @@ export function createPanelActions({
     getContentTargetPath,
     getAddWorkTargetPath,
     getEditConfig,
+    getFolderConfig,
     setEditConfig,
     getEditTarget,
     setEditTarget,
@@ -114,8 +140,14 @@ export function createPanelActions({
     function buildAddWorkRequestPayload(selection, extra = {}) {
         const contentTargetPath = getContentTargetPath(selection);
         const activePath = getEditTargetPath(selection);
+        const targetConfig = selection?.isLayout
+            ? getEditConfig()
+            : selection?.previewIsFile
+                ? (typeof getFolderConfig === 'function' ? getFolderConfig() : null)
+                : getEditConfig();
         return {
             path: getAddWorkTargetPath(selection) || contentTargetPath,
+            workId: String(targetConfig?.id || ''),
             activeWorkPath: activePath,
             activeWorkName: activeWorkTitle(getEditConfig(), activePath),
             activeWorkIsFile: selection?.previewIsFile === true,
@@ -457,8 +489,12 @@ export function createPanelActions({
             if (targetPath === null || typeof targetPath === 'undefined') {
                 throw new Error('Reset target unavailable.');
             }
+            const targetConfig = selection?.previewIsFile && typeof getFolderConfig === 'function'
+                ? getFolderConfig()
+                : getEditConfig();
             const data = await requestEditReset({
                 path: targetPath,
+                workId: String(targetConfig?.id || ''),
                 return: selection.previewPath || selection.path || '',
             });
             if (!data || data.error) {
@@ -466,7 +502,14 @@ export function createPanelActions({
             }
             setDrawerOpen(false);
             syncDrawerVisibility();
-            setStatusMessage(statusEl, 'Folder work reset to default.', true);
+            const warnings = Array.isArray(data.warnings)
+                ? data.warnings.filter((warning) => typeof warning === 'string' && warning.trim() !== '')
+                : [];
+            setStatusMessage(
+                statusEl,
+                ['Folder work reset to default.', ...warnings].join(' '),
+                true
+            );
             window.dispatchEvent(new CustomEvent('poff:content-updated'));
             await refreshCurrentEditState(getSelection());
         },
@@ -528,14 +571,9 @@ export function createPanelActions({
             await refreshCurrentEditState(selection);
             const inlineStatus = document.getElementById('editInlineStatus');
             if (inlineStatus) {
-                const uploaded = Array.isArray(data.uploaded) ? data.uploaded : [];
-                const names = formatStoredNames(uploaded);
                 const targetLabel = describeUploadDestination(data, selection);
-                const fallbackCount = uploaded.length || files.length;
-                const message = names
-                    ? `Uploaded ${names}${targetLabel}.`
-                    : (fallbackCount === 1 ? `Uploaded 1 file${targetLabel}.` : `Uploaded ${fallbackCount} files${targetLabel}.`);
-                setStatusMessage(inlineStatus, message, true);
+                const outcome = formatUploadOutcome(data, files.length, targetLabel);
+                setStatusMessage(inlineStatus, outcome.message, outcome.success);
             }
             window.dispatchEvent(new CustomEvent('poff:content-updated'));
         },
@@ -629,11 +667,12 @@ export function createPanelActions({
             closeDialog,
         }) => {
             const selection = getSelection();
-            const exportUrl = buildRemoteExportUrl(sourceUrl);
+            const remoteRequest = buildRemoteExportRequest(sourceUrl);
             const data = await requestMcpRoute('import-remote', {
                 path: getAddWorkTargetPath(selection) || getContentTargetPath(selection),
-                url: exportUrl,
-                mode: takeoverMode === 'copy' ? 'copy' : 'follow',
+                url: remoteRequest.exportUrl,
+                mode: ['copy', 'mount', 'mount-node'].includes(takeoverMode) ? takeoverMode : 'follow',
+                mountPath: takeoverMode === 'mount' ? remoteRequest.mountPath : '',
                 destinationName,
                 createPlayer: takeoverMode === 'copy',
             });
@@ -643,9 +682,17 @@ export function createPanelActions({
             closeDialog?.();
             const inlineStatus = document.getElementById('editInlineStatus');
             if (inlineStatus) {
-                const message = takeoverMode === 'copy'
+                const message = takeoverMode === 'mount-node'
+                    ? (data.alreadyMounted
+                        ? 'This Node is already mounted in this Parentfolder.'
+                        : `Mounted Node ${data.nodeId}. Opening it does not grant trust or permissions.`)
+                    : takeoverMode === 'mount'
+                    ? (data.alreadyMounted
+                        ? 'This Work is already mounted in this Parentfolder.'
+                        : `Mounted ${data.importedCount || 0} external Work. The source remains on its owning Node.`)
+                    : takeoverMode === 'copy'
                     ? `Copied ${data.copiedCount || 0} files into ${data.destinationPath || data.destinationName || 'a local folder'}${data.playerCreated ? ' and created a looping player' : ''}.`
-                    : `Added ${data.importedCount || 0} external ${data.importedCount === 1 ? 'work' : 'works'}. Source files and layout stay remote; updates remain live.`;
+                    : `Followed ${data.importedCount || 0} external ${data.importedCount === 1 ? 'Work' : 'Works'}. Source files and layout stay remote; re-import the Folder to refresh its direct links.`;
                 setStatusMessage(inlineStatus, message, true);
             }
             if (takeoverMode === 'copy' && data.destinationPath) {

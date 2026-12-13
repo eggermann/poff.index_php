@@ -3,6 +3,10 @@
  * Upload helpers for link entries and iframe policy.
  */
 
+if (!defined('CMS_HTACCESS_FRAME_POLICY_MAX_BYTES')) {
+    define('CMS_HTACCESS_FRAME_POLICY_MAX_BYTES', 1048576);
+}
+
 function cmsExternalSubmissionSettings(array $config): array
 {
     $source = is_array($config['externalSubmissions'] ?? null) ? $config['externalSubmissions'] : [];
@@ -337,39 +341,50 @@ function cmsCreateLinkEntry(string $targetDir, string $label, string $linkUrl, a
     return cmsUploadStoredResult($name, $stored);
 }
 
-function cmsSetFolderVisibleState(string $parentDir, string $folderName, bool $visible): void
+function cmsSetFolderVisibleState(string $parentDir, string $folderName, bool $visible): bool
 {
     $name = cmsUploadSafeName($folderName);
     if ($name === '' || !is_dir($parentDir)) {
-        return;
+        return false;
     }
 
-    PoffConfig::updateFolderConfig(
-        $parentDir,
-        static function (array $config) use ($name, $visible): array {
-            $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
-            $changed = false;
-            foreach ($tree as &$item) {
-                if (!is_array($item) || (string) ($item['name'] ?? '') !== $name) {
-                    continue;
+    try {
+        $update = PoffConfig::updateFolderConfig(
+            $parentDir,
+            static function (array $config) use ($name, $visible): array {
+                $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+                $changed = false;
+                $found = false;
+                foreach ($tree as &$item) {
+                    if (!is_array($item) || (string) ($item['name'] ?? '') !== $name) {
+                        continue;
+                    }
+                    $found = true;
+                    if (!array_key_exists('visible', $item) || (bool) $item['visible'] !== $visible) {
+                        $item['visible'] = $visible;
+                        $changed = true;
+                    }
+                    break;
                 }
-                if (!array_key_exists('visible', $item) || (bool) $item['visible'] !== $visible) {
-                    $item['visible'] = $visible;
-                    $changed = true;
+                unset($item);
+
+                if (!$found) {
+                    return ['config' => $config, 'error' => 'Destination folder is no longer listed in its Parentfolder.'];
                 }
-                break;
-            }
-            unset($item);
+                if ($changed) {
+                    $config['tree'] = $tree;
+                    $config['treeHash'] = hash('sha256', json_encode($tree));
+                    $config['updatedAt'] = date('c');
+                }
 
-            if ($changed) {
-                $config['tree'] = $tree;
-                $config['treeHash'] = hash('sha256', json_encode($tree));
-                $config['updatedAt'] = date('c');
+                return ['config' => $config, 'error' => null];
             }
+        );
+    } catch (Throwable) {
+        return false;
+    }
 
-            return ['config' => $config, 'error' => null];
-        }
-    );
+    return ($update['error'] ?? null) === null;
 }
 
 function cmsNormalizeRemoteBaseUrl(string $url): string
@@ -490,7 +505,25 @@ function cmsEnsureHtaccessFrameAncestorForUrl(string $targetDir, string $url): v
     if (is_link($htaccessPath) || (file_exists($htaccessPath) && !is_file($htaccessPath))) {
         return;
     }
-    $contents = is_file($htaccessPath) ? (string) file_get_contents($htaccessPath) : '';
+    $contents = '';
+    if (is_file($htaccessPath)) {
+        $handle = @fopen($htaccessPath, 'rb');
+        if (!is_resource($handle)) {
+            return;
+        }
+        try {
+            $stat = fstat($handle);
+            if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+                return;
+            }
+            $contents = stream_get_contents($handle, CMS_HTACCESS_FRAME_POLICY_MAX_BYTES + 1);
+        } finally {
+            fclose($handle);
+        }
+        if (!is_string($contents) || strlen($contents) > CMS_HTACCESS_FRAME_POLICY_MAX_BYTES) {
+            return;
+        }
+    }
     if (trim($contents) === '') {
         $contents = cmsDefaultHtaccessContents();
     }

@@ -222,7 +222,7 @@ final class PoffRemoteFeedImport
 
             $reference = is_array($item['reference'] ?? null) ? $item['reference'] : [];
             $remoteNodeId = PoffNodeIdentity::normalizeId($reference['nodeId'] ?? ($payload['source']['nodeId'] ?? ''));
-            $remoteWorkId = trim((string) ($reference['workId'] ?? ($item['workId'] ?? '')));
+            $remoteWorkId = PoffConfig::normalizeWorkId($reference['workId'] ?? ($item['workId'] ?? null));
             $remoteFeedNodeId = PoffNodeIdentity::normalizeId($payload['source']['nodeId'] ?? '');
             if ($remoteNodeId !== '') {
                 $entry['remoteNodeId'] = $remoteNodeId;

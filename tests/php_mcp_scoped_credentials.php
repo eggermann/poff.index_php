@@ -13,10 +13,13 @@ require_once __DIR__ . '/../src/mcp/http-auth.php';
 foreach (['workprompt', 'create', 'remote-content', 'converters', 'convert', 'create-converter', 'converter-prompt'] as $route) {
     require_once __DIR__ . '/../src/mcp/routes/' . $route . '.php';
 }
+use PhpMcp\Schema\Request\CallToolRequest;
 use PhpMcp\Server\Server;
 use PhpMcp\Server\Context;
+use PhpMcp\Server\Dispatcher;
 use PhpMcp\Server\Session\Session;
 use PhpMcp\Server\Session\ArraySessionHandler;
+use PhpMcp\Server\Session\SubscriptionManager;
 use PhpMcp\Server\Defaults\BasicContainer;
 use React\Http\Message\ServerRequest;
 use React\Http\Message\Response;
@@ -70,6 +73,27 @@ foreach ($arguments as $name => $args) {
     $check('named callback read scope ' . $name, $denied === !in_array($name, ['export_content', 'converters', 'converter_prompt'], true));
 }
 $check('read caused no writes', !file_exists($rootDir . '/poff/read-must-not-create') && !file_exists($rootDir . '/converters/forbidden'));
+$configuration = $server->getConfiguration();
+$dispatcher = new Dispatcher($configuration, $registry, new SubscriptionManager($configuration->logger));
+$writeContext = $context($write['token']);
+$legacyToken = cmsEditorAuthToken($rootDir, $hash);
+putenv('POFF_MCP_EDITOR_AUTH_TOKEN=' . $legacyToken);
+putenv('POFF_MCP_ALLOW_LEGACY_AUTH=1');
+putenv('POFF_AUTH_ALLOW_LEGACY_TOKENS=1');
+$nodeEntries = scandir($rootDir);
+$workEntries = scandir($rootDir . '/works');
+ob_start();
+$missingDestination = $dispatcher->handleToolCall(new CallToolRequest(1, 'create', ['dest' => '']), $context($legacyToken));
+$missingWork = $dispatcher->handleToolCall(new CallToolRequest(2, 'workprompt', ['input' => 'works/missing.txt']), $writeContext);
+$rawOutput = ob_get_clean();
+putenv('POFF_MCP_EDITOR_AUTH_TOKEN');
+$check('create validation is a tool failure', $missingDestination->isError && str_contains($missingDestination->content[0]->text, 'Missing dest parameter'));
+$check('workprompt validation is a tool failure', $missingWork->isError && str_contains($missingWork->content[0]->text, 'File not found or outside workspace'));
+$check('validation emits no standalone JSON', $rawOutput === '');
+$check('validation creates no files', scandir($rootDir) === $nodeEntries && scandir($rootDir . '/works') === $workEntries);
+$check('authority cleared after route failures', !isset($GLOBALS['__poff_mcp_tool_authority']));
+$afterFailures = $dispatcher->handleToolCall(new CallToolRequest(3, 'create', ['dest' => 'after-route-failures']), $writeContext);
+$check('same dispatcher continues after route failures', !$afterFailures->isError && is_dir($rootDir . '/poff/after-route-failures'));
 $denied = false;
 try { $registry->getTool('export_content')->handle($container, ['path' => ''], $context($read['token'])); }
 catch (RuntimeException $e) { $denied = true; }
@@ -104,6 +128,15 @@ $denied = false;
 try { $registry->getTool('converters')->handle($container, ['path' => 'works/alias.txt'], $context($rootRead['token'])); }
 catch (RuntimeException $error) { $denied = true; }
 $check('symlink path denied', $denied);
+$childNode = $rootDir . '/works/child-node';
+mkdir($childNode);
+file_put_contents($childNode . '/poff.node.json', '{}');
+file_put_contents($childNode . '/private.txt', 'child Node content');
+$check('child Node boundary denied by credential path policy', !mcpStreamablePathAllowed($rootDir, $rootRead['credential'], 'works/child-node/private.txt'));
+$denied = false;
+try { $registry->getTool('converters')->handle($container, ['path' => 'works/child-node/private.txt'], $context($rootRead['token'])); }
+catch (RuntimeException $error) { $denied = true; }
+$check('MCP callback cannot cross into child Node', $denied);
 file_put_contents($rootDir . '/poff/named-source.txt', 'copy content');
 $copyToken = $store->issue('mcp', ['write'], ['poff/named-source.txt', 'poff/named-copy']);
 $registry->getTool('create')->handle($container, ['dest' => 'named-copy', 'path' => 'named-source.txt'], $context($copyToken['token']));
@@ -131,6 +164,21 @@ $otherSessionRequest = $context($secondSessionToken['token'])->request->withHead
 $check('own session request allowed', $middleware($ownSessionRequest, static fn() => new Response(200))->getStatusCode() === 200);
 $check('cross credential session denied', $middleware($otherSessionRequest, static fn() => new Response(200))->getStatusCode() === 401);
 $check('unknown session denied', $middleware($ownSessionRequest->withHeader('Mcp-Session-Id','unknown'), static fn() => new Response(200))->getStatusCode() === 401);
+$streamToken = $store->issue('mcp');
+$openResponses = [];
+for ($index = 0; $index < MCP_STREAMABLE_MAX_SSE_STREAMS; $index++) {
+    $stream = new React\Stream\ThroughStream();
+    $openResponses[] = mcpStreamableCredentialBoundResponse(
+        new Response(200, ['Content-Type' => 'text/event-stream'], $stream), $rootDir, $streamToken['token']
+    );
+}
+$extraStream = new React\Stream\ThroughStream();
+$excessResponse = mcpStreamableCredentialBoundResponse(
+    new Response(200, ['Content-Type' => 'text/event-stream'], $extraStream), $rootDir, $streamToken['token']
+);
+$check('open SSE count is capped', $excessResponse->getStatusCode() === 503);
+foreach ($openResponses as $openResponse) $openResponse->getBody()->close();
+
 foreach (['revocation', 'expiration'] as $mode) {
     $active = $store->issue('mcp', ['read'], [''], $mode === 'expiration' ? 1 : 60);
     $stream = new React\Stream\ThroughStream();

@@ -56,8 +56,10 @@ function cmsHttpStatusFromResponseHeaders(?array $headers): array
     return [$status, $statusLine];
 }
 
-function cmsHttpReadBoundedStream(string $url, mixed $context, int $maxBytes): array
+function cmsHttpReadBoundedStream(string $url, mixed $context, int $maxBytes, ?float $totalTimeoutSeconds = null): array
 {
+    $timeoutSeconds = max(0.001, $totalTimeoutSeconds ?? (float) CMS_HTTP_TIMEOUT_SECONDS);
+    $deadline = microtime(true) + $timeoutSeconds;
     unset($http_response_header);
     $stream = @fopen($url, 'rb', false, $context);
     $headers = is_array($http_response_header ?? null) ? $http_response_header : [];
@@ -68,6 +70,10 @@ function cmsHttpReadBoundedStream(string $url, mixed $context, int $maxBytes): a
     $body = '';
     $maxBytes = max(1, $maxBytes);
     while (!feof($stream)) {
+        if (!cmsHttpSetRemainingStreamTimeout($stream, $deadline)) {
+            fclose($stream);
+            return ['body' => false, 'headers' => $headers, 'tooLarge' => false];
+        }
         $remaining = $maxBytes + 1 - strlen($body);
         $chunk = fread($stream, min(8192, $remaining));
         if ($chunk === false) {
@@ -75,7 +81,17 @@ function cmsHttpReadBoundedStream(string $url, mixed $context, int $maxBytes): a
             return ['body' => false, 'headers' => $headers, 'tooLarge' => false];
         }
         if ($chunk === '') {
+            $metadata = stream_get_meta_data($stream);
+            if (($metadata['timed_out'] ?? false) || !feof($stream)) {
+                fclose($stream);
+                return ['body' => false, 'headers' => $headers, 'tooLarge' => false];
+            }
             break;
+        }
+        $metadata = stream_get_meta_data($stream);
+        if (($metadata['timed_out'] ?? false) || microtime(true) >= $deadline) {
+            fclose($stream);
+            return ['body' => false, 'headers' => $headers, 'tooLarge' => false];
         }
         $body .= $chunk;
         if (strlen($body) > $maxBytes) {
@@ -86,6 +102,21 @@ function cmsHttpReadBoundedStream(string $url, mixed $context, int $maxBytes): a
 
     fclose($stream);
     return ['body' => $body, 'headers' => $headers, 'tooLarge' => false];
+}
+
+function cmsHttpSetRemainingStreamTimeout(mixed $stream, float $deadline): bool
+{
+    $remaining = $deadline - microtime(true);
+    if (!is_resource($stream) || $remaining <= 0) {
+        return false;
+    }
+    $seconds = (int) floor($remaining);
+    $microseconds = (int) ceil(($remaining - $seconds) * 1000000);
+    if ($microseconds >= 1000000) {
+        $seconds++;
+        $microseconds = 0;
+    }
+    return @stream_set_timeout($stream, $seconds, $microseconds);
 }
 
 function cmsHttpPost(string $url, array $headers, array $payload): array

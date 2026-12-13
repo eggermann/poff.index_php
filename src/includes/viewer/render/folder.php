@@ -154,7 +154,9 @@ function cmsBuildFolderViewerSnapshotPayload(string $relativePath, string $fullP
 
     $converterDefinition = null;
     if ($isConverterWork && class_exists('Converter')) {
-        $converterRootDir = function_exists('cmsProjectRootDir') ? cmsProjectRootDir($fullPath) : dirname($fullPath);
+        $converterRootDir = is_string($rootDir) && trim($rootDir) !== ''
+            ? $rootDir
+            : (function_exists('cmsProjectRootDir') ? cmsProjectRootDir($fullPath) : dirname($fullPath));
         $converterDefinition = Converter::definitionFromFolder($converterRootDir, $relativePath);
     }
 
@@ -237,6 +239,174 @@ function cmsBuildFolderViewerSnapshotPayload(string $relativePath, string $fullP
         'snapshotContext' => $context,
         'renderedHtml' => $bodyContent,
     ];
+}
+
+function cmsRemoteFolderPresentationLayout(string $rootDir, string $mountPath): array
+{
+    $parentRelativePath = trim(str_replace('\\', '/', dirname($mountPath)), '/.');
+    if ($parentRelativePath === '.') {
+        $parentRelativePath = '';
+    }
+    $parentTarget = cmsResolvePhysicalTarget($rootDir, $parentRelativePath);
+    if (!is_array($parentTarget) || ($parentTarget['type'] ?? '') !== 'folder') {
+        return PoffConfig::prepareLayoutForView(null, $parentRelativePath, false, 'works');
+    }
+
+    $parentDir = (string) ($parentTarget['dir'] ?? '');
+    $parentConfig = PoffConfig::read($parentDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
+    $parentConfig = PoffConfig::hydrateConfigLayout($parentConfig, $parentDir);
+    $parentWork = is_array($parentConfig['work'] ?? null) ? $parentConfig['work'] : [];
+    return PoffConfig::prepareLayoutForView(
+        $parentWork['layout'] ?? null,
+        $parentRelativePath,
+        false,
+        'works'
+    );
+}
+
+function cmsFlattenRemoteFolderItems(array $items): array
+{
+    $flat = [];
+    foreach ($items as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $children = is_array($item['children'] ?? null) ? $item['children'] : [];
+        unset($item['children']);
+        $flat[] = $item;
+        if ($children !== []) {
+            array_push($flat, ...cmsFlattenRemoteFolderItems($children));
+        }
+    }
+    return $flat;
+}
+
+function cmsBuildRemoteFolderViewerPayload(
+    string $rootDir,
+    array $reference,
+    string $mountPath,
+    ?array $mountReference = null
+): ?array
+{
+    $mountReference ??= $reference;
+    $mountPath = trim(sanitizeRelativePath($mountPath), "/\\");
+    if ($mountPath === '' || cmsIsHiddenSystemPath($mountPath) || cmsPathHasSymlinkComponent($rootDir, $mountPath)) {
+        return null;
+    }
+    $mountedReference = cmsResolveConfiguredTreeItem($rootDir, $mountPath, false);
+    $mountNodeId = PoffNodeIdentity::normalizeId($mountReference['remoteNodeId'] ?? null);
+    $mountWorkId = PoffConfig::normalizeWorkId($mountReference['remoteWorkId'] ?? null);
+    if (!is_array($mountedReference)
+        || strtolower(trim((string) ($mountedReference['type'] ?? $mountedReference['kind'] ?? ''))) !== 'folder'
+        || $mountNodeId === '' || $mountWorkId === ''
+        || PoffNodeIdentity::normalizeId($mountedReference['remoteNodeId'] ?? null) !== $mountNodeId
+        || !hash_equals(PoffConfig::normalizeWorkId($mountedReference['remoteWorkId'] ?? null), $mountWorkId)
+        || PoffNodeIdentity::normalizeId($reference['remoteNodeId'] ?? null) !== PoffNodeIdentity::normalizeId($mountReference['remoteNodeId'] ?? null)) {
+        return null;
+    }
+
+    $remoteExport = cmsResolveRemoteFolderExport($rootDir, $reference);
+    if (!is_array($remoteExport)) {
+        return null;
+    }
+    $export = $remoteExport['payload'];
+    $nodeId = $remoteExport['nodeId'];
+    $workId = $remoteExport['workId'];
+    $root = is_array($export['root'] ?? null) ? $export['root'] : [];
+    $itemCount = 0;
+    $tree = cmsNormalizeRemoteFolderItems(
+        $export['items'],
+        $nodeId,
+        $mountPath,
+        $remoteExport['address'],
+        $mountNodeId,
+        $mountWorkId,
+        0,
+        $itemCount
+    );
+    $flatItems = cmsFlattenRemoteFolderItems($tree);
+    $name = trim((string) ($root['name'] ?? $mountedReference['name'] ?? 'Remote Folder'));
+    $title = trim((string) ($root['title'] ?? $mountedReference['title'] ?? $name));
+    $parentLayout = cmsRemoteFolderPresentationLayout($rootDir, $mountPath);
+    $work = Worktype::definition('folder');
+    $work['type'] = 'folder';
+    $work['template'] = 'folder';
+    $work['layout'] = $parentLayout;
+
+    $folderTree = [
+        'name' => substr($name, 0, 255),
+        'title' => substr($title, 0, 1000),
+        'slug' => substr(trim((string) ($root['slug'] ?? '')), 0, 255),
+        'type' => 'folder',
+        'kind' => 'folder',
+        'path' => $mountPath,
+        'displayPath' => $mountPath,
+        'viewerHref' => '?view=1&path=' . rawurlencode($mountPath),
+        'viewUrl' => '?view=1&path=' . rawurlencode($mountPath),
+        'workUrl' => '?view=1&path=' . rawurlencode($mountPath),
+        'isFolder' => true,
+        'isFile' => false,
+        'childCount' => count($tree),
+        'children' => $tree,
+    ];
+    $context = [
+        'name' => substr($name, 0, 255),
+        'title' => substr($title, 0, 1000),
+        'folderName' => substr($name, 0, 255),
+        'slug' => substr(trim((string) ($root['slug'] ?? '')), 0, 255),
+        'path' => $mountPath,
+        'displayPath' => $mountPath,
+        'viewerHref' => '?view=1&path=' . rawurlencode($mountPath),
+        'viewUrl' => '?view=1&path=' . rawurlencode($mountPath),
+        'workUrl' => '?view=1&path=' . rawurlencode($mountPath),
+        'rawHref' => '',
+        'assetUrl' => '',
+        'description' => substr(trim((string) ($root['description'] ?? '')), 0, 4000),
+        'tree' => $tree,
+        'items' => $tree,
+        'workTree' => $folderTree,
+        'allItems' => $flatItems,
+        'allFiles' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isFile']))),
+        'allFolders' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isFolder']))),
+        'allImages' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isImage']))),
+        'allVideos' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isVideo']))),
+        'allAudio' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isAudio']))),
+        'allPdfs' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isPdf']))),
+        'allTexts' => array_values(array_filter($flatItems, static fn(array $item): bool => !empty($item['isText']))),
+        'allLinks' => [],
+        'allOther' => [],
+        'hasItems' => $tree !== [],
+        'itemCount' => count($tree),
+        'allItemCount' => count($flatItems),
+        'work' => $work,
+        'remoteReference' => [
+            'nodeId' => $nodeId,
+            'workId' => $workId,
+        ],
+    ];
+    $bodyContent = Worktype::render('folder', $context);
+
+    return [
+        'type' => 'folder',
+        'name' => $context['name'],
+        'title' => $context['title'],
+        'path' => $mountPath,
+        'layout' => $parentLayout,
+        'bodyContent' => $bodyContent,
+    ];
+}
+
+function renderRemoteFolderViewer(string $rootDir, array $reference, string $mountPath, ?array $mountReference = null): void
+{
+    $payload = cmsBuildRemoteFolderViewerPayload($rootDir, $reference, $mountPath, $mountReference);
+    if (!is_array($payload)) {
+        http_response_code(502);
+        header('Content-Type: text/html; charset=UTF-8');
+        echo '<main><h1>Remote Folder unavailable</h1><p>The owner Node did not return this Folder Work identity.</p></main>';
+        return;
+    }
+
+    renderViewerShell($payload);
 }
 
 function renderFolderViewer(string $relativePath, string $fullPath, ?string $rootDir = null): void

@@ -58,4 +58,13 @@ if (isset($payload['mockDns']) && is_array($payload['mockDns'])) {
 }
 
 $item = is_array($payload['item'] ?? null) ? $payload['item'] : [];
-echo cmsResolveRemoteRenderedHtml($item);
+$availability = null;
+$renderedHtml = cmsResolveRemoteRenderedHtml($item, $availability);
+if (($payload['includeAvailability'] ?? false) === true) {
+    echo json_encode([
+        'renderedHtml' => $renderedHtml,
+        'availability' => $availability,
+    ], JSON_UNESCAPED_SLASHES);
+    exit(0);
+}
+echo $renderedHtml;

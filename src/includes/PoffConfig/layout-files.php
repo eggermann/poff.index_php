@@ -63,7 +63,6 @@ trait PoffConfigLayoutFileHelpers
                 unset($normalized[$key]);
             }
         }
-        self::writeManagedLayoutFiles($layoutDir, self::defaultLayoutFiles($section));
         $sectionFiles = [];
         if (array_key_exists('sectionTemplate', $normalized)) {
             $sectionFiles[self::sectionTemplateFile($section)] = (string) $normalized['sectionTemplate'];
@@ -75,11 +74,13 @@ trait PoffConfigLayoutFileHelpers
             $sectionFiles[self::WORKS_SECTION_TEMPLATE_FILE] = (string) $normalized['worksTemplate'];
         }
 
-        self::writeManagedLayoutFiles($layoutDir, [
+        if (!self::writeManagedLayoutFiles($layoutDir, [
             self::LAYOUT_TEMPLATE_FILE => array_key_exists('template', $normalized) ? (string) $normalized['template'] : null,
             self::LAYOUT_STYLE_FILE => array_key_exists('css', $normalized) ? (string) $normalized['css'] : null,
             self::LAYOUT_SCRIPT_FILE => array_key_exists('js', $normalized) ? (string) $normalized['js'] : null,
-        ] + $sectionFiles);
+        ] + $sectionFiles)) {
+            throw new RuntimeException('Could not persist managed layout files completely.');
+        }
 
         return self::serializeLayout($normalized, $section);
     }
@@ -90,9 +91,11 @@ trait PoffConfigLayoutFileHelpers
             ? self::folderLayoutDir($dir)
             : self::fileLayoutDir($dir, $fileName);
         $sanitized = self::sanitizeStoredPromptTemplate($sectionTemplate, false);
-        self::writeManagedLayoutFiles($layoutDir, [
+        if (!self::writeManagedLayoutFiles($layoutDir, [
             self::sectionTemplateFile($section) => $sanitized,
-        ]);
+        ])) {
+            throw new RuntimeException('Could not persist the Work section template completely.');
+        }
 
         return $sanitized;
     }
@@ -104,12 +107,20 @@ trait PoffConfigLayoutFileHelpers
             throw new InvalidArgumentException('Invalid layout source path.');
         }
 
-        self::writeManagedLayoutFiles($layoutDir, [
-            self::LAYOUT_TEMPLATE_FILE => array_key_exists('template', $payload) ? self::sanitizeStoredPromptTemplate((string) $payload['template'], true) : null,
-            self::LAYOUT_STYLE_FILE => array_key_exists('css', $payload) ? (string) $payload['css'] : null,
-            self::LAYOUT_SCRIPT_FILE => array_key_exists('js', $payload) ? (string) $payload['js'] : null,
-        ]);
+        self::persistOriginalLayoutAtDirectory($layoutDir, $payload);
 
         return str_replace('\\', '/', trim($relativeDir, "/\\"));
+    }
+
+    /** The caller resolves the managed directory before preparing the layout journal. */
+    public static function persistOriginalLayoutAtDirectory(string $layoutDir, array $payload): void
+    {
+        if (!self::writeManagedLayoutFiles($layoutDir, [
+            self::LAYOUT_TEMPLATE_FILE => isset($payload['template']) ? self::sanitizeStoredPromptTemplate((string) $payload['template'], true) : null,
+            self::LAYOUT_STYLE_FILE => isset($payload['css']) ? (string) $payload['css'] : null,
+            self::LAYOUT_SCRIPT_FILE => isset($payload['js']) ? (string) $payload['js'] : null,
+        ])) {
+            throw new RuntimeException('Could not persist original layout files completely.');
+        }
     }
 }

@@ -9,6 +9,7 @@ require_once __DIR__ . '/routes/prompt-template.php';
 require_once __DIR__ . '/routes/remote-content.php';
 require_once __DIR__ . '/routes/reconnect-node.php';
 require_once __DIR__ . '/routes/remote-presentation.php';
+require_once __DIR__ . '/routes/remote-reference-status.php';
 require_once __DIR__ . '/routes/converters.php';
 require_once __DIR__ . '/routes/convert.php';
 require_once __DIR__ . '/routes/converter-network.php';
@@ -37,19 +38,26 @@ function mcpDispatchJsonRoute(
                 'poffDir' => $poffDir,
             ]));
         case 'edit-config':
+            $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
             return handleEditConfig([
                 'rootDir' => $rootDir,
                 'path' => mcpRoutePath(),
+                'method' => $method,
+                'input' => $method === 'POST' ? mcpReadRequestData() : [],
             ]);
         case 'prompt-template':
             return handlePromptTemplate([
                 'rootDir' => $rootDir,
                 'path' => mcpRoutePath(),
+                'input' => mcpReadRequestData(),
             ]);
         case 'export-content':
             return handleExportContent([
                 'rootDir' => $rootDir,
                 'path' => mcpRoutePath(),
+                'nodeId' => mcpQueryString('nodeId', ''),
+                'workId' => mcpQueryString('workId', ''),
+                'baseUrl' => mcpRequestExportBaseUrl(),
             ]);
         case 'reconnect-node':
             return handleReconnectNode($rootDir, mcpReadRequestData(), $_SERVER['REQUEST_METHOD'] ?? 'GET');
@@ -62,6 +70,7 @@ function mcpDispatchJsonRoute(
                 'sourceId' => (string) ($remoteInput['sourceId'] ?? (mcpQueryString('sourceId', '') ?? '')),
                 'replace' => (bool) ($remoteInput['replace'] ?? in_array(strtolower(mcpQueryString('replace', '') ?? ''), ['1', 'true', 'yes'], true)),
                 'mode' => (string) ($remoteInput['mode'] ?? 'follow'),
+                'mountPath' => (string) ($remoteInput['mountPath'] ?? ''),
                 'destinationName' => (string) ($remoteInput['destinationName'] ?? ''),
                 'createPlayer' => (bool) ($remoteInput['createPlayer'] ?? false),
             ]);
@@ -69,11 +78,26 @@ function mcpDispatchJsonRoute(
             return handleRemoteWorkPresentation([
                 'rootDir' => $rootDir,
                 'input' => mcpReadRequestData(),
+                'requestOrigin' => [
+                    'host' => trim((string) ($_SERVER['HTTP_HOST'] ?? '')),
+                    'scheme' => cmsRequestScheme(),
+                ],
             ]);
+        case 'remote-reference-status':
+            return handleRemoteReferenceStatus(
+                $rootDir,
+                mcpReadRequestData(),
+                (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')
+            );
         case 'converters':
+            $converterInput = mcpReadRequestData();
             return handleConverters([
                 'rootDir' => $rootDir,
-                'input' => mcpConvertersInput(),
+                'input' => [
+                    'path' => trim((string) ($converterInput['path'] ?? mcpQueryString('path', '') ?? '')),
+                    'mimeType' => trim((string) ($converterInput['mimeType'] ?? mcpQueryString('mimeType', '') ?? '')),
+                    'kind' => trim((string) ($converterInput['kind'] ?? mcpQueryString('kind', '') ?? '')),
+                ],
             ]);
         case 'convert':
             return handleConvert([
@@ -84,6 +108,7 @@ function mcpDispatchJsonRoute(
             return handleConverterOffers([
                 'rootDir' => $rootDir,
                 'input' => mcpReadRequestData(),
+                'nodeUrl' => mcpRequestNodeUrl(),
             ]);
         case 'remote-converters':
             return handleRemoteConverters([

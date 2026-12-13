@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../../Core/FilesystemPathPolicy.php';
 
 function cmsResolvePhysicalTarget(string $rootDir, string $relativePath): ?array
 {
@@ -8,6 +9,9 @@ function cmsResolvePhysicalTarget(string $rootDir, string $relativePath): ?array
     }
     $base = realpath($rootDir);
     if (!is_string($base) || $base === '' || !is_dir($base)) {
+        return null;
+    }
+    if (PoffFilesystemPathPolicy::crossesNodeBoundary($base, $relativePath)) {
         return null;
     }
     if ($trimmed === '') {
@@ -50,27 +54,91 @@ function cmsResolvePhysicalTarget(string $rootDir, string $relativePath): ?array
 
 function cmsPathHasSymlinkComponent(string $rootDir, string $relativePath): bool
 {
-    $resolvedRoot = realpath($rootDir);
-    if (!is_string($resolvedRoot) || $resolvedRoot === '' || !is_dir($resolvedRoot)) {
-        return true;
+    return PoffFilesystemPathPolicy::hasSymlinkComponent($rootDir, $relativePath);
+}
+
+/** Resolve a direct external tree reference from the config of its physical Parentfolder. */
+function cmsResolveConfiguredRemoteTreeReference(string $rootDir, string $relativePath): ?array
+{
+    $normalizedPath = cmsNormalizeRelativeViewerPath($relativePath);
+    if ($normalizedPath === '' || cmsPathHasSymlinkComponent($rootDir, $normalizedPath)
+        || cmsResolvePhysicalTarget($rootDir, $normalizedPath) !== null) {
+        return null;
     }
 
-    $normalized = str_replace('\\', '/', trim($relativePath, "/\\"));
-    $currentPath = $resolvedRoot;
-    foreach (explode('/', $normalized) as $segment) {
-        if ($segment === '' || $segment === '.') {
+    $segments = explode('/', $normalizedPath);
+    $maxDepth = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_DEPTH + 1 : 25;
+    if (count($segments) > $maxDepth) {
+        return null;
+    }
+
+    for ($parentDepth = count($segments) - 1; $parentDepth >= 0; $parentDepth--) {
+        $parentRelativePath = implode('/', array_slice($segments, 0, $parentDepth));
+        $referencePath = implode('/', array_slice($segments, $parentDepth));
+        if ($referencePath === '') {
             continue;
         }
-        if ($segment === '..') {
-            return true;
+
+        $parent = cmsResolvePhysicalTarget($rootDir, $parentRelativePath);
+        if (!is_array($parent) || ($parent['type'] ?? '') !== 'folder') {
+            continue;
         }
-        $currentPath .= DIRECTORY_SEPARATOR . $segment;
-        if (is_link($currentPath)) {
-            return true;
+
+        $configured = cmsResolveConfiguredTreeItem((string) $parent['dir'], $referencePath, true);
+        if (!is_array($configured)
+            || cmsNormalizeRelativeViewerPath((string) ($configured['resolvedPath'] ?? '')) !== $referencePath) {
+            continue;
         }
+
+        $remoteNodeId = class_exists('PoffNodeIdentity')
+            ? PoffNodeIdentity::normalizeId($configured['remoteNodeId'] ?? null)
+            : '';
+        $remoteWorkId = class_exists('PoffConfig')
+            ? PoffConfig::normalizeWorkId($configured['remoteWorkId'] ?? null)
+            : '';
+        $hasStableReference = $remoteNodeId !== '' && $remoteWorkId !== '';
+        $hasStableNodeReference = $remoteNodeId !== '' && ($configured['externalNode'] ?? false) === true;
+        if (!$hasStableReference && !$hasStableNodeReference && ($configured['externalWork'] ?? false) !== true) {
+            continue;
+        }
+
+        $directEdge = false;
+        $rootTree = $configured['rootConfig']['tree'] ?? null;
+        foreach (is_array($rootTree) ? $rootTree : [] as $rootEntry) {
+            if (!is_array($rootEntry)) {
+                continue;
+            }
+            $rootEntryPath = cmsNormalizeRelativeViewerPath((string) ($rootEntry['path'] ?? $rootEntry['relativePath'] ?? $rootEntry['name'] ?? ''));
+            $rootEntryNodeId = class_exists('PoffNodeIdentity')
+                ? PoffNodeIdentity::normalizeId($rootEntry['remoteNodeId'] ?? null)
+                : trim((string) ($rootEntry['remoteNodeId'] ?? ''));
+            if (trim((string) ($rootEntry['name'] ?? '')) !== trim((string) ($configured['name'] ?? ''))
+                || $rootEntryPath !== $referencePath
+                || $rootEntryNodeId !== $remoteNodeId
+                || PoffConfig::normalizeWorkId($rootEntry['remoteWorkId'] ?? null) !== $remoteWorkId
+                || (bool) ($rootEntry['externalWork'] ?? false) !== (bool) ($configured['externalWork'] ?? false)
+                || (bool) ($rootEntry['externalNode'] ?? false) !== (bool) ($configured['externalNode'] ?? false)) {
+                continue;
+            }
+            $directEdge = true;
+            break;
+        }
+
+        return [
+            'configured' => $configured,
+            'parent' => $parent,
+            'parentRelativePath' => $parentRelativePath,
+            'referencePath' => $referencePath,
+            'relativePath' => $normalizedPath,
+            'remoteNodeId' => $remoteNodeId,
+            'remoteWorkId' => $remoteWorkId,
+            'hasStableReference' => $hasStableReference,
+            'hasStableNodeReference' => $hasStableNodeReference,
+            'directEdge' => $directEdge,
+        ];
     }
 
-    return false;
+    return null;
 }
 
 function cmsResolveTarget(string $rootDir, string $relativePath): ?array
@@ -176,8 +244,23 @@ function cmsNormalizeRelativeViewerPath(string $relativePath): string
     return trim(str_replace('\\', '/', $relativePath), '/');
 }
 
-function cmsResolveConfiguredTreeItemInList(array $tree, string $targetPath, string $prefix = '', bool $includeHidden = false): ?array
+function cmsResolveConfiguredTreeItemInList(
+    array $tree,
+    string $targetPath,
+    string $prefix = '',
+    bool $includeHidden = false,
+    ?array &$budget = null,
+    int $depth = 0
+): ?array
 {
+    $budget ??= ['entries' => 0, 'overflow' => false];
+    $maxEntries = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_ITEMS : 5000;
+    $maxDepth = class_exists('PoffConfig') ? PoffConfig::MAX_FOLDER_TREE_DEPTH : 24;
+    if ($depth > $maxDepth) {
+        $budget['overflow'] = true;
+        return null;
+    }
+
     $normalizedTarget = cmsNormalizeRelativeViewerPath($targetPath);
     if ($normalizedTarget === '') {
         return null;
@@ -186,6 +269,11 @@ function cmsResolveConfiguredTreeItemInList(array $tree, string $targetPath, str
     $bestMatch = null;
     $bestScore = PHP_INT_MIN;
     foreach ($tree as $item) {
+        $budget['entries']++;
+        if ($budget['entries'] > $maxEntries) {
+            $budget['overflow'] = true;
+            return null;
+        }
         if (!is_array($item) || (!$includeHidden && (($item['visible'] ?? true) === false))) {
             continue;
         }
@@ -222,7 +310,17 @@ function cmsResolveConfiguredTreeItemInList(array $tree, string $targetPath, str
         }
 
         if (is_array($item['children'] ?? null)) {
-            $found = cmsResolveConfiguredTreeItemInList($item['children'], $normalizedTarget, $resolvedPath, $includeHidden);
+            $found = cmsResolveConfiguredTreeItemInList(
+                $item['children'],
+                $normalizedTarget,
+                $resolvedPath,
+                $includeHidden,
+                $budget,
+                $depth + 1
+            );
+            if (!empty($budget['overflow'])) {
+                return null;
+            }
             if (is_array($found)) {
                 $score = cmsConfiguredTreeItemScore($found);
                 if ($score > $bestScore) {
@@ -371,9 +469,12 @@ function cmsHandleResolveRoute(string $rootDir): void
     $workId = trim((string) ($_GET['workId'] ?? ''));
     if ($workId !== '') {
         $nodeId = trim((string) ($_GET['nodeId'] ?? ''));
+        $validWorkId = class_exists('PoffConfig')
+            ? PoffConfig::normalizeWorkId($workId) !== ''
+            : preg_match('/^poff_[a-z0-9._-]{1,120}$/iD', $workId) === 1;
         if (
             PoffNodeIdentity::normalizeId($nodeId) === ''
-            || preg_match('/^poff_[a-z0-9._-]{1,120}$/iD', $workId) !== 1
+            || !$validWorkId
         ) {
             cmsJsonResponse(['resolved' => false, 'error' => 'Invalid Work reference.'], 400);
         }
@@ -447,7 +548,55 @@ function cmsHandleResolveRoute(string $rootDir): void
 
 function cmsHandleSnapshotRoute(string $rootDir): void
 {
-    $requestedPath = trim((string) ($_GET['file'] ?? $_GET['path'] ?? ''));
+    $hasNodeId = array_key_exists('nodeId', $_GET);
+    $hasWorkId = array_key_exists('workId', $_GET);
+    $identityNodeId = '';
+    $identityWorkId = '';
+    if ($hasNodeId || $hasWorkId) {
+        if (!$hasNodeId || !$hasWorkId || array_key_exists('file', $_GET) || array_key_exists('path', $_GET)) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Invalid Work snapshot reference.'], 400);
+        }
+        $nodeId = class_exists('PoffNodeIdentity') ? PoffNodeIdentity::normalizeId($_GET['nodeId']) : '';
+        $workId = is_string($_GET['workId']) || is_numeric($_GET['workId'])
+            ? trim((string) $_GET['workId'])
+            : '';
+        $validWorkId = class_exists('PoffConfig')
+            ? PoffConfig::normalizeWorkId($workId) !== ''
+            : preg_match('/^poff_[a-z0-9._-]{1,120}$/iD', $workId) === 1;
+        if ($nodeId === '' || !$validWorkId) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Invalid Work snapshot reference.'], 400);
+        }
+        $identityNodeId = $nodeId;
+        $identityWorkId = $workId;
+        if (!class_exists('PoffNodeIdentity') || !class_exists('PoffConfig')) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Work resolver unavailable.'], 503);
+        }
+        try {
+            $localNodeId = PoffNodeIdentity::read($rootDir);
+        } catch (Throwable) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Node identity is invalid.'], 500);
+        }
+        if ($localNodeId === null || !hash_equals($localNodeId, $nodeId)) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Node or Work not found.'], 404);
+        }
+        try {
+            $matches = PoffConfig::findWorkLocationsById($rootDir, $workId, false);
+        } catch (LengthException) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Work resolver exceeds safe limits.'], 413);
+        }
+        if ($matches === []) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Node or Work not found.'], 404);
+        }
+        if (count($matches) !== 1) {
+            cmsJsonResponse(['resolved' => false, 'ambiguous' => true, 'error' => 'Work identity is ambiguous.'], 409);
+        }
+        if (($matches[0]['type'] ?? '') !== 'file') {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Folder snapshots are not available through this route.'], 404);
+        }
+        $requestedPath = trim((string) ($matches[0]['path'] ?? ''));
+    } else {
+        $requestedPath = trim((string) ($_GET['file'] ?? $_GET['path'] ?? ''));
+    }
     $snapshotTarget = cmsResolveViewerSnapshotTarget($rootDir, $requestedPath);
     if ($snapshotTarget === null) {
         cmsJsonResponse(['resolved' => false, 'error' => 'Invalid path.'], 400);
@@ -467,7 +616,7 @@ function cmsHandleSnapshotRoute(string $rootDir): void
         $rootDir
     );
 
-    cmsJsonResponse([
+    $response = [
         'resolved' => true,
         'kind' => $snapshot['type'],
         'renderedHtml' => $snapshot['renderedHtml'],
@@ -478,5 +627,10 @@ function cmsHandleSnapshotRoute(string $rootDir): void
             'path' => $snapshot['path'],
         ],
         'context' => $snapshot['snapshotContext'],
-    ]);
+    ];
+    if ($identityNodeId !== '' && $identityWorkId !== '') {
+        $response['nodeId'] = $identityNodeId;
+        $response['workId'] = $identityWorkId;
+    }
+    cmsJsonResponse($response);
 }

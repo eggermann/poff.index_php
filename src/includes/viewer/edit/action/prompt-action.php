@@ -90,7 +90,7 @@ function cmsHandleEditPromptAction(array $ctx): void
         'template' => $templateText,
         'systemPrompt' => $request['systemPrompt'] !== '' ? $request['systemPrompt'] : $request['defaultSystemPrompt'],
     ];
-    foreach (['title', 'description', 'work', 'css', 'js', 'treeVisible'] as $key) {
+    foreach (['title', 'description', 'work', 'css', 'js', 'treeVisible', 'relationships'] as $key) {
         if (array_key_exists($key, $parsedResult)) {
             $responsePayload[$key] = $parsedResult[$key];
         }

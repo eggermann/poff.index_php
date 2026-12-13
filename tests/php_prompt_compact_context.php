@@ -11,8 +11,9 @@ require_once __DIR__ . '/../src/includes/viewer/edit/prompt-context.php';
 require_once __DIR__ . '/../src/includes/viewer/edit/prompt-compact.php';
 require_once __DIR__ . '/../src/includes/viewer/render/data.php';
 
-$root = realpath(__DIR__ . '/poff-tests');
-if ($root === false) {
+$fixtureRoot = (string) ($argv[1] ?? '');
+$root = $fixtureRoot !== '' ? realpath($fixtureRoot) : false;
+if ($root === false || !is_dir($root)) {
     fwrite(STDERR, "Invalid test root\n");
     exit(1);
 }

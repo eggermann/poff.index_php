@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+define('CMS_FOLDER_VIEWER_CACHE_MAX_BYTES', 128);
 require_once __DIR__ . '/../src/includes/project-root.php';
 require_once __DIR__ . '/../src/includes/viewer/render/data.php';
 
@@ -28,11 +29,20 @@ try {
 
     cmsFolderViewerCacheStore($temporaryRoot, 'regular', ['value' => 'cached'], []);
     cmsFolderViewerCacheStore($temporaryRoot, 'linked', ['value' => 'attacker-write'], []);
+    $regularContents = file_get_contents($regularPath);
+    $cacheFilePrivate = is_file($regularPath) && ((fileperms($regularPath) & 0777) === 0600);
+    $cachePayloadValid = cmsFolderViewerCacheLoad($temporaryRoot, 'regular') === ['value' => 'cached'];
+    cmsFolderViewerCacheStore($temporaryRoot, 'regular', ['value' => str_repeat('x', 256)], []);
+    $oversizedStoreIgnored = file_get_contents($regularPath) === $regularContents;
+    file_put_contents($regularPath, str_repeat('x', CMS_FOLDER_VIEWER_CACHE_MAX_BYTES + 1));
+    $oversizedCacheIgnored = cmsFolderViewerCacheLoad($temporaryRoot, 'regular') === null;
 
     echo json_encode([
         'cacheDirectoryPrivate' => is_dir($cacheDir) && ((fileperms($cacheDir) & 0777) === 0700),
-        'cacheFilePrivate' => is_file($regularPath) && ((fileperms($regularPath) & 0777) === 0600),
-        'cachePayloadValid' => is_array(json_decode((string) @file_get_contents($regularPath), true)),
+        'cacheFilePrivate' => $cacheFilePrivate,
+        'cachePayloadValid' => $cachePayloadValid,
+        'oversizedStoreIgnored' => $oversizedStoreIgnored,
+        'oversizedCacheIgnored' => $oversizedCacheIgnored,
         'linkedCachePreserved' => $linked && is_link($linkedPath),
         'outsideCacheUnchanged' => file_get_contents($outsidePath) === 'outside-cache-marker',
         'linkedConfigPreserved' => $linkedConfig && is_link($linkedConfigPath),

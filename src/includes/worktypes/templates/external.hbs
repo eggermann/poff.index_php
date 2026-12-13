@@ -33,15 +33,6 @@
             text-transform: uppercase;
         }
 
-        .external-work--embedded__identity::before {
-            content: '';
-            width: 0.45rem;
-            height: 0.45rem;
-            border-radius: 50%;
-            background: #14b8a6;
-            box-shadow: 0 0 0 0.2rem rgba(20, 184, 166, 0.16);
-        }
-
         .external-work--embedded__direct-link {
             display: inline-flex;
             align-items: center;
@@ -96,7 +87,10 @@
     </style>
     <div class="external-work--embedded__toolbar">
         <div>
-            <div class="external-work--embedded__identity">External work · live</div>
+            <div class="external-work--embedded__identity">External work</div>
+            {{#if remoteAvailability}}
+                <div class="small-note">Source check: {{remoteAvailability}}</div>
+            {{/if}}
             <div class="external-work--embedded__title">{{title}}</div>
             {{#if external.relation}}
                 <div class="small-note">Generated relation: {{external.relation}}</div>

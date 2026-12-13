@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../../../prompt-template-sanitize.php';
 require_once __DIR__ . '/loose.php';
+require_once __DIR__ . '/../../../Core/PromptRelationshipProposal.php';
 
 function cmsParsePromptModelResult(string $raw, bool $isLayoutTarget = false): array
 {
@@ -78,6 +79,9 @@ function cmsParsePromptModelResult(string $raw, bool $isLayoutTarget = false): a
     }
     if (isset($decoded['treeVisible']) && is_array($decoded['treeVisible'])) {
         $result['treeVisible'] = array_values(array_filter($decoded['treeVisible'], static fn (mixed $value): bool => is_scalar($value)));
+    }
+    if (isset($decoded['relationships'])) {
+        $result['relationships'] = PoffPromptRelationshipProposal::normalize($decoded['relationships']);
     }
 
     return $result;

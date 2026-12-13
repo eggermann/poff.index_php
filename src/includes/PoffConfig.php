@@ -32,3 +32,9 @@ class PoffConfig
     use PoffConfigLayoutCollectionHelpers;
     use PoffConfigPromptHelpers;
 }
+
+require_once __DIR__ . '/NodeMutationRecovery.php';
+require_once __DIR__ . '/RemoteReferenceMoveRecovery.php';
+require_once __DIR__ . '/GeneratedWorkRecovery.php';
+require_once __DIR__ . '/LayoutMutationRecovery.php';
+require_once __DIR__ . '/ParentTreeSyncRecovery.php';

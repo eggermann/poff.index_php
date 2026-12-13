@@ -475,6 +475,7 @@ function cmsAuthLoginThrottleFile(string $rootDir): ?string
 
 function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool $successful): bool
 {
+    $maximumStateBytes = 1_048_576;
     $path = cmsAuthLoginThrottleFile($rootDir);
     if (!is_string($path)) {
         return false;
@@ -499,6 +500,10 @@ function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool
         fclose($handle);
         return false;
     }
+    if ((int) ($fileStat['size'] ?? 0) > $maximumStateBytes) {
+        fclose($handle);
+        return false;
+    }
 
     if (!flock($handle, LOCK_EX)) {
         fclose($handle);
@@ -506,7 +511,12 @@ function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool
     }
 
     rewind($handle);
-    $raw = stream_get_contents($handle);
+    $raw = stream_get_contents($handle, $maximumStateBytes + 1);
+    if (!is_string($raw) || strlen($raw) > $maximumStateBytes) {
+        flock($handle, LOCK_UN);
+        fclose($handle);
+        return false;
+    }
     $state = [];
     if (is_string($raw) && trim($raw) !== '') {
         $decoded = json_decode($raw, true);

@@ -74,6 +74,37 @@ function cmsViewerCanShowHiddenVirtualItems(string $rootDir, string $relativePat
 function renderViewer(string $baseDir, string $requestedPath): void
 {
     try {
+        $hasRemoteNodeId = array_key_exists('remoteNodeId', $_GET);
+        $hasRemoteWorkId = array_key_exists('remoteWorkId', $_GET);
+        $hasRemoteKind = array_key_exists('remoteKind', $_GET);
+        $hasRemoteMountPath = array_key_exists('remoteMountPath', $_GET);
+        $hasRemoteMountNodeId = array_key_exists('remoteMountNodeId', $_GET);
+        $hasRemoteMountWorkId = array_key_exists('remoteMountWorkId', $_GET);
+        if ($hasRemoteNodeId || $hasRemoteWorkId || $hasRemoteKind || $hasRemoteMountPath
+            || $hasRemoteMountNodeId || $hasRemoteMountWorkId) {
+            $remoteNodeId = PoffNodeIdentity::normalizeId($_GET['remoteNodeId'] ?? null);
+            $remoteWorkId = PoffConfig::normalizeWorkId($_GET['remoteWorkId'] ?? null);
+            $remoteMountNodeId = PoffNodeIdentity::normalizeId($_GET['remoteMountNodeId'] ?? $remoteNodeId);
+            $remoteMountWorkId = PoffConfig::normalizeWorkId($_GET['remoteMountWorkId'] ?? $remoteWorkId);
+            $remoteKind = strtolower(trim((string) ($_GET['remoteKind'] ?? '')));
+            $remoteMountPath = sanitizeRelativePath((string) ($_GET['remoteMountPath'] ?? ''));
+            if ($remoteNodeId === '' || $remoteWorkId === '' || $remoteMountNodeId === '' || $remoteMountWorkId === ''
+                || $remoteKind !== 'folder' || $remoteMountPath === ''
+                || array_key_exists('path', $_GET) || array_key_exists('file', $_GET)) {
+                http_response_code(400);
+                echo 'Invalid remote Folder reference.';
+                return;
+            }
+            renderRemoteFolderViewer($baseDir, [
+                'remoteNodeId' => $remoteNodeId,
+                'remoteWorkId' => $remoteWorkId,
+            ], $remoteMountPath, [
+                'remoteNodeId' => $remoteMountNodeId,
+                'remoteWorkId' => $remoteMountWorkId,
+            ]);
+            return;
+        }
+
         $relativePath = sanitizeRelativePath($requestedPath);
         if (cmsIsHiddenSystemPath($relativePath)) {
             http_response_code(404);
@@ -120,6 +151,10 @@ function renderViewer(string $baseDir, string $requestedPath): void
                 $virtualConfig
             ) : null;
             if ($confirmed !== null) {
+                if (strtolower(trim((string) ($confirmed['type'] ?? $confirmed['kind'] ?? ''))) === 'folder') {
+                    renderRemoteFolderViewer($baseDir, $confirmed, $relativePath);
+                    return;
+                }
                 renderFileViewer($relativePath, $fullPath, null, $confirmed, $baseDir);
                 return;
             }

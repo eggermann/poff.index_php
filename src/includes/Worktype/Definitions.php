@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../Core/FilesystemPathPolicy.php';
+
 trait WorktypeDefinitionsTrait
 {
     use WorktypeStateTrait;
@@ -7,6 +9,7 @@ trait WorktypeDefinitionsTrait
     private const MAX_SHARED_CATEGORY_CONFIG_FILES = 5000;
     private const MAX_SHARED_CATEGORY_CONFIG_BYTES = 16777216;
     private const MAX_SHARED_CATEGORY_FILE_BYTES = 1048576;
+    private const MAX_SHARED_CATEGORY_SCAN_ENTRIES = 10000;
 
     private static function defaultCategoriesForKind(string $kind): array
     {
@@ -49,8 +52,9 @@ trait WorktypeDefinitionsTrait
         return $categories;
     }
 
-    private static function collectSharedCategories(): array
+    private static function collectSharedCategories(?int &$entriesVisited = null): array
     {
+        $entriesVisited = 0;
         $rootDir = trim((string) (function_exists('cmsProjectRootDir') ? cmsProjectRootDir() : ''));
         if ($rootDir === '' || !is_dir($rootDir)) {
             return [];
@@ -65,11 +69,19 @@ trait WorktypeDefinitionsTrait
                 && !$current->isLink()
                 && ($current->isDir()
                     ? !in_array($current->getFilename(), $excluded, true)
+                        && !PoffFilesystemPathPolicy::hasNodeBoundaryMarker($current->getPathname())
                     : ($current->getFilename() === 'poff.config.json'
                         || (str_ends_with($current->getFilename(), '.config.json') && basename($current->getPath()) === '.works')))
-        ), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
+        ), RecursiveIteratorIterator::SELF_FIRST, RecursiveIteratorIterator::CATCH_GET_CHILD);
         $iterator->setMaxDepth(12);
         foreach ($iterator as $fileInfo) {
+            if ($entriesVisited >= self::MAX_SHARED_CATEGORY_SCAN_ENTRIES) {
+                break;
+            }
+            $entriesVisited++;
+            if (!$fileInfo->isFile() || $fileInfo->isLink()) {
+                continue;
+            }
             if ($filesRead >= self::MAX_SHARED_CATEGORY_CONFIG_FILES
                 || $totalBytesRead >= self::MAX_SHARED_CATEGORY_CONFIG_BYTES) {
                 break;

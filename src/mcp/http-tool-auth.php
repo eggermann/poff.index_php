@@ -70,7 +70,9 @@ function mcpStreamableToolPaths(string $tool, array $args): array
 
 function mcpStreamablePathAllowed(string $rootDir, array $credential, string $path): bool
 {
-    if (!PoffCredentials::pathAllowed($credential, $path) || mcpPathHasSymlinkComponent($rootDir, $path)) {
+    if (!PoffCredentials::pathAllowed($credential, $path)
+        || mcpPathHasSymlinkComponent($rootDir, $path)
+        || PoffFilesystemPathPolicy::crossesNodeBoundary($rootDir, $path)) {
         return false;
     }
     foreach (explode('/', $path) as $segment) {

@@ -4,6 +4,16 @@ declare(strict_types=1);
 require_once __DIR__ . '/../build/NodeAccessPolicy.php';
 require_once __DIR__ . '/../src/includes/viewer/edit/upload/core.php';
 
+if (($argv[1] ?? '') === '--runtime-inputs') {
+    $password = bin2hex(random_bytes(24));
+    echo json_encode([
+        'accessRules' => cmsNodeAccessPolicyApacheRules(),
+        'password' => $password,
+        'passwordHash' => password_hash($password, PASSWORD_DEFAULT),
+    ], JSON_THROW_ON_ERROR);
+    exit(0);
+}
+
 $keepFixture = isset($argv[1]) && trim((string) $argv[1]) !== '';
 $temporaryRoot = $keepFixture
     ? rtrim((string) $argv[1], DIRECTORY_SEPARATOR)

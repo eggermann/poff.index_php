@@ -1,5 +1,9 @@
 <?php
 
+if (!defined('CMS_FOLDER_VIEWER_CACHE_MAX_BYTES')) {
+    define('CMS_FOLDER_VIEWER_CACHE_MAX_BYTES', 33554432);
+}
+
 function cmsFolderViewerCacheDirectory(): string
 {
     static $cacheDir = null;
@@ -106,7 +110,24 @@ function cmsFolderViewerCacheLoad(string $fullPath, string $relativePath): ?arra
         return null;
     }
 
-    $decoded = json_decode((string) file_get_contents($cachePath), true);
+    $stream = @fopen($cachePath, 'rb');
+    if (!is_resource($stream)) {
+        return null;
+    }
+    try {
+        $stat = fstat($stream);
+        if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+            return null;
+        }
+        $contents = stream_get_contents($stream, CMS_FOLDER_VIEWER_CACHE_MAX_BYTES + 1);
+    } finally {
+        fclose($stream);
+    }
+    if (!is_string($contents) || strlen($contents) > CMS_FOLDER_VIEWER_CACHE_MAX_BYTES) {
+        return null;
+    }
+
+    $decoded = json_decode($contents, true);
     if (!is_array($decoded)) {
         return null;
     }
@@ -133,7 +154,7 @@ function cmsFolderViewerCacheStore(string $fullPath, string $relativePath, array
         'dependencies' => cmsFolderViewerCollectDependencies($dependencies),
     ];
     $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
-    if (!is_string($json)) {
+    if (!is_string($json) || strlen($json) > CMS_FOLDER_VIEWER_CACHE_MAX_BYTES) {
         return;
     }
     $cacheDir = dirname($cachePath);

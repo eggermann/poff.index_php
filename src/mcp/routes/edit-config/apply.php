@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-function mcpApplyEditConfigPayload(array $config, array $payload, string $targetDir): array
+function mcpApplyEditConfigPayload(array $config, array $payload, string $targetDir, ?string $originalDirectory): array
 {
     $config['title'] = $payload['title'];
     $config['description'] = $payload['description'];
@@ -82,22 +82,12 @@ function mcpApplyEditConfigPayload(array $config, array $payload, string $target
 
     $work['layout'] = PoffConfig::persistLayoutFiles($targetDir, null, $work['layout'] ?? null, $layoutSection);
 
-    if (
-        $payload['originalLayoutTarget'] !== ''
-        && ($payload['originalLayoutTemplateProvided'] || $payload['originalLayoutCssProvided'] || $payload['originalLayoutJsProvided'])
-    ) {
-        try {
-            PoffConfig::persistOriginalLayoutFiles($payload['originalLayoutTarget'], [
-                'template' => $payload['originalLayoutTemplateProvided'] ? $payload['originalLayoutTemplate'] : null,
-                'css' => $payload['originalLayoutCssProvided'] ? $payload['originalLayoutCss'] : null,
-                'js' => $payload['originalLayoutJsProvided'] ? $payload['originalLayoutJs'] : null,
-            ]);
-        } catch (InvalidArgumentException $error) {
-            return [
-                'config' => $config,
-                'error' => $error->getMessage(),
-            ];
-        }
+    if ($originalDirectory !== null) {
+        PoffConfig::persistOriginalLayoutAtDirectory($originalDirectory, [
+            'template' => $payload['originalLayoutTemplateProvided'] ? $payload['originalLayoutTemplate'] : null,
+            'css' => $payload['originalLayoutCssProvided'] ? $payload['originalLayoutCss'] : null,
+            'js' => $payload['originalLayoutJsProvided'] ? $payload['originalLayoutJs'] : null,
+        ]);
     }
 
     $config['work'] = $work;

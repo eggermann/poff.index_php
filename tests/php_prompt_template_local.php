@@ -42,11 +42,10 @@ if ($mockResponseArg !== '') {
     };
 }
 
-$_POST = $payload;
-
 $result = handlePromptTemplate([
     'rootDir' => $rootDir,
     'path' => $relativePath,
+    'input' => $payload,
 ]);
 
 echo json_encode($result, JSON_UNESCAPED_SLASHES);

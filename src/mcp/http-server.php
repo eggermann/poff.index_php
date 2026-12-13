@@ -31,7 +31,6 @@ require_once __DIR__ . '/routes/converter-prompt.php';
 use PhpMcp\Server\Server;
 use PhpMcp\Server\Context;
 use PhpMcp\Server\Transports\StreamableHttpServerTransport;
-use React\Http\Middleware\LimitConcurrentRequestsMiddleware;
 use React\Http\Middleware\RequestBodyBufferMiddleware;
 use React\Http\Middleware\StreamingRequestMiddleware;
 
@@ -248,9 +247,10 @@ $transport = new StreamableHttpServerTransport(
     stateless: $jsonMode ? true : $stateless, // JSON mode prefers stateless POST; SSE mode keeps false unless explicitly set
     middlewares: [
         new StreamingRequestMiddleware(), // Disable React HTTP's implicit 64 KiB cap.
-        new LimitConcurrentRequestsMiddleware(2),
+        mcpStreamableAdmissionMiddleware(),
         mcpStreamableHttpAuthMiddleware($rootDir),
         new RequestBodyBufferMiddleware(MCP_STREAMABLE_REQUEST_MAX_BYTES),
+        mcpStreamableBatchLimitMiddleware(),
     ]
 );
 

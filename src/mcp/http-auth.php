@@ -11,6 +11,163 @@ use React\Promise\PromiseInterface;
 
 const MCP_STREAMABLE_TOOL_RESULT_MAX_BYTES = 15728640;
 const MCP_STREAMABLE_REQUEST_MAX_BYTES = 33554432;
+// Keep a whole batch within known response bounds before any operation runs.
+// SSE currently has no aggregate response-byte cap, so it admits one request.
+const MCP_STREAMABLE_JSON_BATCH_MAX_REQUESTS = 2;
+const MCP_STREAMABLE_SSE_BATCH_MAX_REQUESTS = 1;
+const MCP_STREAMABLE_SSE_MAX_RESPONSE_BYTES = 33554432;
+const MCP_STREAMABLE_CONCURRENT_REQUESTS = 2;
+const MCP_STREAMABLE_MAX_SSE_STREAMS = 8;
+const MCP_STREAMABLE_SSE_MAX_SECONDS = 900;
+
+/** Refuse excess work immediately instead of retaining an unbounded queue. */
+function mcpStreamableAdmissionMiddleware(int $maximum = MCP_STREAMABLE_CONCURRENT_REQUESTS): callable
+{
+    $active = 0;
+    return static function (ServerRequestInterface $request, callable $next) use (&$active, $maximum) {
+        if ($active >= $maximum) {
+            return new Response(503, [
+                'Cache-Control' => 'no-store',
+                'Retry-After' => '1',
+            ], 'MCP request capacity is full.');
+        }
+
+        $active++;
+        try {
+            $response = $next($request);
+        } catch (Throwable $error) {
+            $active--;
+            throw $error;
+        }
+
+        $release = static function () use (&$active): void {
+            $active = max(0, $active - 1);
+        };
+        return $response instanceof PromiseInterface ? $response->finally($release) : (function () use ($response, $release) {
+            $release();
+            return $response;
+        })();
+    };
+}
+
+/** Reject oversized JSON-RPC batches after bounded body buffering, before MCP dispatch. */
+function mcpStreamableBatchLimitMiddleware(?int $maximum = null): callable
+{
+    $maximum ??= getenv('MCP_JSON') === '1'
+        ? MCP_STREAMABLE_JSON_BATCH_MAX_REQUESTS
+        : MCP_STREAMABLE_SSE_BATCH_MAX_REQUESTS;
+
+    return static function (ServerRequestInterface $request, callable $next) use ($maximum) {
+        if (strtoupper($request->getMethod()) !== 'POST') {
+            return $next($request);
+        }
+
+        $body = $request->getBody()->getContents();
+        $batchCount = mcpStreamableJsonBatchCount($body, $maximum);
+        if ($batchCount !== null && $batchCount > $maximum) {
+            return new Response(413, [
+                'Cache-Control' => 'no-store',
+                'Content-Type' => 'application/json; charset=utf-8',
+            ], '{"error":"MCP batch exceeds the configured request count."}');
+        }
+
+        return $next($request->withBody(new React\Http\Io\BufferedBody($body)));
+    };
+}
+
+/** Count top-level JSON array entries without decoding a duplicate request tree. */
+function mcpStreamableJsonBatchCount(string $body, int $stopAfter = MCP_STREAMABLE_BATCH_MAX_REQUESTS): ?int
+{
+    $length = strlen($body);
+    $index = strspn($body, " \t\r\n");
+    if ($index >= $length || $body[$index] !== '[') {
+        return null;
+    }
+
+    $index++;
+    $index += strspn($body, " \t\r\n", $index);
+    if ($index < $length && $body[$index] === ']') {
+        $index++;
+        return ($index + strspn($body, " \t\r\n", $index)) === $length ? 0 : null;
+    }
+
+    $count = 0;
+    $stack = [];
+    $inString = false;
+    $escaped = false;
+    $hasEntry = false;
+
+    for (; $index < $length; $index++) {
+        $character = $body[$index];
+        if ($inString) {
+            if ($escaped) {
+                $escaped = false;
+            } elseif ($character === '\\') {
+                $escaped = true;
+            } elseif ($character === '"') {
+                $inString = false;
+            }
+            continue;
+        }
+
+        if ($character === '"') {
+            $inString = true;
+            $hasEntry = true;
+            continue;
+        }
+        if ($character === '[' || $character === '{') {
+            $stack[] = $character === '[' ? ']' : '}';
+            if (count($stack) > 512) {
+                return null;
+            }
+            $hasEntry = true;
+            continue;
+        }
+        if ($character === '}' || $character === ']') {
+            if ($stack !== []) {
+                if (array_pop($stack) !== $character) {
+                    return null;
+                }
+                continue;
+            }
+            if ($character !== ']' || !$hasEntry) {
+                return null;
+            }
+            $count++;
+            if ($count > $stopAfter) {
+                return $count;
+            }
+            $index++;
+            return ($index + strspn($body, " \t\r\n", $index)) === $length ? $count : null;
+        }
+        if ($character === ',') {
+            if ($stack !== []) {
+                continue;
+            }
+            if (!$hasEntry) {
+                return null;
+            }
+            $count++;
+            if ($count > $stopAfter) {
+                return $count;
+            }
+            $hasEntry = false;
+            $index++;
+            $index += strspn($body, " \t\r\n", $index);
+            if ($index >= $length || $body[$index] === ']' || $body[$index] === ',') {
+                return null;
+            }
+            $index--;
+            continue;
+        }
+        if ($character === ' ' || $character === "\t" || $character === "\r" || $character === "\n") {
+            continue;
+        }
+        $hasEntry = true;
+    }
+
+    return null;
+}
 
 /**
  * Authenticate each Streamable MCP HTTP request with its Node-bound MCP credential.
@@ -110,13 +267,30 @@ function mcpStreamableCredentialBoundResponse(ResponseInterface $response, strin
     $body = $response->getBody();
     if ($body instanceof React\Stream\ReadableStreamInterface
         && $body->isReadable() && str_starts_with(strtolower($response->getHeaderLine('Content-Type')), 'text/event-stream')) {
+        static $activeStreams = 0;
+        if ($activeStreams >= MCP_STREAMABLE_MAX_SSE_STREAMS) {
+            $body->close();
+            return new Response(503, ['Cache-Control' => 'no-store'], 'MCP stream capacity is full.');
+        }
+
+        $activeStreams++;
         $loop = React\EventLoop\Loop::get();
+        $lifetimeTimer = $loop->addTimer(MCP_STREAMABLE_SSE_MAX_SECONDS, static function () use ($body): void {
+            $body->close();
+        });
         $timer = $loop->addPeriodicTimer(1.0, static function () use ($store, $token, $body): void {
             if ($store->validate($token, 'mcp') === null) {
                 $body->close();
             }
         });
-        $cancel = static function () use ($loop, $timer): void { $loop->cancelTimer($timer); };
+        $released = false;
+        $cancel = static function () use (&$released, &$activeStreams, $loop, $timer, $lifetimeTimer): void {
+            if ($released) return;
+            $released = true;
+            $activeStreams = max(0, $activeStreams - 1);
+            $loop->cancelTimer($timer);
+            $loop->cancelTimer($lifetimeTimer);
+        };
         $body->on('close', $cancel);
         $body->on('end', $cancel);
     }
@@ -134,12 +308,32 @@ function mcpStreamableRequestExceedsLimit(ServerRequestInterface $request, int $
     return is_int($bodySize) && $bodySize > $maxBytes;
 }
 
-/** Replace known-length Streamable HTTP response bodies above 32 MiB. */
-function mcpStreamableBoundedResponse(ResponseInterface $response, int $maxBytes = 33554432): ResponseInterface
+/** Bound buffered responses and cumulative bytes from each live SSE response. */
+function mcpStreamableBoundedResponse(ResponseInterface $response, int $maxBytes = MCP_STREAMABLE_SSE_MAX_RESPONSE_BYTES): ResponseInterface
 {
-    $size = $response->getBody()->getSize();
-    if ($size === null || $size <= $maxBytes) {
+    $body = $response->getBody();
+    if ($body instanceof React\Stream\ReadableStreamInterface
+        && $body->isReadable()
+        && str_starts_with(strtolower($response->getHeaderLine('Content-Type')), 'text/event-stream')) {
+        $streamedBytes = 0;
+        $body->on('data', static function (string $chunk) use (&$streamedBytes, $body, $maxBytes): void {
+            $streamedBytes += strlen($chunk);
+            if ($streamedBytes > $maxBytes && $body->isReadable()) {
+                $body->close();
+            }
+        });
         return $response;
+    }
+
+    $size = $body->getSize();
+    if ($size !== null && $size <= $maxBytes) {
+        return $response;
+    }
+
+    if ($size === null
+        && $body instanceof React\Stream\ReadableStreamInterface
+        && $body->isReadable()) {
+        $body->close();
     }
 
     return new Response(413, [

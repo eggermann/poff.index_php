@@ -1,25 +1,12 @@
 <?php
 
-function cmsEditSavePersistOriginalLayoutFiles(
-    array $config,
-    string $originalLayoutTarget,
-    bool $originalLayoutTemplateProvided,
-    ?string $originalLayoutTemplate,
-    bool $originalLayoutCssProvided,
-    ?string $originalLayoutCss,
-    bool $originalLayoutJsProvided,
-    ?string $originalLayoutJs
-): void {
-    if (!is_array($config['work']['layout'] ?? null) || $originalLayoutTarget === '') {
-        return;
+function cmsEditSaveOriginalLayoutFiles(array $layout): array
+{
+    $files = [];
+    foreach (['originalTemplate' => 'template', 'originalCss' => 'css', 'originalJs' => 'js'] as $field => $file) {
+        if (array_key_exists($field, $layout)) {
+            $files[$file] = (string) $layout[$field];
+        }
     }
-    if (!$originalLayoutTemplateProvided && !$originalLayoutCssProvided && !$originalLayoutJsProvided) {
-        return;
-    }
-
-    PoffConfig::persistOriginalLayoutFiles($originalLayoutTarget, [
-        'template' => $originalLayoutTemplateProvided ? $originalLayoutTemplate : null,
-        'css' => $originalLayoutCssProvided ? $originalLayoutCss : null,
-        'js' => $originalLayoutJsProvided ? $originalLayoutJs : null,
-    ]);
+    return $files;
 }

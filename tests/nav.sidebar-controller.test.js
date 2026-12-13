@@ -56,6 +56,7 @@ function loadSidebarController(overrides = {}) {
   const module = { exports: {} };
   const requestEditDeleteMock = jest.fn();
   const requestEditConfigMock = jest.fn();
+  const requestMcpRouteMock = jest.fn();
   const windowMock = {
     dispatchEvent: jest.fn(),
     confirm: jest.fn(() => true),
@@ -73,6 +74,7 @@ function loadSidebarController(overrides = {}) {
     extractNavHtml: overrides.extractNavHtml || ((html) => html),
     requestEditDelete: requestEditDeleteMock,
     requestEditConfig: requestEditConfigMock,
+    requestMcpRoute: requestMcpRouteMock,
     CustomEvent: class CustomEvent {
       constructor(type, init = {}) {
         this.type = type;
@@ -90,10 +92,41 @@ module.exports = {
   module.exports.createSidebarController.__windowMock = windowMock;
   module.exports.createSidebarController.__requestEditDeleteMock = requestEditDeleteMock;
   module.exports.createSidebarController.__requestEditConfigMock = requestEditConfigMock;
+  module.exports.createSidebarController.__requestMcpRouteMock = requestMcpRouteMock;
   return module.exports.createSidebarController;
 }
 
 describe('sidebar selection scroll', () => {
+  test('checks remote reference status only after explicit navigation action', async () => {
+    const createSidebarController = loadSidebarController();
+    const requestMcpRouteMock = createSidebarController.__requestMcpRouteMock;
+    requestMcpRouteMock.mockResolvedValue({ ok: true, status: 'available', label: 'Available' });
+    const label = { textContent: 'Check' };
+    const attributes = {};
+    const action = {
+      dataset: { navPath: 'remote-album' },
+      disabled: false,
+      closest(selector) {
+        return selector === '[data-nav-action="check-reference"]' ? this : null;
+      },
+      querySelector: jest.fn(() => label),
+      setAttribute(name, value) { attributes[name] = value; },
+    };
+    const navList = { addEventListener(type, handler) { if (type === 'click') this.handler = handler; } };
+    const controller = createSidebarController({ navList, editQuery: '', setLoadingVisible() {} });
+
+    controller.bindNavClick();
+    await navList.handler({ target: action, preventDefault: jest.fn(), stopPropagation: jest.fn() });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(requestMcpRouteMock).toHaveBeenCalledWith('remote-reference-status', { path: 'remote-album' });
+    expect(label.textContent).toBe('Available');
+    expect(action.dataset.status).toBe('available');
+    expect(attributes.title).toContain('Available');
+    expect(action.disabled).toBe(false);
+  });
+
   test('aborts stale navigation requests and only renders the latest response', async () => {
     const requests = [];
     const fetchMock = jest.fn((url, options = {}) => new Promise((resolve, reject) => {
@@ -277,7 +310,10 @@ describe('sidebar selection scroll', () => {
     const navigateToPath = jest.fn();
     const requestEditDeleteMock = createSidebarController.__requestEditDeleteMock;
     const windowMock = createSidebarController.__windowMock;
-    requestEditDeleteMock.mockResolvedValue({ deleted: [{ path: 'album/second.mp4' }] });
+    requestEditDeleteMock.mockResolvedValue({
+      deleted: [{ path: 'album/second.mp4' }],
+      warnings: ['Change completed, but Parentfolder metadata refresh failed.'],
+    });
 
     const targetLink = createNavLink({
       'data-path': 'album/second.mp4',
@@ -340,7 +376,9 @@ describe('sidebar selection scroll', () => {
     expect(windowMock.confirm).toHaveBeenCalledWith('Delete this item? This cannot be undone.');
     expect(requestEditDeleteMock).toHaveBeenCalledWith({
       path: 'album/second.mp4',
+      unmountOnly: false,
     });
+    expect(windowMock.alert).toHaveBeenCalledWith('Change completed, but Parentfolder metadata refresh failed.');
     expect(navigateToPath).toHaveBeenCalledWith('album', {
       isFile: false,
       forceRefresh: true,
@@ -358,6 +396,7 @@ describe('sidebar selection scroll', () => {
     requestEditConfigMock.mockResolvedValue({ allowed: true, moved: [{ to: 'archive/2026/final.jpg' }] });
 
     const targetLink = createNavLink({ 'data-path': 'photos/draft.jpg', 'data-is-file': '1' });
+    targetLink.querySelector = () => ({ textContent: 'Draft photo' });
     const row = { querySelector: () => targetLink };
     const moveButton = {
       closest(selector) {
@@ -385,6 +424,44 @@ describe('sidebar selection scroll', () => {
     expect(navigateToPath).toHaveBeenCalledWith('archive/2026', {
       isFile: false,
       forceRefresh: true,
+    });
+    expect(windowMock.prompt.mock.calls[1][1]).toBe('Draft photo');
+  });
+
+  test('remote reference move defaults rename from local label, not origin path', async () => {
+    const createSidebarController = loadSidebarController();
+    const navigateToPath = jest.fn();
+    const requestEditConfigMock = createSidebarController.__requestEditConfigMock;
+    const windowMock = createSidebarController.__windowMock;
+    windowMock.prompt.mockReturnValueOnce('collection').mockReturnValueOnce('Pinned album');
+    requestEditConfigMock.mockResolvedValue({ allowed: true, moved: [{ to: 'collection/Pinned album' }] });
+
+    const targetLink = createNavLink({ 'data-path': 'Shared Node/galleries/2024' });
+    targetLink.querySelector = () => ({ textContent: 'Shared Gallery' });
+    const row = { querySelector: () => targetLink };
+    const moveButton = {
+      closest(selector) {
+        if (selector === '[data-nav-action="move-target"]') return this;
+        if (selector === 'li') return row;
+        return null;
+      },
+      getAttribute(name) {
+        return name === 'data-nav-path' ? 'Shared Node/galleries/2024' : null;
+      },
+    };
+    const navList = { addEventListener(type, handler) { if (type === 'click') this.handler = handler; } };
+    const controller = createSidebarController({ navList, editQuery: '', navigateToPath, setLoadingVisible() {} });
+
+    controller.bindNavClick();
+    await navList.handler({ target: moveButton, preventDefault: jest.fn(), stopPropagation: jest.fn() });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(windowMock.prompt.mock.calls[1][1]).toBe('Shared Gallery');
+    expect(requestEditConfigMock).toHaveBeenCalledWith('move', {
+      path: 'Shared Node/galleries/2024',
+      destination: 'collection',
+      name: 'Pinned album',
     });
   });
 

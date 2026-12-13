@@ -110,6 +110,9 @@ trait ConverterDiscovery
     {
         $root = self::normalizeRootDir($rootDir);
         $relativeDir = trim(str_replace('\\', '/', $relativeDir), '/');
+        if (PoffFilesystemPathPolicy::crossesNodeBoundary($root, $relativeDir)) {
+            return [];
+        }
         $base = $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativeDir);
         if (!is_dir($base)) {
             return [];
@@ -146,6 +149,12 @@ trait ConverterDiscovery
     {
         $root = self::normalizeRootDir($rootDir);
         $relativeFolder = trim(str_replace('\\', '/', $folder), '/');
+        if (str_starts_with(basename($relativeFolder), self::INSTALL_STAGE_PREFIX)) {
+            return null;
+        }
+        if (PoffFilesystemPathPolicy::crossesNodeBoundary($root, $relativeFolder)) {
+            return null;
+        }
         $fullFolder = $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativeFolder);
         $resolvedRoot = realpath($root);
         $resolvedFolder = realpath($fullFolder);
@@ -353,7 +362,7 @@ trait ConverterDiscovery
         $imagemagickEnabled = self::imagemagickAvailable();
         $imagemagickReason = $imagemagickEnabled
             ? ''
-            : 'Imagick extension missing; ImageMagick CLI disabled unless POFF_ENABLE_IMAGEMAGICK_CLI=1.';
+            : 'Imagick extension missing; ImageMagick CLI requires POFF_ENABLE_IMAGEMAGICK_CLI=1 and proc_open.';
 
         return [
             'converter/convert-image' => self::converterDefinition([

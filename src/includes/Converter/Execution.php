@@ -50,6 +50,9 @@ trait ConverterExecution
 
         $root = realpath($rootDir);
         $sourcePath = str_replace('\\', '/', trim((string) ($source['path'] ?? ''), '/'));
+        if ($sourcePath !== '' && PoffFilesystemPathPolicy::crossesNodeBoundary($rootDir, $sourcePath)) {
+            return self::error('Source file is outside this Node.');
+        }
         $validatedSourcePath = null;
         if (is_string($root) && $root !== '' && $sourcePath !== '') {
             $fullPath = realpath($root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $sourcePath));
@@ -73,13 +76,14 @@ trait ConverterExecution
         $imageEngine = in_array($engine, ['imagemagick', 'simple-image', 'trusted-php', 'remote-node'], true);
         if ($validatedSourcePath !== null && str_starts_with($mime, 'image/')) {
             $imageInfo = @getimagesize($validatedSourcePath);
-            if (!PoffConverterImagePolicy::dimensionsWithinBudget(is_array($imageInfo) ? $imageInfo : null)) {
-                return self::error('Source image exceeds the dimension or pixel limit.');
-            }
             if (($imageEngine && self::sourceFileLooksLikeSvg($validatedSourcePath, $mime))
                 || ($imageEngine
                     && !self::imageContentMatchesMime(is_array($imageInfo) ? $imageInfo : null, $mime, self::readImageHeader($validatedSourcePath)))) {
                 return self::error('Source image content does not match its MIME type.');
+            }
+            if ($engine !== 'remote-node'
+                && !PoffConverterImagePolicy::dimensionsWithinBudget(is_array($imageInfo) ? $imageInfo : null)) {
+                return self::error('Source image exceeds the dimension or pixel limit.');
             }
         }
         if (($definition['enabled'] ?? false) !== true) {
@@ -169,12 +173,13 @@ trait ConverterExecution
         $imageEngine = in_array($engine, ['imagemagick', 'simple-image', 'trusted-php'], true);
         if (str_starts_with($mime, 'image/')) {
             $imageInfo = @getimagesizefromstring($body);
-            if (!PoffConverterImagePolicy::dimensionsWithinBudget(is_array($imageInfo) ? $imageInfo : null)) {
-                return self::error('Source image exceeds the dimension or pixel limit.');
-            }
             if (($imageEngine && self::sourceBytesLookLikeSvg($body, $mime))
                 || ($imageEngine && !self::imageContentMatchesMime(is_array($imageInfo) ? $imageInfo : null, $mime, substr($body, 0, 64)))) {
                 return self::error('Source image content does not match its MIME type.');
+            }
+            if ($engine !== 'remote-node'
+                && !PoffConverterImagePolicy::dimensionsWithinBudget(is_array($imageInfo) ? $imageInfo : null)) {
+                return self::error('Source image exceeds the dimension or pixel limit.');
             }
         }
 

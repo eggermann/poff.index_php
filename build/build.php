@@ -256,7 +256,7 @@ PHP
     );
 
     // Add edit-mode helpers, root detection, prompt/template sanitizers, and PoffConfig model so the built output stays single-file.
-    $editModeHelpers = $stripPhp($readSourceFile('/includes/edit-mode.php'));
+    $editModeHelpers = $stripPhp($stripRequires($readSourceFile('/includes/edit-mode.php')));
     $projectRootHelpers = $stripPhp($readSourceFile('/includes/project-root.php'));
     $promptTemplateSanitize = $stripPhp($readSourceFile('/includes/prompt-template-sanitize.php'));
     $poffConfigLayoutHelpers = $readSourceFile('/includes/PoffConfig/layout-helpers.php');
@@ -298,6 +298,11 @@ PHP
     $viewerSharedParts = [
         '/includes/node-access-policy.php',
         '/includes/Core/RemoteNodeAddresses.php',
+        '/includes/Core/EnvironmentFile.php',
+        '/includes/Core/FilesystemPathPolicy.php',
+        '/includes/Core/JsonRequestLimit.php',
+        '/includes/Core/JsonResponseLimit.php',
+        '/includes/Core/PromptRelationshipProposal.php',
         '/includes/viewer/utils/core.php',
         '/includes/viewer/utils/targets.php',
         '/includes/viewer/utils/remote-html.php',
@@ -449,6 +454,8 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
             'ok' => false,
             'error' => 'Folder exceeds the safe tree limits.',
         ], 413);
+    } catch (McpRouteFailure $failure) {
+        mcpJsonResponse($failure->payload(), $failure->status);
     } catch (Throwable $error) {
         mcpJsonResponse([
             'ok' => false,

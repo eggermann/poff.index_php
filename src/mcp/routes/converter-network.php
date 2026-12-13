@@ -62,14 +62,6 @@ function mcpConverterPublicMetadata(mixed $value, bool $insideSensitiveField = f
     return $safe;
 }
 
-function mcpConverterCurrentNodeUrl(): string
-{
-    $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
-    $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
-    $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '/index.php');
-    return $host !== '' ? $scheme . '://' . $host . $script : $script;
-}
-
 function mcpConverterOfferDefinition(array $definition): array
 {
     $identity = is_array($definition['workIdentity'] ?? null) ? $definition['workIdentity'] : null;
@@ -105,8 +97,8 @@ function mcpConverterAuthenticatePeer(array $payload): bool
 function handleConverterOffers(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $input = is_array($opts['input'] ?? null) ? $opts['input'] : mcpReadRequestData();
-    $nodeUrl = trim((string) ($opts['nodeUrl'] ?? mcpConverterCurrentNodeUrl()));
+    $input = is_array($opts['input'] ?? null) ? $opts['input'] : [];
+    $nodeUrl = trim((string) ($opts['nodeUrl'] ?? mcpRequestNodeUrl()));
     $stableNodeId = null;
     if (class_exists('PoffNodeIdentity')) {
         try {
@@ -163,7 +155,7 @@ function mcpConverterCatalogRequest(string $url, array $payload): array
 function handleRemoteConverters(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $input = is_array($opts['input'] ?? null) ? $opts['input'] : mcpReadRequestData();
+    $input = is_array($opts['input'] ?? null) ? $opts['input'] : [];
     $path = trim((string) ($input['path'] ?? ''), "/\\");
     $access = mcpEditorAccessState($rootDir, $path);
     if (!$access['allowed']) {
@@ -340,7 +332,7 @@ function mcpPoffRegistryRequest(string $url, array $payload): array
 function handleRegisterPoffNode(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $input = is_array($opts['input'] ?? null) ? $opts['input'] : mcpReadRequestData();
+    $input = is_array($opts['input'] ?? null) ? $opts['input'] : [];
     $path = trim((string) ($input['path'] ?? ''), "/\\");
     $access = mcpEditorAccessState($rootDir, $path);
     if (!$access['allowed']) {
@@ -351,9 +343,34 @@ function handleRegisterPoffNode(array $opts): array
     if ($target === null) {
         return ['ok' => false, 'route' => 'register-node', 'error' => 'Current work is unavailable.'];
     }
-    $config = is_file($target)
-        ? PoffConfig::ensureFileConfig(dirname($target), basename($target))
-        : PoffConfig::read($target);
+    $targetStat = @lstat($target);
+    if (!is_array($targetStat)) {
+        return ['ok' => false, 'route' => 'register-node', 'error' => 'Current work is unavailable.'];
+    }
+    try {
+        $config = PoffConfig::withNodeMutationLock($rootDir, static function () use (
+            $rootDir,
+            $path,
+            $target,
+            $targetStat
+        ): ?array {
+            $currentTarget = mcpResolvePathInsideRoot($rootDir, $path);
+            $currentStat = is_string($currentTarget) ? @lstat($currentTarget) : false;
+            if ($currentTarget !== $target || !is_array($currentStat)
+                || (int) ($currentStat['dev'] ?? -1) !== (int) ($targetStat['dev'] ?? -2)
+                || (int) ($currentStat['ino'] ?? -1) !== (int) ($targetStat['ino'] ?? -2)) {
+                return null;
+            }
+            return is_file($currentTarget)
+                ? PoffConfig::ensureFileConfig(dirname($currentTarget), basename($currentTarget))
+                : PoffConfig::read($currentTarget);
+        });
+    } catch (RuntimeException) {
+        return ['ok' => false, 'route' => 'register-node', 'error' => 'Node is recovering an interrupted operation.'];
+    }
+    if (!is_array($config)) {
+        return ['ok' => false, 'route' => 'register-node', 'error' => 'Current work moved or changed.'];
+    }
     $work = is_array($config['work'] ?? null) ? $config['work'] : [];
     $categories = mcpPoffRegistryCategories($work['categories'] ?? ($work['category'] ?? []));
     $title = trim((string) ($config['title'] ?? $config['name'] ?? basename($target)));
@@ -413,7 +430,7 @@ function handleRegisterPoffNode(array $opts): array
 function handleConvertOffered(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $payload = is_array($opts['payload'] ?? null) ? $opts['payload'] : mcpReadRequestData();
+    $payload = is_array($opts['payload'] ?? null) ? $opts['payload'] : [];
     if (($payload['__poffRequestTooLarge'] ?? false) === true) {
         return ['ok' => false, 'route' => 'convert-offered', 'error' => 'Converter request exceeds the allowed size.'];
     }

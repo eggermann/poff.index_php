@@ -1,13 +1,44 @@
 <?php
+require_once __DIR__ . '/../../Core/EnvironmentFile.php';
+require_once __DIR__ . '/../../Core/JsonResponseLimit.php';
+require_once __DIR__ . '/../../Core/JsonRequestLimit.php';
 
 const CMS_HTTP_TIMEOUT_SECONDS = 300;
 const CMS_EDIT_JSON_BODY_MAX_BYTES = 33554432;
+if (!defined('CMS_JSON_MAX_RESPONSE_BYTES')) {
+    define('CMS_JSON_MAX_RESPONSE_BYTES', 33554432);
+}
 
 function cmsJsonResponse(array $payload, int $status = 200): void
 {
     header('Content-Type: application/json');
+    if (PoffJsonResponseLimit::fits($payload, CMS_JSON_MAX_RESPONSE_BYTES) === false) {
+        http_response_code(413);
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Response exceeds the allowed size.',
+            'maxBytes' => CMS_JSON_MAX_RESPONSE_BYTES,
+        ], JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+
+    $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json)) {
+        http_response_code(500);
+        echo '{"error":"Failed to encode JSON response."}';
+        exit;
+    }
+    if (strlen($json) > CMS_JSON_MAX_RESPONSE_BYTES) {
+        http_response_code(413);
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Response exceeds the allowed size.',
+            'maxBytes' => CMS_JSON_MAX_RESPONSE_BYTES,
+        ], JSON_UNESCAPED_SLASHES);
+        exit;
+    }
     http_response_code($status);
-    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    echo $json;
     exit;
 }
 
@@ -29,6 +60,9 @@ function cmsDecodeEditJsonBody(string $raw, int $maxBytes): array
     }
     if ($raw === '') {
         return [];
+    }
+    if (PoffJsonRequestLimit::exceedsStructureLimit($raw)) {
+        return ['__poffRequestTooComplex' => true];
     }
     $data = json_decode($raw, true);
     return is_array($data) ? $data : [];
@@ -117,30 +151,7 @@ function cmsCurrentRequestBaseUrl(): string
 
 function cmsLoadEnv(string $rootDir): array
 {
-    $envPath = rtrim($rootDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . '.env';
-    if (!is_file($envPath)) {
-        return [];
-    }
-
-    $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-    $env = [];
-    foreach ($lines as $line) {
-        $line = trim($line);
-        if ($line === '' || str_starts_with($line, '#')) {
-            continue;
-        }
-        $parts = explode('=', $line, 2);
-        if (count($parts) !== 2) {
-            continue;
-        }
-        $key = trim($parts[0]);
-        $value = trim(trim($parts[1]), " \t\n\r\0\x0B\"'");
-        if ($key !== '') {
-            $env[$key] = $value;
-        }
-    }
-
-    return $env;
+    return PoffEnvironmentFile::load($rootDir);
 }
 
 function cmsEnvValue(array $env, string $key): ?string

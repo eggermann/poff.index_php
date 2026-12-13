@@ -12,6 +12,21 @@ function mcpRouteFile(): string { return 'query-file.txt'; }
 function mcpRouteStyle(): string { return 'query-style'; }
 function mcpRouteDest(): string { return 'query-destination'; }
 function mcpRoutePath(): string { return 'query-path'; }
+function cmsRequestScheme(): string
+{
+    if (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') return 'https';
+    $scheme = strtolower((string) ($_SERVER['REQUEST_SCHEME'] ?? ''));
+    if (in_array($scheme, ['http', 'https'], true)) return $scheme;
+    return (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443 ? 'https' : ((int) ($_SERVER['SERVER_PORT'] ?? 0) === 80 ? 'http' : '');
+}
+function mcpRequestNodeUrl(): string
+{
+    $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
+    $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '/index.php');
+    return $host !== '' ? $scheme . '://' . $host . $script : $script;
+}
+function mcpRequestExportBaseUrl(): string { return 'https://node.example/fixture/index.php'; }
 function mcpPoffDirOverride(): string { return '/fixture/override'; }
 function mcpReadRequestData(): array { return ['path' => 'body-path', 'url' => 'https://body.example/', 'sourceId' => 'body-id', 'replace' => true, 'mode' => 'copy', 'destinationName' => 'body-name', 'createPlayer' => true]; }
 function mcpReadLimitedRequestData(int $limit): array { return mcpReadRequestData() + ['_readLimit' => $limit]; }
@@ -30,6 +45,7 @@ function handlePromptTemplate(array $args): array { return [__FUNCTION__, $args]
 function handleExportContent(array $args): array { return [__FUNCTION__, $args]; }
 function handleImportRemote(array $args): array { return [__FUNCTION__, $args]; }
 function handleRemoteWorkPresentation(array $args): array { return [__FUNCTION__, $args]; }
+function handleRemoteReferenceStatus(string $root, array $input, string $method): array { return [__FUNCTION__, $root, $input, $method]; }
 function handleConverters(array $args): array { return [__FUNCTION__, $args]; }
 function handleConvert(array $args): array { return [__FUNCTION__, $args]; }
 function handleConverterOffers(array $args): array { return [__FUNCTION__, $args]; }
@@ -61,7 +77,7 @@ function switchFragment(string $source): ?string
 }
 $root = dirname(__DIR__);
 $paths = ['viewer' => '/src/includes/viewer.php', 'standalone' => '/src/mcp/server.php', 'builder' => '/build/build.php'];
-$routes = ['workprompt', 'create', 'edit-config', 'prompt-template', 'export-content', 'reconnect-node', 'import-remote', 'remote-work-presentation', 'converters', 'convert', 'converter-offers', 'remote-converters', 'register-node', 'convert-offered', 'create-converter', 'save-converted-work', 'bulk-convert', 'converter-prompt', 'style', 'info', 'unknown-route'];
+$routes = ['workprompt', 'create', 'edit-config', 'prompt-template', 'export-content', 'reconnect-node', 'import-remote', 'remote-work-presentation', 'remote-reference-status', 'converters', 'convert', 'converter-offers', 'remote-converters', 'register-node', 'convert-offered', 'create-converter', 'save-converted-work', 'bulk-convert', 'converter-prompt', 'style', 'info', 'unknown-route'];
 $results = [];
 $dispatcherPath = $root . '/src/mcp/dispatcher.php';
 if (is_file($dispatcherPath)) {
@@ -84,6 +100,7 @@ foreach ($paths as $adapter => $path) {
     foreach ($routes as $route) {
         $_GET = ['prompt' => 'query-prompt', 'url' => 'https://query.example/', 'sourceId' => 'query-id', 'replace' => 'false', 'path' => 'query-path'];
         $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_SERVER['SCRIPT_NAME'] = '/fixture/index.php';
         $rootDir = $baseDir = '/fixture/node';
         $runtime = ['poffDir' => '/fixture/runtime-poff'];
         $mcpUrl = 'https://node.example/index.php#mcp';

@@ -74,6 +74,8 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
             'ok' => false,
             'error' => 'Folder exceeds the safe tree limits.',
         ], 413);
+    } catch (McpRouteFailure $failure) {
+        mcpJsonResponse($failure->payload(), $failure->status);
     } catch (Throwable $error) {
         mcpJsonResponse([
             'ok' => false,

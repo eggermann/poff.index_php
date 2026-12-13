@@ -224,7 +224,7 @@ export function createSidebarController({
         }
     }
 
-    async function deleteNavEntry(link) {
+    async function deleteNavEntry(link, actionButton = null) {
         if (!link) {
             return;
         }
@@ -232,16 +232,31 @@ export function createSidebarController({
         if (!targetPath) {
             return;
         }
-        const confirmed = window.confirm('Delete this item? This cannot be undone.');
+        const unmountOnly = actionButton?.getAttribute('data-nav-unmount') === '1';
+        const confirmation = unmountOnly
+            ? 'Remove this local reference? The original Work on the source Node will stay unchanged.'
+            : 'Delete this item? This cannot be undone.';
+        const confirmed = window.confirm(confirmation);
         if (!confirmed) {
             return;
         }
         const response = await requestEditDelete({
             path: targetPath,
+            unmountOnly,
         });
         if (!response || response.error) {
             window.alert(response?.error || 'Delete failed.');
             return;
+        }
+        if (unmountOnly && response.unmounted !== true) {
+            window.alert('This reference could not be unmounted. No local file was removed.');
+            return;
+        }
+        const warnings = Array.isArray(response.warnings)
+            ? response.warnings.filter((warning) => typeof warning === 'string' && warning.trim() !== '')
+            : [];
+        if (warnings.length > 0) {
+            window.alert(warnings.join('\n'));
         }
         const nextPath = targetPath.split('/').slice(0, -1).join('/');
         if (typeof navigateToPath === 'function') {
@@ -271,7 +286,8 @@ export function createSidebarController({
             return;
         }
 
-        const sourceName = sourcePath.split('/').filter(Boolean).pop() || sourcePath;
+        const displayedName = link.querySelector?.('.nav-link__label')?.textContent?.trim() || '';
+        const sourceName = displayedName || sourcePath.split('/').filter(Boolean).pop() || sourcePath;
         const name = window.prompt('New name. Leave blank to keep the current name:', sourceName);
         if (name === null) {
             return;
@@ -311,6 +327,42 @@ export function createSidebarController({
 
     function handleNavClick(event) {
         if (!navList) {
+            return;
+        }
+        const checkReferenceAction = event.target.closest?.('[data-nav-action="check-reference"]');
+        if (checkReferenceAction) {
+            event.preventDefault();
+            event.stopPropagation();
+            const path = String(checkReferenceAction.dataset.navPath || '').trim();
+            if (!path) {
+                return;
+            }
+            const label = checkReferenceAction.querySelector('.nav-row-action__label');
+            const previousLabel = label?.textContent || 'Check';
+            checkReferenceAction.disabled = true;
+            if (label) label.textContent = 'Checking…';
+            requestMcpRoute('remote-reference-status', { path })
+                .then((response) => {
+                    if (response?.ok && typeof response.label === 'string') {
+                        if (label) label.textContent = response.label;
+                        checkReferenceAction.dataset.status = String(response.status || 'unknown');
+                        checkReferenceAction.setAttribute('title', `Source status: ${response.label}. Select to check again.`);
+                        checkReferenceAction.setAttribute('aria-label', `Source status: ${response.label}. Select to check again.`);
+                        return;
+                    }
+                    if (label) label.textContent = 'Check failed';
+                    checkReferenceAction.setAttribute('title', response?.error || 'Could not check the source reference.');
+                })
+                .catch(() => {
+                    if (label) label.textContent = 'Check failed';
+                    checkReferenceAction.setAttribute('title', 'Could not check the source reference.');
+                })
+                .finally(() => {
+                    checkReferenceAction.disabled = false;
+                    if (!checkReferenceAction.dataset.status && label && label.textContent === 'Check failed') {
+                        label.textContent = previousLabel;
+                    }
+                });
             return;
         }
         const reconnectAction = event.target.closest?.('[data-nav-action="reconnect-node"]');
@@ -359,7 +411,7 @@ export function createSidebarController({
             event.preventDefault();
             event.stopPropagation();
             const rowLink = deleteAction.closest('li')?.querySelector('a[data-tree-item="1"]');
-            deleteNavEntry(rowLink).catch(() => {});
+            deleteNavEntry(rowLink, deleteAction).catch(() => {});
             return;
         }
         const moveAction = event.target.closest?.('[data-nav-action="move-target"]');
@@ -375,6 +427,12 @@ export function createSidebarController({
             target = target.parentElement;
         }
         if (!target || target.tagName !== 'A') {
+            return;
+        }
+        const externalFolderUrl = String(target.dataset.externalFolderUrl || '').trim();
+        if (externalFolderUrl) {
+            event.preventDefault();
+            window.open(externalFolderUrl, '_blank', 'noopener');
             return;
         }
         let relPath = '';

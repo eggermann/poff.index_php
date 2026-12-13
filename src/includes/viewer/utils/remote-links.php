@@ -1,7 +1,8 @@
 <?php
 
-function cmsResolveRemoteRenderedHtml(array $item): string
+function cmsResolveRemoteRenderedHtml(array $item, ?string &$availability = null): string
 {
+    $availability = null;
     $sourceUrl = trim((string) ($item['linkUrl'] ?? ($item['pageLink'] ?? ($item['pageUrl'] ?? ($item['baseUrl'] ?? '')))));
     $baseUrl = trim((string) ($item['baseUrl'] ?? ''));
     if ($baseUrl === '' && $sourceUrl !== '') {
@@ -9,19 +10,42 @@ function cmsResolveRemoteRenderedHtml(array $item): string
     }
 
     $snapshotUrl = cmsResolveRemoteRenderedSnapshotSourceUrl($sourceUrl !== '' ? $sourceUrl : $baseUrl, $item);
+    $expectedReference = cmsParseRemoteSnapshotReference($snapshotUrl);
+    $hasIdentityReference = $expectedReference !== null
+        || cmsRemoteSnapshotHasIdentityParameters($sourceUrl)
+        || cmsRemoteSnapshotHasIdentityParameters($snapshotUrl);
+    $identityConfirmed = !$hasIdentityReference;
+    if ($hasIdentityReference) {
+        $availability = 'Unknown';
+    }
     if ($snapshotUrl !== '' && cmsIsExternalLinkTarget($snapshotUrl)) {
         $response = cmsHttpGetPublic($snapshotUrl, ['Accept: application/json']);
         if (is_array($response) && ($response['ok'] ?? false)) {
             $decoded = json_decode((string) ($response['body'] ?? ''), true);
-            $renderedSnapshot = cmsRenderRemoteSnapshotHtml(is_array($decoded) ? $decoded : []);
-            if ($renderedSnapshot !== '') {
-                return $renderedSnapshot;
+            if ($expectedReference !== null && is_array($decoded)) {
+                $responseNodeId = PoffNodeIdentity::normalizeId($decoded['nodeId'] ?? null);
+                $responseWorkId = PoffConfig::normalizeWorkId($decoded['workId'] ?? null);
+                if (($decoded['resolved'] ?? null) === false) {
+                    $availability = 'Unavailable';
+                } elseif (($decoded['resolved'] ?? null) === true && $responseNodeId !== '' && $responseWorkId !== '') {
+                    $identityConfirmed = hash_equals($expectedReference['nodeId'], $responseNodeId)
+                        && hash_equals($expectedReference['workId'], $responseWorkId);
+                    $availability = $identityConfirmed ? 'Available for this reference' : 'Identity conflict';
+                }
             }
+            if ($identityConfirmed) {
+                $renderedSnapshot = cmsRenderRemoteSnapshotHtml(is_array($decoded) ? $decoded : []);
+                if ($renderedSnapshot !== '') {
+                    return $renderedSnapshot;
+                }
+            }
+        } elseif ($expectedReference !== null) {
+            $availability = 'Unavailable';
         }
     }
 
     $sourceUrl = cmsResolveRemoteRenderedSourceUrl($sourceUrl !== '' ? $sourceUrl : $baseUrl, $item);
-    if ($sourceUrl !== '' && cmsIsExternalLinkTarget($sourceUrl)) {
+    if ($identityConfirmed && $sourceUrl !== '' && cmsIsExternalLinkTarget($sourceUrl)) {
         $response = cmsHttpGetPublic($sourceUrl, ['Accept: text/html']);
         if (is_array($response) && ($response['ok'] ?? false)) {
             $liveHtml = cmsSanitizeRemoteRenderedHtml(cmsNormalizeRenderedHtmlBaseUrl(
@@ -43,6 +67,217 @@ function cmsResolveRemoteRenderedHtml(array $item): string
     }
 
     return '';
+}
+
+function cmsParseRemoteSnapshotReference(string $snapshotUrl): ?array
+{
+    $parts = parse_url(trim($snapshotUrl));
+    if (!is_array($parts)) {
+        return null;
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    if (!in_array($scheme, ['http', 'https'], true)
+        || empty($parts['host'])
+        || isset($parts['user'])
+        || isset($parts['pass'])) {
+        return null;
+    }
+
+    $query = trim((string) ($parts['query'] ?? ''));
+    if ($query === '') {
+        return null;
+    }
+    parse_str($query, $params);
+
+    $nodeId = PoffNodeIdentity::normalizeId($params['nodeId'] ?? null);
+    $workId = PoffConfig::normalizeWorkId($params['workId'] ?? null);
+    if (($params['ajax'] ?? '') !== 'snapshot'
+        || $nodeId === ''
+        || $workId === '') {
+        return null;
+    }
+
+    return ['nodeId' => $nodeId, 'workId' => $workId];
+}
+
+function cmsRemoteSnapshotHasIdentityParameters(string $url): bool
+{
+    $parts = parse_url(trim($url));
+    if (!is_array($parts)
+        || !in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+        || empty($parts['host'])
+        || isset($parts['user'])
+        || isset($parts['pass'])) {
+        return false;
+    }
+
+    $query = trim((string) ($parts['query'] ?? ''));
+    if ($query === '') {
+        return false;
+    }
+    parse_str($query, $params);
+
+    return in_array((string) ($params['ajax'] ?? ''), ['resolve', 'snapshot'], true)
+        && (array_key_exists('nodeId', $params) || array_key_exists('workId', $params));
+}
+
+/** Fetch a public Folder export only from an operator-confirmed Node address. */
+function cmsResolveRemoteFolderExport(string $rootDir, array $reference): ?array
+{
+    $nodeId = PoffNodeIdentity::normalizeId($reference['remoteNodeId'] ?? null);
+    $workId = PoffConfig::normalizeWorkId($reference['remoteWorkId'] ?? null);
+    if ($nodeId === '' || $workId === '') {
+        return null;
+    }
+
+    $addresses = PoffRemoteNodeAddresses::load($rootDir);
+    $address = PoffRemoteNodeAddresses::normalizeUrl($addresses[$nodeId] ?? '');
+    if ($address === '') {
+        return null;
+    }
+
+    $exportUrl = $address . '?' . http_build_query([
+        'mcp' => '1',
+        'route' => 'export-content',
+        'nodeId' => $nodeId,
+        'workId' => $workId,
+    ], '', '&', PHP_QUERY_RFC3986);
+    $response = cmsHttpGetPublic($exportUrl, ['Accept: application/json'], 16777216);
+    $body = $response['body'] ?? null;
+    if (empty($response['ok']) || !is_string($body) || strlen($body) > 16777216) {
+        return null;
+    }
+
+    $payload = json_decode($body, true);
+    if (!is_array($payload)
+        || ($payload['route'] ?? '') !== 'export-content'
+        || ($payload['allowed'] ?? false) !== true
+        || PoffNodeIdentity::normalizeId($payload['source']['nodeId'] ?? null) !== $nodeId
+        || !is_array($payload['root'] ?? null)
+        || !hash_equals($workId, trim((string) ($payload['root']['workId'] ?? '')))
+        || !is_array($payload['items'] ?? null)
+        || count($payload['items']) > 5000) {
+        return null;
+    }
+
+    return [
+        'nodeId' => $nodeId,
+        'workId' => $workId,
+        'address' => $address,
+        'payload' => $payload,
+    ];
+}
+
+function cmsRemoteFolderUrlIsOnOwner(string $url, string $ownerAddress): bool
+{
+    $urlParts = parse_url(trim($url));
+    $ownerParts = parse_url(trim($ownerAddress));
+    if (!is_array($urlParts) || !is_array($ownerParts)
+        || strtolower((string) ($urlParts['scheme'] ?? '')) !== 'https'
+        || strtolower((string) ($ownerParts['scheme'] ?? '')) !== 'https'
+        || isset($urlParts['user']) || isset($urlParts['pass']) || isset($urlParts['fragment'])
+        || strtolower((string) ($urlParts['host'] ?? '')) !== strtolower((string) ($ownerParts['host'] ?? ''))
+        || (int) ($urlParts['port'] ?? 443) !== (int) ($ownerParts['port'] ?? 443)) {
+        return false;
+    }
+
+    return true;
+}
+
+function cmsRemoteFolderChildHref(
+    string $nodeId,
+    string $workId,
+    string $mountNodeId,
+    string $mountWorkId,
+    string $mountPath,
+    string $name
+): string
+{
+    return '?' . http_build_query([
+        'view' => '1',
+        'remoteNodeId' => $nodeId,
+        'remoteWorkId' => $workId,
+        'remoteKind' => 'folder',
+        'remoteMountNodeId' => $mountNodeId,
+        'remoteMountWorkId' => $mountWorkId,
+        'remoteMountPath' => $mountPath,
+        'remoteName' => $name,
+    ], '', '&', PHP_QUERY_RFC3986);
+}
+
+/** Convert remote export records to a small allowlisted local Worktype context. */
+function cmsNormalizeRemoteFolderItems(
+    array $items,
+    string $nodeId,
+    string $mountPath,
+    string $ownerAddress,
+    string $mountNodeId,
+    string $mountWorkId,
+    int $depth = 0,
+    ?int &$itemCount = null
+): array {
+    if ($depth > 24) {
+        throw new LengthException('Remote Folder export exceeds the viewer depth limit.');
+    }
+    $itemCount ??= 0;
+    $normalized = [];
+    foreach ($items as $item) {
+        if (!is_array($item) || ++$itemCount > 5000) {
+            throw new LengthException('Remote Folder export exceeds the viewer item limit.');
+        }
+        $name = trim((string) ($item['name'] ?? ''));
+        if ($name === '' || strlen($name) > 255 || str_starts_with($name, '.')
+            || str_contains($name, '/') || str_contains($name, '\\')
+            || preg_match('/[\x00-\x1f\x7f]/', $name) === 1) {
+            continue;
+        }
+
+        $type = strtolower(trim((string) ($item['type'] ?? 'file')));
+        $isFolder = $type === 'folder' || ($item['isFolder'] ?? false) === true;
+        $kind = strtolower(trim((string) ($item['kind'] ?? '')));
+        $workId = PoffConfig::normalizeWorkId($item['workId'] ?? ($item['reference']['workId'] ?? null));
+        $pageLink = trim((string) ($item['pageLink'] ?? ''));
+        if (!cmsRemoteFolderUrlIsOnOwner($pageLink, $ownerAddress)) {
+            $pageLink = '';
+        }
+        $srcUrl = trim((string) ($item['srcUrl'] ?? ''));
+        if (!cmsRemoteFolderUrlIsOnOwner($srcUrl, $ownerAddress)) {
+            $srcUrl = '';
+        }
+        if ($isFolder && $workId !== '') {
+            $pageLink = cmsRemoteFolderChildHref($nodeId, $workId, $mountNodeId, $mountWorkId, $mountPath, $name);
+        }
+
+        $extension = strtolower((string) pathinfo($name, PATHINFO_EXTENSION));
+        $children = !empty($item['children']) && is_array($item['children'])
+            ? cmsNormalizeRemoteFolderItems($item['children'], $nodeId, $mountPath, $ownerAddress, $mountNodeId, $mountWorkId, $depth + 1, $itemCount)
+            : [];
+        $normalized[] = [
+            'name' => $name,
+            'title' => substr(trim((string) ($item['title'] ?? $name)), 0, 1000),
+            'type' => $isFolder ? 'folder' : 'file',
+            'kind' => $kind,
+            'path' => substr(trim((string) ($item['path'] ?? $name)), 0, 2048),
+            'relativePath' => substr(trim((string) ($item['relativePath'] ?? $item['path'] ?? $name)), 0, 2048),
+            'slug' => substr(trim((string) ($item['slug'] ?? '')), 0, 255),
+            'isFolder' => $isFolder,
+            'isFile' => !$isFolder,
+            'isImage' => !$isFolder && ($kind === 'image' || in_array($extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif'], true)),
+            'isVideo' => !$isFolder && ($kind === 'video' || in_array($extension, ['mp4', 'webm', 'mov', 'm4v'], true)),
+            'isAudio' => !$isFolder && ($kind === 'audio' || in_array($extension, ['mp3', 'wav', 'ogg', 'm4a', 'aac'], true)),
+            'isPdf' => !$isFolder && ($kind === 'pdf' || $extension === 'pdf'),
+            'isText' => !$isFolder && ($kind === 'text' || in_array($extension, ['txt', 'md', 'csv'], true)),
+            'extension' => $extension,
+            'size' => is_numeric($item['size'] ?? null) ? max(0, (int) $item['size']) : 0,
+            'mimeType' => substr(trim((string) ($item['mimeType'] ?? '')), 0, 255),
+            'pageLink' => $pageLink,
+            'srcUrl' => $srcUrl,
+            'children' => $children,
+            'childCount' => count($children),
+        ];
+    }
+
+    return $normalized;
 }
 
 function cmsNormalizeRemoteAssetBaseUrl(string $url): string
@@ -133,6 +368,22 @@ function cmsResolveRemoteRenderedSnapshotSourceUrl(string $sourceUrl, array $ite
     $basePath = preg_replace('~/index\.php$~i', '/', $basePath);
     if (!is_string($basePath) || $basePath === '') {
         $basePath = '/';
+    }
+
+    $query = trim((string) ($parts['query'] ?? ''));
+    if ($query !== '') {
+        parse_str($query, $params);
+        $nodeId = PoffNodeIdentity::normalizeId($params['nodeId'] ?? null);
+        $workId = PoffConfig::normalizeWorkId($params['workId'] ?? null);
+        if (($params['ajax'] ?? '') === 'resolve'
+            && $nodeId !== ''
+            && $workId !== '') {
+            return $scheme . '://' . $host . $port . $basePath . '?' . http_build_query([
+                'ajax' => 'snapshot',
+                'nodeId' => $nodeId,
+                'workId' => $workId,
+            ], '', '&', PHP_QUERY_RFC3986);
+        }
     }
 
     $fragment = trim((string) ($parts['fragment'] ?? ''));

@@ -5,6 +5,9 @@ declare(strict_types=1);
 final class PoffConverterImageOperation
 {
     private const MAX_OUTPUT_BYTES = 104857600;
+    private const MAX_PROCESS_OUTPUT_BYTES_PER_DRAIN = 65536;
+    private const CLI_PROCESS_TIMEOUT_SECONDS = 30;
+    private const MAX_IMAGE_SEQUENCE_LENGTH = 17;
 
     public static function qualityPreset(string $quality): array
     {
@@ -39,6 +42,12 @@ final class PoffConverterImageOperation
         return null;
     }
 
+    public static function cliProcessAvailable(): bool
+    {
+        return function_exists('proc_open') && function_exists('proc_get_status')
+            && function_exists('proc_terminate');
+    }
+
     public static function convertWithImagick(string $path, string $format, array $preset): ?string
     {
         if (!class_exists('Imagick')) {
@@ -46,7 +55,14 @@ final class PoffConverterImageOperation
         }
         $previousLimits = [];
         try {
-            foreach (['RESOURCETYPE_MEMORY' => 268435456, 'RESOURCETYPE_MAP' => 536870912, 'RESOURCETYPE_DISK' => 536870912, 'RESOURCETYPE_TIME' => 25, 'RESOURCETYPE_THREAD' => 2] as $name => $limit) {
+            foreach ([
+                'RESOURCETYPE_MEMORY' => 268435456,
+                'RESOURCETYPE_MAP' => 536870912,
+                'RESOURCETYPE_DISK' => 536870912,
+                'RESOURCETYPE_TIME' => 25,
+                'RESOURCETYPE_THREAD' => 2,
+                'RESOURCETYPE_LISTLENGTH' => self::MAX_IMAGE_SEQUENCE_LENGTH,
+            ] as $name => $limit) {
                 $constant = 'Imagick::' . $name;
                 if (!defined($constant)) {
                     return null;
@@ -54,7 +70,12 @@ final class PoffConverterImageOperation
                 $type = constant($constant);
                 $previous = Imagick::getResourceLimit($type);
                 $previousLimits[$type] = $previous;
-                if (!Imagick::setResourceLimit($type, $previous > 0 ? min($previous, $limit) : $limit)) {
+                $requestedLimit = $previous > 0 ? min($previous, $limit) : $limit;
+                if (!Imagick::setResourceLimit($type, $requestedLimit)) {
+                    return null;
+                }
+                $effectiveLimit = Imagick::getResourceLimit($type);
+                if ($effectiveLimit < 1 || $effectiveLimit > $requestedLimit) {
                     return null;
                 }
             }
@@ -89,10 +110,17 @@ final class PoffConverterImageOperation
         }
     }
 
-    public static function convertWithCli(string $path, string $format, array $preset, bool $flattenAlpha = false, ?string $binary = null): ?string
+    public static function convertWithCli(
+        string $path,
+        string $format,
+        array $preset,
+        bool $flattenAlpha = false,
+        ?string $binary = null,
+        int $timeoutSeconds = self::CLI_PROCESS_TIMEOUT_SECONDS
+    ): ?string
     {
         $binary ??= self::findCliBinary();
-        if ($binary === null || !function_exists('exec')) {
+        if ($binary === null || !self::cliProcessAvailable()) {
             return null;
         }
         $workspace = self::privateWorkspace();
@@ -101,29 +129,192 @@ final class PoffConverterImageOperation
         }
         $output = $workspace . DIRECTORY_SEPARATOR . 'output.' . $format;
 
-        $args = [escapeshellarg($binary), '-limit', 'memory', '256MiB', '-limit', 'map', '512MiB', '-limit', 'disk', '512MiB', '-limit', 'time', '25', '-limit', 'thread', '2', escapeshellarg($path . '[0]'), '-auto-orient'];
+        $args = [$binary, '-limit', 'memory', '256MiB', '-limit', 'map', '512MiB', '-limit', 'disk', '512MiB', '-limit', 'time', '25', '-limit', 'thread', '2', $path . '[0]', '-auto-orient'];
         if (!empty($preset['maxWidth'])) {
             $args[] = '-resize';
-            $args[] = escapeshellarg((string) ((int) $preset['maxWidth']) . 'x>');
+            $args[] = (string) ((int) $preset['maxWidth']) . 'x>';
         }
         if ($flattenAlpha) {
             array_push($args, '-background', 'white', '-alpha', 'remove', '-alpha', 'off');
         }
         $args[] = '-strip';
         $args[] = '-quality';
-        $args[] = escapeshellarg((string) ((int) $preset['quality']));
-        $args[] = escapeshellarg($output);
-        $cmd = implode(' ', $args) . ' 2>/dev/null';
+        $args[] = (string) ((int) $preset['quality']);
+        $args[] = $output;
         try {
-            @exec($cmd, $unused, $code);
-            $size = $code === 0 && is_file($output) ? @filesize($output) : false;
-            $body = is_int($size) && $size > 0 && $size <= self::MAX_OUTPUT_BYTES
-                ? (string) file_get_contents($output) : '';
+            $code = self::runCliProcess($args, $timeoutSeconds, [
+                'MAGICK_LIST_LENGTH_LIMIT' => (string) self::MAX_IMAGE_SEQUENCE_LENGTH,
+                'MAGICK_TEMPORARY_PATH' => $workspace,
+            ]);
+            $body = $code === 0 ? (self::readOutputFile($output) ?? '') : '';
         } finally {
             @unlink($output);
             @rmdir($workspace);
         }
         return $body !== '' ? $body : null;
+    }
+
+    /** Read completed CLI output through one identity-checked, byte-bounded handle. */
+    public static function readOutputFile(
+        string $path,
+        int $maxBytes = self::MAX_OUTPUT_BYTES,
+        ?int &$bytesRead = null
+    ): ?string {
+        $bytesRead = 0;
+        $limit = max(0, $maxBytes);
+        clearstatcache(true, $path);
+        $pathStat = @lstat($path);
+        if (!is_array($pathStat) || (($pathStat['mode'] ?? 0) & 0170000) !== 0100000
+            || (int) ($pathStat['nlink'] ?? 0) !== 1
+            || (int) ($pathStat['size'] ?? PHP_INT_MAX) > $limit) {
+            return null;
+        }
+        $stream = @fopen($path, 'rb');
+        if (!is_resource($stream)) {
+            return null;
+        }
+        try {
+            $openedStat = @fstat($stream);
+            if (!is_array($openedStat) || (($openedStat['mode'] ?? 0) & 0170000) !== 0100000
+                || (int) ($openedStat['dev'] ?? -1) !== (int) ($pathStat['dev'] ?? -2)
+                || (int) ($openedStat['ino'] ?? -1) !== (int) ($pathStat['ino'] ?? -2)
+                || (int) ($openedStat['nlink'] ?? 0) !== 1
+                || (int) ($openedStat['size'] ?? PHP_INT_MAX) > $limit) {
+                return null;
+            }
+            $contents = @stream_get_contents($stream, $limit + 1);
+            if (!is_string($contents)) {
+                return null;
+            }
+            $bytesRead = strlen($contents);
+            if ($bytesRead === 0 || $bytesRead > $limit) {
+                return null;
+            }
+            $finalStat = @fstat($stream);
+            if (!is_array($finalStat) || (($finalStat['mode'] ?? 0) & 0170000) !== 0100000
+                || (int) ($finalStat['dev'] ?? -1) !== (int) ($openedStat['dev'] ?? -2)
+                || (int) ($finalStat['ino'] ?? -1) !== (int) ($openedStat['ino'] ?? -2)
+                || (int) ($finalStat['nlink'] ?? 0) !== 1
+                || (int) ($finalStat['size'] ?? PHP_INT_MAX) !== $bytesRead) {
+                return null;
+            }
+            return $contents;
+        } finally {
+            fclose($stream);
+        }
+    }
+
+    /** Run decoder without a shell and enforce a hard wall-clock deadline. */
+    private static function runCliProcess(array $arguments, int $timeoutSeconds, array $environmentOverrides): ?int
+    {
+        if (!self::cliProcessAvailable() || $arguments === [] || $timeoutSeconds < 1) {
+            return null;
+        }
+        $processEnvironment = getenv();
+        if (!is_array($processEnvironment)) {
+            return null;
+        }
+        foreach ($environmentOverrides as $name => $value) {
+            if (!is_string($name) || !is_string($value) || $name === '') {
+                return null;
+            }
+            $processEnvironment[$name] = $value;
+        }
+
+        $pipes = [];
+        $process = @proc_open(
+            $arguments,
+            [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ],
+            $pipes,
+            null,
+            $processEnvironment,
+            ['bypass_shell' => true]
+        );
+        if (!is_resource($process)) {
+            return null;
+        }
+
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+        foreach ([1, 2] as $pipeIndex) {
+            if (isset($pipes[$pipeIndex]) && is_resource($pipes[$pipeIndex])) {
+                stream_set_blocking($pipes[$pipeIndex], false);
+            }
+        }
+
+        $deadline = microtime(true) + $timeoutSeconds;
+        $exitCode = null;
+        $timedOut = false;
+        do {
+            foreach ([1, 2] as $pipeIndex) {
+                self::discardProcessOutput($pipes[$pipeIndex] ?? null);
+            }
+            $status = @proc_get_status($process);
+            if (!is_array($status)) {
+                break;
+            }
+            if (($status['running'] ?? false) !== true) {
+                $exitCode = is_int($status['exitcode'] ?? null) ? $status['exitcode'] : null;
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                @proc_terminate($process, 9);
+                break;
+            }
+            usleep(50000);
+        } while (true);
+
+        if ($timedOut) {
+            $reapDeadline = microtime(true) + 2;
+            do {
+                foreach ([1, 2] as $pipeIndex) {
+                    self::discardProcessOutput($pipes[$pipeIndex] ?? null);
+                }
+                $status = @proc_get_status($process);
+                if (!is_array($status) || ($status['running'] ?? false) !== true) {
+                    if (is_array($status) && is_int($status['exitcode'] ?? null)) {
+                        $exitCode = $status['exitcode'];
+                    }
+                    break;
+                }
+                usleep(50000);
+            } while (microtime(true) < $reapDeadline);
+            @proc_terminate($process, 9);
+        }
+
+        foreach ([1, 2] as $pipeIndex) {
+            if (isset($pipes[$pipeIndex]) && is_resource($pipes[$pipeIndex])) {
+                self::discardProcessOutput($pipes[$pipeIndex]);
+                fclose($pipes[$pipeIndex]);
+            }
+        }
+        $closedCode = @proc_close($process);
+        if ($exitCode === null && is_int($closedCode) && $closedCode >= 0) {
+            $exitCode = $closedCode;
+        }
+
+        return $timedOut ? null : $exitCode;
+    }
+
+    private static function discardProcessOutput(mixed $pipe): void
+    {
+        if (!is_resource($pipe)) {
+            return;
+        }
+        $remaining = self::MAX_PROCESS_OUTPUT_BYTES_PER_DRAIN;
+        while ($remaining > 0 && !feof($pipe)) {
+            $chunk = @fread($pipe, min(8192, $remaining));
+            if (!is_string($chunk) || $chunk === '') {
+                break;
+            }
+            $remaining -= strlen($chunk);
+        }
     }
 
     public static function privateWorkspace(): ?string

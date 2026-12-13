@@ -137,9 +137,10 @@ trait PoffConfigLayoutViewHelpers
     {
         $resolved = Worktype::normalizeLayout($layout, $section);
         $localLayoutDir = $fileName === null ? self::folderLayoutDir($dir) : self::fileLayoutDir($dir, $fileName);
+        $directories = self::ancestorDirectories($dir);
         $hasLocalWrapperFiles = self::hasWrapperFiles($localLayoutDir);
         if (self::isImplicitDefaultLayoutValue($layout, $section) && !$hasLocalWrapperFiles) {
-            $inheritedConfiguredLayout = self::resolveInheritedConfiguredLayout($dir, $section, $fileName !== null);
+            $inheritedConfiguredLayout = self::resolveInheritedConfiguredLayout($directories, $section, $fileName !== null);
             if (is_array($inheritedConfiguredLayout)) {
                 $inheritActualLayout = ($resolved['preset'] ?? '') === 'actual';
                 $resolved = $inheritedConfiguredLayout;
@@ -218,7 +219,7 @@ trait PoffConfigLayoutViewHelpers
         $layoutDir = null;
         $resolved['directory'] = $localRelativeDir;
         $resolved['localDirectory'] = $localRelativeDir;
-        $inheritedLayout = self::findInheritedLayoutDir($dir, $localLayoutDir);
+        $inheritedLayout = self::findInheritedLayoutDir($directories, $localLayoutDir);
         if (is_array($inheritedLayout)) $resolved['inheritedDirectory'] = $inheritedLayout['relative'];
 
         $assets = [];

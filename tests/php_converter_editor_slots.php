@@ -42,4 +42,5 @@ echo json_encode([
     'exactPixelBoundary' => PoffConverterImagePolicy::dimensionsWithinBudget([10000, 4000]),
     'pixelOverflow' => PoffConverterImagePolicy::dimensionsWithinBudget([10000, 4001]),
     'edgeOverflow' => PoffConverterImagePolicy::dimensionsWithinBudget([32769, 1]),
+    'unknownDimensionsRejected' => !PoffConverterImagePolicy::dimensionsWithinBudget(null),
 ]);

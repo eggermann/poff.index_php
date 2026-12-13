@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/Core/FilesystemPathPolicy.php';
 
 function cmsEditModeDeniedMarkers(): array
 {
@@ -12,9 +13,17 @@ function cmsEditModeAllowedForDirectory(string $directory, ?string $scopeRoot = 
         return false;
     }
 
-    $root = $scopeRoot !== null ? realpath($scopeRoot) : null;
-    if ($root === false) {
-        $root = null;
+    $root = null;
+    if ($scopeRoot !== null) {
+        $root = realpath($scopeRoot);
+        if (!is_string($root) || !is_dir($root)) {
+            return false;
+        }
+
+        $rootPrefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if ($current !== $root && !str_starts_with($current, $rootPrefix)) {
+            return false;
+        }
     }
 
     while ($current !== false) {
@@ -25,7 +34,11 @@ function cmsEditModeAllowedForDirectory(string $directory, ?string $scopeRoot = 
         }
 
         if ($root !== null && $current === $root) {
-            break;
+            return true;
+        }
+
+        if ($root !== null && PoffFilesystemPathPolicy::hasNodeBoundaryMarker($current)) {
+            return false;
         }
 
         $parent = dirname($current);
@@ -35,5 +48,5 @@ function cmsEditModeAllowedForDirectory(string $directory, ?string $scopeRoot = 
         $current = realpath($parent);
     }
 
-    return true;
+    return $root === null;
 }

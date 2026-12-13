@@ -7,7 +7,7 @@ require_once __DIR__ . '/../../includes/Converter.php';
 function handleCreateConverter(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
-    $payload = is_array($opts['payload'] ?? null) ? $opts['payload'] : mcpReadRequestData();
+    $payload = is_array($opts['payload'] ?? null) ? $opts['payload'] : [];
     $path = trim((string) ($payload['path'] ?? $opts['path'] ?? ''), "/\\");
     $name = trim((string) ($payload['name'] ?? ''));
 
@@ -26,7 +26,25 @@ function handleCreateConverter(array $opts): array
         ];
     }
 
-    $result = Converter::ensureVisibleConverterFolder($rootDir, $name);
+    try {
+        $writeState = PoffConfig::withNodeMutationLock($rootDir, static function () use ($rootDir, $name): array {
+            $lockedAccess = mcpEditorAccessState($rootDir);
+            if (!$lockedAccess['allowed']) {
+                return ['access' => $lockedAccess];
+            }
+            return ['result' => Converter::ensureVisibleConverterFolderLocked($rootDir, $name)];
+        });
+    } catch (RuntimeException) {
+        return [
+            'route' => 'create-converter',
+            'ok' => false,
+            'error' => 'Could not lock Node converter creation.',
+        ];
+    }
+    if (isset($writeState['access'])) {
+        return array_merge(['route' => 'create-converter'], $writeState['access']);
+    }
+    $result = is_array($writeState['result'] ?? null) ? $writeState['result'] : [];
     if (($result['ok'] ?? false) !== true) {
         return [
             'route' => 'create-converter',

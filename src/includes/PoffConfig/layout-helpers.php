@@ -107,12 +107,170 @@ trait PoffConfigLayoutHelpers
             : 'work.hbs';
     }
 
-    public static function writeManagedLayoutFiles(string $layoutDir, array $managedFiles): void
+    public static function snapshotManagedLayoutDirectories(
+        array $directories,
+        int $maximumBytes = 33554432,
+        ?array $names = null
+    ): array|false
     {
-        if (self::layoutDirectoryIsLinked($layoutDir)) {
-            return;
+        $snapshot = [];
+        $totalBytes = 0;
+        $managedNames = $names === null
+            ? ['template.hbs', 'style.css', 'script.js', 'work.hbs', 'works.hbs']
+            : array_values(array_unique($names));
+        foreach ($managedNames as $name) {
+            if (!is_string($name) || $name === '' || $name === '.' || $name === '..'
+                || str_contains($name, '/') || str_contains($name, '\\')) {
+                return false;
+            }
+        }
+        foreach (array_values(array_unique($directories)) as $directory) {
+            if (!is_string($directory) || $directory === '') {
+                return false;
+            }
+            $parent = dirname($directory);
+            if (is_link($directory) || (basename($parent) === '.works' && is_link($parent))) {
+                return false;
+            }
+            $directoryExists = file_exists($directory);
+            if ($directoryExists && !is_dir($directory)) {
+                return false;
+            }
+            $directoryMode = $directoryExists ? @fileperms($directory) : false;
+            if ($directoryExists && !is_int($directoryMode)) {
+                return false;
+            }
+            $directorySnapshot = [
+                'exists' => $directoryExists,
+                'mode' => is_int($directoryMode) ? ($directoryMode & 0777) : null,
+                'files' => [],
+            ];
+            foreach ($managedNames as $name) {
+                $path = $directory . DIRECTORY_SEPARATOR . $name;
+                if (is_link($path)) {
+                    return false;
+                }
+                $exists = file_exists($path);
+                if ($exists && !is_file($path)) {
+                    return false;
+                }
+                if (!$exists) {
+                    $directorySnapshot['files'][$name] = ['exists' => false];
+                    continue;
+                }
+                $size = @filesize($path);
+                $mode = @fileperms($path);
+                if (!is_int($size) || $size < 0 || !is_int($mode) || $size > $maximumBytes - $totalBytes) {
+                    return false;
+                }
+                $remainingBytes = max(0, $maximumBytes - $totalBytes);
+                $contents = self::readSafeLayoutFileContents($directory, $name, $remainingBytes);
+                if (!is_string($contents) || strlen($contents) !== $size) {
+                    return false;
+                }
+                $totalBytes += $size;
+                $directorySnapshot['files'][$name] = [
+                    'exists' => true,
+                    'contents' => $contents,
+                    'mode' => $mode & 0777,
+                ];
+            }
+            $snapshot[$directory] = $directorySnapshot;
         }
 
+        return $snapshot;
+    }
+
+    public static function restoreManagedLayoutDirectories(array $snapshot): bool
+    {
+        $success = true;
+        foreach ($snapshot as $directory => $directorySnapshot) {
+            if (!is_string($directory) || !is_array($directorySnapshot) || is_link($directory)) {
+                $success = false;
+                continue;
+            }
+            if (!is_dir($directory)) {
+                if (file_exists($directory) || !@mkdir($directory, 0755, true)) {
+                    $success = false;
+                    continue;
+                }
+            }
+            if (is_link($directory) || (basename(dirname($directory)) === '.works' && is_link(dirname($directory)))) {
+                $success = false;
+                continue;
+            }
+            foreach (($directorySnapshot['files'] ?? []) as $name => $fileSnapshot) {
+                if (!is_string($name) || $name === '' || $name === '.' || $name === '..'
+                    || str_contains($name, '/') || str_contains($name, '\\') || !is_array($fileSnapshot)) {
+                    $success = false;
+                    continue;
+                }
+                $path = $directory . DIRECTORY_SEPARATOR . $name;
+                if (is_link($path)) {
+                    $success = false;
+                    continue;
+                }
+                if (empty($fileSnapshot['exists'])) {
+                    if (file_exists($path) && (!is_file($path) || !@unlink($path))) {
+                        $success = false;
+                    }
+                    continue;
+                }
+                $contents = $fileSnapshot['contents'] ?? null;
+                $mode = $fileSnapshot['mode'] ?? null;
+                if (!is_string($contents) || !is_int($mode)) {
+                    $success = false;
+                    continue;
+                }
+                $temporaryPath = @tempnam($directory, '.poff-layout-rollback-');
+                if (!is_string($temporaryPath) || $temporaryPath === '') {
+                    $success = false;
+                    continue;
+                }
+                $written = @file_put_contents($temporaryPath, $contents, LOCK_EX);
+                $restored = $written === strlen($contents)
+                    && @chmod($temporaryPath, $mode)
+                    && !is_link($path)
+                    && @rename($temporaryPath, $path);
+                if (!$restored) {
+                    $success = false;
+                }
+                if (is_file($temporaryPath)) {
+                    @unlink($temporaryPath);
+                }
+            }
+            if (!empty($directorySnapshot['exists']) && is_int($directorySnapshot['mode'] ?? null)) {
+                if (!@chmod($directory, $directorySnapshot['mode'])) {
+                    $success = false;
+                }
+            } elseif (empty($directorySnapshot['exists']) && self::isDirectoryEmpty($directory)) {
+                if (!@rmdir($directory)) {
+                    $success = false;
+                }
+            }
+        }
+
+        return $success;
+    }
+
+    public static function writeManagedLayoutFiles(string $layoutDir, array $managedFiles): bool
+    {
+        if (self::layoutDirectoryIsLinked($layoutDir)) {
+            return false;
+        }
+
+        $snapshotNames = [];
+        foreach ($managedFiles as $name => $contents) {
+            if ($contents !== null) {
+                $snapshotNames[] = $name;
+            }
+        }
+        $snapshot = self::snapshotManagedLayoutDirectories([$layoutDir], 33554432, $snapshotNames);
+        if ($snapshot === false) {
+            return false;
+        }
+
+        $success = true;
         foreach ($managedFiles as $name => $contents) {
             if ($contents === null) {
                 continue;
@@ -120,37 +278,53 @@ trait PoffConfigLayoutHelpers
 
             $targetPath = $layoutDir . DIRECTORY_SEPARATOR . $name;
             if (is_link($targetPath)) {
+                $success = false;
                 continue;
             }
             if (trim($contents) === '') {
                 if (is_file($targetPath)) {
-                    unlink($targetPath);
+                    if (!@unlink($targetPath)) {
+                        $success = false;
+                    }
+                } elseif (file_exists($targetPath)) {
+                    $success = false;
                 }
                 continue;
             }
 
             if (!is_dir($layoutDir)) {
-                mkdir($layoutDir, 0755, true);
+                if (!@mkdir($layoutDir, 0755, true) && !is_dir($layoutDir)) {
+                    $success = false;
+                    continue;
+                }
             }
 
             if (self::layoutDirectoryIsLinked($layoutDir) || is_link($targetPath) || !is_dir($layoutDir)) {
+                $success = false;
                 continue;
             }
             $targetExists = file_exists($targetPath);
             $permissions = $targetExists ? @fileperms($targetPath) : (0666 & ~umask());
             if (!is_int($permissions)
                 || ($targetExists && (!is_file($targetPath) || ($permissions & 0222) === 0 || !is_writable($targetPath)))) {
+                $success = false;
                 continue;
             }
             $temporaryPath = @tempnam($layoutDir, '.poff-layout-');
             if ($temporaryPath === false) {
+                $success = false;
                 continue;
             }
             try {
-                if (@file_put_contents($temporaryPath, $contents, LOCK_EX) !== strlen($contents)
+                $writer = $GLOBALS['__poff_managed_layout_writer'] ?? null;
+                $written = is_callable($writer)
+                    ? $writer($temporaryPath, $contents)
+                    : @file_put_contents($temporaryPath, $contents, LOCK_EX);
+                if (!is_int($written) || $written !== strlen($contents)
                     || !@chmod($temporaryPath, $permissions & 0777)
                     || is_link($targetPath)
                     || !@rename($temporaryPath, $targetPath)) {
+                    $success = false;
                     continue;
                 }
             } finally {
@@ -163,6 +337,13 @@ trait PoffConfigLayoutHelpers
         if (self::isDirectoryEmpty($layoutDir)) {
             @rmdir($layoutDir);
         }
+
+        if (!$success) {
+            self::restoreManagedLayoutDirectories($snapshot);
+            return false;
+        }
+
+        return true;
     }
 
     private static function layoutDirectoryIsLinked(string $layoutDir): bool
@@ -193,8 +374,50 @@ trait PoffConfigLayoutHelpers
                 return null;
             }
         }
+        if ($parts === []) {
+            return null;
+        }
 
-        return $base . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $parts);
+        $candidate = $base;
+        foreach ($parts as $part) {
+            $candidate .= DIRECTORY_SEPARATOR . $part;
+            if (is_link($candidate) || !is_dir($candidate)) {
+                return null;
+            }
+        }
+
+        $resolved = realpath($candidate);
+        $basePrefix = rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (!is_string($resolved) || !str_starts_with($resolved, $basePrefix)) {
+            return null;
+        }
+
+        return $resolved;
+    }
+
+    public static function resolveOriginalLayoutDirectory(string $relativeDir, string $nodeRoot): ?string
+    {
+        $directory = self::resolveRelativeDirectory($relativeDir);
+        $root = realpath($nodeRoot);
+        if ($directory === null || !is_string($root)) {
+            return null;
+        }
+
+        $prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (!str_starts_with($directory, $prefix)) {
+            return null;
+        }
+        $name = basename($directory);
+        if ($name !== self::DEFAULT_LAYOUT_FOLDER
+            && !(basename(dirname($directory)) === '.works' && str_ends_with($name, '.layout'))) {
+            return null;
+        }
+        $owner = self::presentationNodeRoot($directory);
+        if (is_string($owner) && $owner !== $root && str_starts_with($owner, $prefix)) {
+            return null;
+        }
+
+        return $directory;
     }
 
     public static function encodeRelativePath(string $path): string
@@ -227,9 +450,14 @@ trait PoffConfigLayoutHelpers
             return [$assets, $files];
         }
 
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($layoutDir, FilesystemIterator::SKIP_DOTS)
+        $directories = new RecursiveDirectoryIterator($layoutDir, FilesystemIterator::SKIP_DOTS);
+        $nodeBoundedDirectories = new RecursiveCallbackFilterIterator(
+            $directories,
+            static fn(SplFileInfo $entry): bool => !$entry->isLink()
+                && (!$entry->isDir()
+                    || !PoffFilesystemPathPolicy::hasNodeBoundaryMarker($entry->getPathname()))
         );
+        $iterator = new RecursiveIteratorIterator($nodeBoundedDirectories);
         $entriesSeen = 0;
         $totalBytes = 0;
 
@@ -280,15 +508,19 @@ trait PoffConfigLayoutHelpers
             return false;
         }
 
-        $entries = scandir($dir);
-        if ($entries === false) {
+        $directory = @opendir($dir);
+        if (!is_resource($directory)) {
             return false;
         }
 
-        foreach ($entries as $entry) {
-            if ($entry !== '.' && $entry !== '..') {
-                return false;
+        try {
+            while (($entry = readdir($directory)) !== false) {
+                if ($entry !== '.' && $entry !== '..') {
+                    return false;
+                }
             }
+        } finally {
+            closedir($directory);
         }
 
         return true;
@@ -322,26 +554,43 @@ trait PoffConfigLayoutHelpers
         return self::isSafeLayoutDirectory($layoutDir) && !is_link($path) && is_file($path);
     }
 
-    public static function readSafeLayoutFileContents(string $layoutDir, string $fileName): ?string
+    public static function readSafeLayoutFileContents(
+        string $layoutDir,
+        string $fileName,
+        ?int $maxBytes = null
+    ): ?string
     {
-        if (!self::isSafeLayoutFile($layoutDir, $fileName)) {
+        $maxBytes ??= self::MAX_LAYOUT_TEXT_FILE_BYTES;
+        if ($maxBytes < 0 || !self::isSafeLayoutFile($layoutDir, $fileName)) {
             return null;
         }
         $path = rtrim($layoutDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
+        $pathState = @lstat($path);
+        if (!is_array($pathState) || (($pathState['mode'] ?? 0) & 0170000) !== 0100000) {
+            return null;
+        }
         $stream = @fopen($path, 'rb');
         if (!is_resource($stream)) {
             return null;
         }
         try {
-            $stat = fstat($stream);
-            if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
+            $stat = @fstat($stream);
+            if (!is_array($stat)
+                || (($stat['mode'] ?? 0) & 0170000) !== 0100000
+                || (int) ($stat['dev'] ?? -1) !== (int) ($pathState['dev'] ?? -2)
+                || (int) ($stat['ino'] ?? -1) !== (int) ($pathState['ino'] ?? -2)
+                || (int) ($stat['size'] ?? $maxBytes + 1) > $maxBytes) {
                 return null;
             }
-            $contents = stream_get_contents($stream, self::MAX_LAYOUT_TEXT_FILE_BYTES + 1);
+            $contents = stream_get_contents($stream, $maxBytes + 1);
+            $finalStat = @fstat($stream);
         } finally {
             fclose($stream);
         }
-        return is_string($contents) && strlen($contents) <= self::MAX_LAYOUT_TEXT_FILE_BYTES
+        return is_string($contents)
+            && is_array($finalStat)
+            && (int) ($finalStat['size'] ?? -1) === strlen($contents)
+            && strlen($contents) <= $maxBytes
             ? $contents
             : null;
     }

@@ -23,6 +23,26 @@ $payload = $payloadRaw !== '' ? json_decode($payloadRaw, true) : [];
 if (!is_array($payload)) {
     $payload = [];
 }
+if ($mode === 'bulk-output-budget') {
+    $limit = MCP_BULK_CONVERT_MAX_OUTPUT_BYTES;
+    echo json_encode([
+        'limit' => $limit,
+        'exactLimitFits' => mcpBulkConvertOutputFits($limit, 0),
+        'oneByteOverLimitFits' => mcpBulkConvertOutputFits($limit + 1, 0),
+        'outputAfterLimitFits' => mcpBulkConvertOutputFits(1, $limit),
+        'remainingByteFits' => mcpBulkConvertOutputFits(1, $limit - 1),
+        'negativeOutputFits' => mcpBulkConvertOutputFits(-1, 0),
+        'negativeUsedFits' => mcpBulkConvertOutputFits(0, -1),
+    ]);
+    exit(0);
+}
+if (($payload['_testExpireBulkConvert'] ?? false) === true) {
+    unset($payload['_testExpireBulkConvert']);
+    $clockCalls = 0;
+    $GLOBALS['__poff_mcp_bulk_convert_clock'] = static function () use (&$clockCalls): int {
+        return $clockCalls++ === 0 ? 1000000000 : 241000000000;
+    };
+}
 
 if ($mode === 'peer-nonce-concurrent') {
     putenv('POFF_CONVERTER_REPLAY_FILE=' . (string) ($payload['replayFile'] ?? ''));
@@ -329,6 +349,18 @@ if ($mode === 'converter-prompt') {
 }
 
 if ($mode === 'create-converter') {
+    $failure = $payload['_testStarterWriteFailure'] ?? null;
+    unset($payload['_testStarterWriteFailure']);
+    if (in_array($failure, ['short-write', 'interrupted'], true)) {
+        $GLOBALS['__poff_config_json_writer'] = static function (string $temporaryPath, string $config) use ($failure): int|false {
+            $written = file_put_contents($temporaryPath, substr($config, 0, 10));
+            if ($failure === 'interrupted') {
+                echo json_encode(['interrupted' => true]);
+                exit(0);
+            }
+            return $written;
+        };
+    }
     echo json_encode(handleCreateConverter([
         'rootDir' => $rootDir,
         'path' => (string) ($payload['path'] ?? ''),
@@ -448,7 +480,7 @@ if ($mode === 'register-node') {
     exit(0);
 }
 
-if (in_array($mode, ['convert-offered', 'convert-offered-unsigned', 'peer-auth-replay', 'peer-auth-expired', 'peer-auth-tampered', 'peer-auth-duplicate-secret'], true)) {
+if (in_array($mode, ['convert-offered', 'convert-offered-unsigned', 'peer-auth-replay', 'peer-auth-expired', 'peer-auth-tampered', 'peer-auth-duplicate-secret', 'peer-auth-key-rotation'], true)) {
     $networkFixture = ($payload['testNetworkPublishOptIn'] ?? false) === true
         ? createOptedInNetworkConverterFixture()
         : '';
@@ -497,6 +529,45 @@ if (in_array($mode, ['convert-offered', 'convert-offered-unsigned', 'peer-auth-r
         $_SERVER['HTTP_X_POFF_NODE_ID'] = 'second-peer';
         $result = mcpConverterAuthenticatePeer($payload);
         echo json_encode(['authenticated' => $result], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        @unlink($replayFile);
+        removeConverterTestDirectory($networkFixture);
+        exit(0);
+    }
+    if ($mode === 'peer-auth-key-rotation') {
+        $oldPeerId = (string) $_SERVER['HTTP_X_POFF_NODE_ID'];
+        $oldSecret = 'test-shared-secret-32-bytes-long';
+        $oldAccepted = mcpConverterAuthenticatePeer($payload);
+        $newPeerId = 'test-consumer-v2';
+        $newSecret = 'replacement-shared-secret-32-bytes';
+        putenv('POFF_CONVERTER_TRUSTED_PEERS=' . json_encode([
+            $oldPeerId => $oldSecret,
+            $newPeerId => $newSecret,
+        ]));
+        $signForPeer = static function (string $peerId, string $secret) use ($payload): void {
+            $timestamp = (string) time();
+            $nonce = bin2hex(random_bytes(16));
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            $_SERVER['HTTP_X_POFF_NODE_ID'] = $peerId;
+            $_SERVER['HTTP_X_POFF_TIMESTAMP'] = $timestamp;
+            $_SERVER['HTTP_X_POFF_NONCE'] = $nonce;
+            $_SERVER['HTTP_X_POFF_SIGNATURE'] = Converter::peerRequestSignature($payload, $timestamp, $nonce, $secret);
+        };
+        $signForPeer($newPeerId, $newSecret);
+        $newAcceptedDuringOverlap = mcpConverterAuthenticatePeer($payload);
+
+        putenv('POFF_CONVERTER_TRUSTED_PEERS=' . json_encode([$newPeerId => $newSecret]));
+        $signForPeer($oldPeerId, $oldSecret);
+        $oldAcceptedAfterRemoval = mcpConverterAuthenticatePeer($payload);
+
+        putenv('POFF_CONVERTER_TRUSTED_PEERS=' . json_encode([]));
+        $signForPeer($newPeerId, $newSecret);
+        $newAcceptedAfterRemoval = mcpConverterAuthenticatePeer($payload);
+        echo json_encode([
+            'oldAcceptedBeforeRotation' => $oldAccepted,
+            'newAcceptedDuringOverlap' => $newAcceptedDuringOverlap,
+            'oldAcceptedAfterRemoval' => $oldAcceptedAfterRemoval,
+            'newAcceptedAfterRemoval' => $newAcceptedAfterRemoval,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         @unlink($replayFile);
         removeConverterTestDirectory($networkFixture);
         exit(0);

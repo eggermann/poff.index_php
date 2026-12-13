@@ -23,8 +23,10 @@ require_once __DIR__ . '/Converter/Definition.php';
 class Converter
 {
     private const SOURCE_DIRECTORY = __DIR__;
+    private const INSTALL_STAGE_PREFIX = '.poff-converter-';
     private const MAX_DEFINITION_JSON_BYTES = 1048576;
     private const MAX_TEMPLATE_PACKAGE_FILE_BYTES = 2097152;
+    private const MAX_TRUSTED_PHP_IMPLEMENTATION_BYTES = 2097152;
     public const MAX_SOURCE_BYTES = 104857600;
     public const MAX_REMOTE_REQUEST_BYTES = 150000000;
     private const MAX_TRUSTED_PHP_SECONDS = 30;
