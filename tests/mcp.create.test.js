@@ -14709,6 +14709,56 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test.each(['mount', 'copy'])('rejects %s remote import into a child Node before fetching or writing', async (mode) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-import-child-node-${mode}-`));
+    const child = path.join(root, 'child-node');
+    const parentConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(child, 'poff.config.json');
+    const privatePath = path.join(child, 'private-child.txt');
+    const url = 'https://origin.example/index.php?mcp=1&route=export-content&path=notes';
+    fs.mkdirSync(child, { recursive: true });
+    fs.writeFileSync(parentConfigPath, JSON.stringify({ folderName: 'parent', tree: [] }));
+    fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: `poff_node_${'d'.repeat(32)}`,
+    }));
+    fs.writeFileSync(childConfigPath, JSON.stringify({ folderName: 'child', tree: [] }));
+    fs.writeFileSync(privatePath, 'child private content');
+    const snapshot = () => ({
+      parent: fs.readFileSync(parentConfigPath),
+      child: fs.readFileSync(childConfigPath),
+      privateFile: fs.readFileSync(privatePath),
+      rootList: fs.readdirSync(root).sort(),
+      childList: fs.readdirSync(child).sort(),
+    });
+    const before = snapshot();
+
+    try {
+      const result = await runRemoteContent('import', root, 'child-node', {
+        url,
+        mode,
+        captureRemoteRequests: true,
+        mockResponse: {
+          status: 200,
+          body: {
+            route: 'export-content',
+            source: { nodeId: `poff_node_${'e'.repeat(32)}`, path: 'notes' },
+            items: [{ name: 'Note', type: 'file', pageLink: 'https://origin.example/note' }],
+          },
+        },
+      });
+
+      expect(result).toEqual(expect.objectContaining({
+        route: 'import-remote',
+        error: 'Invalid folder path.',
+        remoteRequests: [],
+      }));
+      expect(snapshot()).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('copies remote export files into a new local folder and creates a looping player', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-copy-'));
     const exportUrl = 'https://origin.example/?mcp=1&route=export-content&path=films';
