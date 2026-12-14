@@ -6842,6 +6842,63 @@ describe('Poff converters', () => {
     }
   });
 
+  test('reclaims only abandoned private image workspaces', async () => {
+    const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-image-recovery-'));
+    const helper = path.join(ROOT, 'tests/php_image_workspace_recovery.php');
+    const env = { ...withTestEnv(), TMPDIR: temporaryRoot };
+    let holder = null;
+    const waitForMarker = async marker => {
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(marker) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(fs.existsSync(marker)).toBe(true);
+      return fs.readFileSync(marker, 'utf8');
+    };
+    const waitForExit = child => new Promise(resolve => {
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    try {
+      const activeMarker = path.join(temporaryRoot, 'active-workspace.txt');
+      const activeRelease = path.join(temporaryRoot, 'active-release');
+      holder = spawn('php', [helper, 'hold', activeMarker, activeRelease], { cwd: ROOT, env });
+      let holderExit = waitForExit(holder);
+      const activeWorkspace = await waitForMarker(activeMarker);
+      const activeProbe = spawnSync('php', [helper, 'probe', activeWorkspace], {
+        cwd: ROOT, env, encoding: 'utf8',
+      });
+      expect(activeProbe.status).toBe(0);
+      expect(JSON.parse(activeProbe.stdout)).toEqual({ targetExists: true, probeExists: true });
+      expect(fs.existsSync(activeWorkspace)).toBe(true);
+      expect(fs.readFileSync(path.join(temporaryRoot, 'external-sentinel'), 'utf8')).toBe('outside');
+      fs.writeFileSync(activeRelease, 'release');
+      expect(await holderExit).toEqual({ code: 0, signal: null });
+      expect(fs.existsSync(activeWorkspace)).toBe(false);
+      holder = null;
+
+      const crashedMarker = path.join(temporaryRoot, 'crashed-workspace.txt');
+      const crashedRelease = path.join(temporaryRoot, 'crashed-release');
+      holder = spawn('php', [helper, 'hold', crashedMarker, crashedRelease], { cwd: ROOT, env });
+      holderExit = waitForExit(holder);
+      const crashedWorkspace = await waitForMarker(crashedMarker);
+      holder.kill('SIGKILL');
+      expect(await holderExit).toEqual({ code: null, signal: 'SIGKILL' });
+
+      const recoveryProbe = spawnSync('php', [helper, 'probe', crashedWorkspace], {
+        cwd: ROOT, env, encoding: 'utf8',
+      });
+      expect(recoveryProbe.status).toBe(0);
+      expect(JSON.parse(recoveryProbe.stdout)).toEqual({ targetExists: false, probeExists: true });
+      expect(fs.existsSync(crashedWorkspace)).toBe(false);
+      expect(fs.readFileSync(path.join(temporaryRoot, 'external-sentinel'), 'utf8')).toBe('outside');
+    } finally {
+      if (holder && holder.exitCode === null && holder.signalCode === null) {
+        holder.kill('SIGKILL');
+      }
+      fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
   test('keeps a requested jpg filename for a jpeg result', async () => {
     const body = fs.readFileSync(path.join(ROOT, 'archive/scan-001.tiff'));
     const result = await runConverterRoute('convert-offered', POFF_DIR, {
