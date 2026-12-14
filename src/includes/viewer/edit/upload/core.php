@@ -208,6 +208,38 @@ function cmsEnsureUploadDirectory(string $targetDir, string $errorMessage = 'Fai
     return cmsUploadErrorResult($errorMessage);
 }
 
+function cmsUploadParserErrorMessage(int $error): string
+{
+    return match ($error) {
+        UPLOAD_ERR_INI_SIZE => 'Upload exceeded the server upload size limit.',
+        UPLOAD_ERR_FORM_SIZE => 'Upload exceeded the form upload size limit.',
+        UPLOAD_ERR_PARTIAL => 'Upload was incomplete.',
+        UPLOAD_ERR_NO_TMP_DIR => 'Server upload temporary directory is unavailable.',
+        UPLOAD_ERR_CANT_WRITE => 'Server failed to write the uploaded file.',
+        UPLOAD_ERR_EXTENSION => 'A PHP extension stopped the upload.',
+        default => 'Upload failed while receiving the file.',
+    };
+}
+
+/** Report PHP multipart parser failures without treating partial temp files as valid uploads. */
+function cmsCollectUploadParserErrors(array $files): array
+{
+    $errors = $files['error'] ?? [];
+    if (!is_array($errors)) {
+        return [];
+    }
+
+    $messages = [];
+    foreach ($errors as $error) {
+        $error = (int) $error;
+        if (in_array($error, [UPLOAD_ERR_OK, UPLOAD_ERR_NO_FILE], true)) {
+            continue;
+        }
+        $messages[] = cmsUploadParserErrorMessage($error);
+    }
+    return $messages;
+}
+
 function cmsCollectUploadedEntries(array $files): array
 {
     $entries = [];

@@ -56,6 +56,23 @@ function cmsHandleEditUploadActionLocked(array $ctx): void
         cmsJsonResponse(['allowed' => true, 'error' => 'Unsupported add-content source.'], 400);
     }
 
+    $uploadEntries = [];
+    $uploadParserErrors = [];
+    if ($source === 'upload') {
+        $uploadFiles = $_FILES['files'] ?? [];
+        if (is_array($uploadFiles)) {
+            $uploadEntries = cmsCollectUploadedEntries($uploadFiles);
+            $uploadParserErrors = cmsCollectUploadParserErrors($uploadFiles);
+        }
+        if ($uploadEntries === [] && $uploadParserErrors !== []) {
+            cmsJsonResponse([
+                'allowed' => true,
+                'error' => $uploadParserErrors[0],
+                'errors' => $uploadParserErrors,
+            ], 400);
+        }
+    }
+
     $editorAuthenticated = !empty($ctx['editorAuthenticated']);
     $publicExternalLinkSubmission = !empty($ctx['publicExternalLinkSubmission']);
     if ($publicExternalLinkSubmission && ($ctx['isLayoutTarget'] || $ctx['subjectType'] !== 'folder' || $source !== 'url')) {
@@ -85,8 +102,8 @@ function cmsHandleEditUploadActionLocked(array $ctx): void
                 'externalSubmissionSettings' => $ctx['externalSubmissionSettings'] ?? [],
             ]
         ),
-        default => function () use ($targetDir, $uploadTarget): array {
-            $entries = cmsCollectUploadedEntries($_FILES['files'] ?? []);
+        default => function () use ($targetDir, $uploadTarget, $uploadEntries, $uploadParserErrors): array {
+            $entries = $uploadEntries;
             if ($entries === []) {
                 if (!empty($uploadTarget['createdWorkFolder']) && (string) ($uploadTarget['folderName'] ?? '') !== '') {
                     return cmsUploadStoredResult((string) $uploadTarget['folderName'], [
@@ -96,7 +113,9 @@ function cmsHandleEditUploadActionLocked(array $ctx): void
                 }
                 cmsJsonResponse(['allowed' => true, 'error' => 'No files selected.'], 400);
             }
-            return cmsStoreUploadEntries($targetDir, $entries);
+            $result = cmsStoreUploadEntries($targetDir, $entries);
+            $result['errors'] = array_merge($uploadParserErrors, $result['errors'] ?? []);
+            return $result;
         },
     };
     if (is_callable($result)) {
