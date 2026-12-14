@@ -212,6 +212,7 @@ Requirement IDs were checked against the [official versioned ASVS 5.0.0 CSV](htt
 
 | Requirement | Result for this review | Evidence / gap |
 | --- | --- | --- |
+| `v5.0.0-3.5.3` | PARTIAL / API DECISION OPEN | The shared Viewer dispatcher rejects GET for seven POST-only actions before Work identity preparation; clean-base red/green evidence and the integrated regression cover File and Folder targets. `edit=config` remains a GET compatibility exception and can persist a stable Work ID while loading File/Folder config. Whether to retain that method contract or move identity initialization to POST is unresolved; no API change is made here. |
 | `v5.0.0-5.3.2` | PARTIAL | HTTP root override removed; cross-Node source-bootstrap regression. Existing path/symlink tests retained; all file operations are not exhaustively proven. |
 | `v5.0.0-5.3.1` | PARTIAL / DEPLOYMENT UNKNOWN | Upload filename denial and disposable Apache static-file policy tests cover selected cases. That Apache test has no PHP handler, so it does not prove uploaded/generated files cannot execute as PHP. Production handlers and deployed Nginx remain unverified; a disposable root-mounted Nginx/PHP-FPM profile was tested separately. |
 | `v5.0.0-13.4.7` | NOT MET AS WRITTEN | Current rules deny sensitive patterns; they do not provide a strict extension allowlist for extensible public Works. |
