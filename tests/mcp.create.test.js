@@ -6768,6 +6768,114 @@ describe('Poff converters', () => {
     }
   });
 
+  test.each(['viewer', 'standalone'])(
+    '%s convert rejects a source below a marked child Node before reading it',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-convert-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      const parentNodeId = `poff_node_${'a'.repeat(32)}`;
+      const childNodeId = `poff_node_${'b'.repeat(32)}`;
+      const parentWorkId = 'parent-converter-work';
+      const childWorkId = 'child-converter-work';
+      const parentSource = 'parent-owned source';
+      const childSource = 'child-private source bytes';
+      try {
+        fs.mkdirSync(child, { recursive: true });
+        fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: parentNodeId,
+          privateMarker: 'parent-node-marker',
+        }));
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: childNodeId,
+          privateMarker: 'child-node-private-marker',
+        }));
+        fs.writeFileSync(path.join(root, 'parent.txt'), parentSource);
+        fs.writeFileSync(path.join(child, 'child.txt'), childSource);
+        const capability = {
+          engine: 'text-copy',
+          accepts: ['text/plain'],
+          outputs: ['text/plain'],
+          formats: ['txt'],
+          defaults: { format: 'txt' },
+        };
+        createOrdinaryConverterWork(root, 'parent-converter', parentWorkId, capability);
+        createOrdinaryConverterWork(child, 'child-converter', childWorkId, capability);
+        const parentConfigPath = path.join(root, 'tools', 'parent-converter', 'poff.config.json');
+        const childConfigPath = path.join(child, 'tools', 'child-converter', 'poff.config.json');
+        const parentConfig = JSON.parse(fs.readFileSync(parentConfigPath, 'utf8'));
+        const childConfig = JSON.parse(fs.readFileSync(childConfigPath, 'utf8'));
+        parentConfig.privateMarker = 'parent-config-private-marker';
+        childConfig.privateMarker = 'child-config-private-marker';
+        fs.writeFileSync(parentConfigPath, JSON.stringify(parentConfig));
+        fs.writeFileSync(childConfigPath, JSON.stringify(childConfig));
+        fs.writeFileSync(path.join(child, 'private-child-bytes.bin'), Buffer.from('child-private-file-bytes'));
+        const snapshot = () => ({
+          parentNode: fs.readFileSync(path.join(root, 'poff.node.json')),
+          parentConfig: fs.readFileSync(parentConfigPath),
+          childNode: fs.readFileSync(path.join(child, 'poff.node.json')),
+          childConfig: fs.readFileSync(childConfigPath),
+          childSource: fs.readFileSync(path.join(child, 'child.txt')),
+          childPrivate: fs.readFileSync(path.join(child, 'private-child-bytes.bin')),
+          parentEntries: fs.readdirSync(root).sort(),
+          childEntries: fs.readdirSync(child).sort(),
+        });
+        const before = snapshot();
+        const request = (baseDir, sourcePath, converter) => runViewerMcpRoute('convert', baseDir, {
+          _testStandalone: adapter === 'standalone',
+          source: { path: sourcePath, name: path.basename(sourcePath), mimeType: 'text/plain' },
+          converter: { id: converter.id, format: 'txt', workIdentity: converter.workIdentity },
+        });
+        const parentConverter = {
+          id: 'converter/parent-converter',
+          workIdentity: { nodeId: parentNodeId, workId: parentWorkId },
+        };
+        const childConverter = {
+          id: 'converter/child-converter',
+          workIdentity: { nodeId: childNodeId, workId: childWorkId },
+        };
+
+        const blocked = await request(root, 'child/child.txt', childConverter);
+        expect(blocked.allowed).toBe(false);
+        expect(blocked.route).toBe('convert');
+        expect(blocked.error).toBe('Invalid target path.');
+        const blockedSerialized = JSON.stringify(blocked);
+        expect(blockedSerialized).not.toContain(childSource);
+        expect(blockedSerialized).not.toContain('child-node-private-marker');
+        expect(blockedSerialized).not.toContain('child-config-private-marker');
+        expect(blockedSerialized).not.toContain('child-private-file-bytes');
+        expect(snapshot()).toEqual(before);
+
+        const parentResult = await request(root, 'parent.txt', parentConverter);
+        expect(parentResult).toEqual(expect.objectContaining({
+          ok: true,
+          route: 'convert',
+          output: expect.objectContaining({ mimeType: 'text/plain' }),
+          generatedBy: expect.objectContaining({
+            workIdentity: parentConverter.workIdentity,
+          }),
+        }));
+        expect(Buffer.from(parentResult.output.bodyBase64, 'base64').toString()).toBe(parentSource);
+        expect(snapshot()).toEqual(before);
+
+        const childResult = await request(child, 'child.txt', childConverter);
+        expect(childResult).toEqual(expect.objectContaining({
+          ok: true,
+          route: 'convert',
+          output: expect.objectContaining({ mimeType: 'text/plain' }),
+          generatedBy: expect.objectContaining({
+            workIdentity: childConverter.workIdentity,
+          }),
+        }));
+        expect(Buffer.from(childResult.output.bodyBase64, 'base64').toString()).toBe(childSource);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   test('rejects unsigned remote converter execution', async () => {
     const result = await runConverterRoute('convert-offered-unsigned', POFF_DIR, {
       testNetworkPublishOptIn: true,
