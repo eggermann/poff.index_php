@@ -656,20 +656,30 @@ trait WorktypeDefinitionsTrait
         if (isset(self::$fileDefinitions[$kind]) || isset(self::$fileTemplates[$kind])) {
             return;
         }
+        // Kinds are bundled worktype names; reject path-like keys before building an include path.
+        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]*$/', $kind) !== 1) {
+            return;
+        }
+        $worktypesRoot = realpath(__DIR__ . '/../worktypes');
         $path = __DIR__ . '/../worktypes/' . $kind . '.worktype.php';
-        if (file_exists($path)) {
-            $data = include $path;
-            if (is_array($data)) {
-                if (isset($data['model'])) {
-                    self::$fileDefinitions[$kind] = self::mergeDefinitionMetadata($data['model'], $data);
-                } elseif (isset($data['definition'])) {
-                    self::$fileDefinitions[$kind] = self::mergeDefinitionMetadata($data['definition'], $data);
-                } else {
-                    self::$fileDefinitions[$kind] = $data;
-                }
-                if (isset($data['template'])) {
-                    self::$fileTemplates[$kind] = $data['template'];
-                }
+        $resolved = $worktypesRoot === false ? false : realpath($path);
+        if ($resolved === false
+            || !str_starts_with($resolved, rtrim($worktypesRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+            || !is_file($resolved)) {
+            return;
+        }
+        $path = $resolved;
+        $data = include $path;
+        if (is_array($data)) {
+            if (isset($data['model'])) {
+                self::$fileDefinitions[$kind] = self::mergeDefinitionMetadata($data['model'], $data);
+            } elseif (isset($data['definition'])) {
+                self::$fileDefinitions[$kind] = self::mergeDefinitionMetadata($data['definition'], $data);
+            } else {
+                self::$fileDefinitions[$kind] = $data;
+            }
+            if (isset($data['template'])) {
+                self::$fileTemplates[$kind] = $data['template'];
             }
         }
     }

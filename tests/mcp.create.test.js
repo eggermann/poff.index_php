@@ -1449,7 +1449,93 @@ describe('MCP create route helper (CLI)', () => {
     expect(newLogin.auth.authenticated).toBe(true);
 
     fs.rmSync(tempDir, { recursive: true, force: true });
-  });
+  }, 30000);
+
+  test('parent-root auth requests naming an independent child never read or change child credentials', async () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-auth-parent-'));
+    const childAuth = path.join(parent, 'child', '.poff-auth.php');
+    fs.mkdirSync(path.join(parent, 'child', 'folder'), { recursive: true });
+    fs.writeFileSync(path.join(parent, '.poff-auth.php'), `<?php return ['passwordHash' => '${await makePasswordHash('parent-pass')}'];`);
+    fs.writeFileSync(childAuth, `<?php return ['passwordHash' => '${await makePasswordHash('child-pass')}'];`);
+    fs.writeFileSync(path.join(parent, 'child', 'folder', 'note.txt'), 'child');
+    fs.writeFileSync(path.join(parent, 'owned.txt'), 'parent');
+    const childBefore = fs.readFileSync(childAuth, 'utf8');
+    const childNames = () => fs.readdirSync(path.join(parent, 'child')).sort();
+    const childNamesBefore = childNames();
+
+    try {
+      for (const target of ['child', 'child/folder', 'child/folder/note.txt', 'child/.poff-auth.php']) {
+        const childLogin = await runEditRequestBypass(parent, 'auth', target, { intent: 'login', password: 'child-pass' }, 'poff-auth-child-login');
+        expect(childLogin.allowed).toBe(false);
+        expect(childLogin.authenticated).toBeUndefined();
+
+        const changed = await runEditRequestBypass(parent, 'auth', target, {
+          intent: 'change-password',
+          currentPassword: 'child-pass',
+          newPassword: 'hijacked',
+          confirmPassword: 'hijacked',
+        }, 'poff-auth-child-change');
+        expect(changed.allowed).toBe(false);
+        expect(changed.changed).toBeUndefined();
+      }
+      expect(fs.readFileSync(childAuth, 'utf8')).toBe(childBefore);
+      expect(childNames()).toEqual(childNamesBefore);
+
+      const parentOwned = await runEditRequestBypass(parent, 'auth', 'owned.txt', { intent: 'login', password: 'parent-pass' }, 'poff-auth-parent-owned');
+      expect(parentOwned.authenticated).toBe(true);
+      expect(parentOwned.auth.configPath).toBe(path.join(fs.realpathSync(parent), '.poff-auth.php'));
+
+      const parentAuth = path.join(parent, '.poff-auth.php');
+      const parentBefore = fs.readFileSync(parentAuth, 'utf8');
+      const session = `poff-auth-parent-mutation-${path.basename(parent)}`;
+      const wrongCurrent = await runEditRequest(parent, 'auth', 'child/.poff-auth.php', {
+        intent: 'change-password',
+        currentPassword: 'child-pass',
+        newPassword: 'hijacked',
+        confirmPassword: 'hijacked',
+      }, session);
+      expect(wrongCurrent.error).toContain('Edit login required');
+
+      const parentLogin = await runEditRequest(parent, 'auth', '', { intent: 'login', password: 'parent-pass' }, session);
+      expect(parentLogin.authenticated).toBe(true);
+      const authedSession = parentLogin.sessionId;
+
+      const wrongCurrentAuthed = await runEditRequest(parent, 'auth', 'child/.poff-auth.php', {
+        intent: 'change-password',
+        currentPassword: 'child-pass',
+        newPassword: 'hijacked',
+        confirmPassword: 'hijacked',
+      }, authedSession);
+      expect(wrongCurrentAuthed.error).toContain('Password change failed');
+      expect(wrongCurrentAuthed.auth.authenticated).toBe(true);
+      expect(wrongCurrentAuthed.changed).toBeUndefined();
+      expect(fs.readFileSync(parentAuth, 'utf8')).toBe(parentBefore);
+      expect(fs.readFileSync(childAuth, 'utf8')).toBe(childBefore);
+
+      const changed = await runEditRequest(parent, 'auth', 'child/.poff-auth.php', {
+        intent: 'change-password',
+        currentPassword: 'parent-pass',
+        newPassword: 'parent-new',
+        confirmPassword: 'parent-new',
+      }, authedSession);
+      expect(changed).toMatchObject({ changed: true });
+      expect(changed.auth.configPath).toBe(path.join(fs.realpathSync(parent), '.poff-auth.php'));
+      expect(fs.readFileSync(parentAuth, 'utf8')).not.toBe(parentBefore);
+      expect(fs.readFileSync(childAuth, 'utf8')).toBe(childBefore);
+      expect(childNames()).toEqual(childNamesBefore);
+
+      const oldParent = await runEditRequest(parent, 'auth', '', { intent: 'login', password: 'parent-pass' }, 'poff-auth-old-parent');
+      expect(oldParent.allowed).toBe(false);
+      const newParent = await runEditRequest(parent, 'auth', '', { intent: 'login', password: 'parent-new' }, 'poff-auth-new-parent');
+      expect(newParent.authenticated).toBe(true);
+
+      const childAsRoot = await runEditRequest(path.join(parent, 'child'), 'auth', '', { intent: 'login', password: 'child-pass' }, 'poff-auth-child-root');
+      expect(childAsRoot.authenticated).toBe(true);
+      expect(childAsRoot.auth.configPath).toBe(path.join(fs.realpathSync(parent), 'child', '.poff-auth.php'));
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  }, 60000);
 
   test('editor login throttles repeated attempts per node and client address', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-auth-throttle-'));
@@ -2867,6 +2953,74 @@ describe('MCP create route helper (CLI)', () => {
     }
   });
 
+  describe('viewer models/prompt dispatcher Node boundary', () => {
+    const run = (cwd, action, target, capture) => {
+      const proc = spawnSync('php', [
+        path.join(ROOT, 'tests/php_viewer_child_boundary.php'),
+        cwd,
+        action,
+        target,
+        JSON.stringify({ provider: 'local', model: 'stub', prompt: 'hello' }),
+        capture,
+      ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+      expect(proc.status).toBe(0);
+      return JSON.parse(proc.stdout);
+    };
+    const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).sort()
+      .map((entry) => `${entry}:${fs.statSync(path.join(dir, entry)).isFile() ? fs.readFileSync(path.join(dir, entry), 'utf8') : ''}`);
+
+    test.each(['models', 'prompt'])('%s denies a parent Node path owned by a child Node before any outbound call or write', (action) => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-viewer-child-boundary-'));
+      const parent = path.join(base, 'parent');
+      const child = path.join(parent, 'child');
+      const capture = path.join(base, 'calls.log');
+      fs.mkdirSync(path.join(child, 'deep'), { recursive: true });
+      fs.writeFileSync(path.join(child, 'poff.node.json'), '{}');
+      fs.writeFileSync(path.join(child, 'deep', 'owned.txt'), 'child owned');
+      const before = snapshot(base);
+
+      try {
+        for (const target of ['child', 'child/deep', 'child/deep/owned.txt']) {
+          const result = run(parent, action, target, capture);
+          expect(result.status).toBe(200);
+          expect(result.body.error).toBe('Invalid folder path.');
+          expect(result.body.models).toBeUndefined();
+          expect(result.body.template).toBeUndefined();
+        }
+        expect(fs.existsSync(capture)).toBe(false);
+        expect(snapshot(base)).toEqual(before);
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
+
+    test.each([
+      ['models', (body) => expect(body.models).toEqual(['stub-model'])],
+      ['prompt', (body) => expect(body.template).toContain('{{title}}')],
+    ])('%s still reaches its stubbed local provider for the parent and the child as its own root', (action, assertBody) => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-viewer-child-control-'));
+      const parent = path.join(base, 'parent');
+      const child = path.join(parent, 'child');
+      const capture = path.join(base, 'calls.log');
+      fs.mkdirSync(child, { recursive: true });
+      fs.writeFileSync(path.join(child, 'poff.node.json'), '{}');
+
+      try {
+        for (const cwd of [parent, child]) {
+          fs.rmSync(capture, { force: true });
+          const result = run(cwd, action, '', capture);
+          expect(result.status).toBe(200);
+          assertBody(result.body);
+          const calls = fs.readFileSync(capture, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+          expect(calls).toHaveLength(1);
+          expect(calls[0].url).toContain('127.0.0.1:1234');
+        }
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
+  });
+
   test('viewer and MCP share physical Work identity while MCP rechecks stored IDs', async () => {
     const result = await runPhpJson('php_work_mutation_identity.php');
 
@@ -2966,6 +3120,146 @@ describe('MCP create route helper (CLI)', () => {
       expect(fs.readFileSync(path.join(layoutDir, 'works.hbs'), 'utf8')).toBe('<section>old works</section>');
       expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual(beforeConfig);
       expect(fs.readdirSync(layoutDir).some((name) => name.startsWith('.poff-layout-'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer edit-config dispatcher respects child Node scope', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-edit-config-viewer-child-scope-'));
+    const child = path.join(root, 'child-node');
+    const parentConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(child, 'poff.config.json');
+    const childLayoutDir = path.join(child, '.layout');
+
+    try {
+      fs.mkdirSync(child);
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'d'.repeat(32)}`,
+      }));
+      fs.writeFileSync(parentConfigPath, JSON.stringify({ title: 'Parent' }));
+      fs.writeFileSync(childConfigPath, JSON.stringify({ title: 'Child' }));
+
+      // Capture initial state
+      const parentBefore = fs.readFileSync(parentConfigPath);
+      const childBefore = fs.readFileSync(childConfigPath);
+
+      // Attempt to access child-node config from parent root should be rejected
+      const denied = await runEditRequestBypass(root, 'config', 'child-node', {
+        title: 'Hijacked',
+        layout: { originalTarget: '.layout', originalCss: '.x { color: red; }' },
+      });
+      expect(denied.allowed).toBe(true);
+      expect(denied.error).toBe('Invalid folder path.');
+
+      // Verify parent config unchanged (byte-exact)
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+
+      // Verify child config unchanged (byte-exact)
+      expect(fs.readFileSync(childConfigPath).equals(childBefore)).toBe(true);
+
+      // Verify child layout sidecars were not created
+      expect(fs.existsSync(childLayoutDir)).toBe(false);
+      expect(fs.existsSync(path.join(child, '.works'))).toBe(false);
+
+      // Accessing config from child root with empty path should succeed
+      const childConfig = await runEditRequestBypass(child, 'config', '');
+      expect(childConfig.allowed).toBe(true);
+      expect(childConfig.config).toBeDefined();
+      expect(childConfig.config.title).toBe('Child');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer edit=move dispatcher rejects nested child Node as source or destination', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-edit-move-child-scope-'));
+    const parent = path.join(root, 'parent');
+    const child = path.join(parent, 'child-node');
+    const destination = path.join(root, 'destination');
+    const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((entry) => {
+      const full = path.join(dir, entry);
+      return [entry, fs.statSync(full).isFile() ? fs.readFileSync(full, 'utf8') : null];
+    });
+
+    try {
+      fs.mkdirSync(child, { recursive: true });
+      fs.mkdirSync(destination);
+      fs.writeFileSync(path.join(root, 'source.txt'), 'source');
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ title: 'Root' }));
+      fs.writeFileSync(path.join(parent, 'poff.config.json'), JSON.stringify({ id: 'poff_parent_scope' }));
+      fs.writeFileSync(path.join(destination, 'poff.config.json'), JSON.stringify({ title: 'Destination' }));
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'e'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({ title: 'Child' }));
+      fs.writeFileSync(path.join(child, 'owned.txt'), 'child content');
+      const childBefore = snapshot(child);
+      const destinationBefore = snapshot(destination);
+      const expectUntouched = () => {
+        expect(snapshot(child)).toEqual(childBefore);
+        expect(snapshot(destination)).toEqual(destinationBefore);
+        expect(fs.readFileSync(path.join(root, 'source.txt'), 'utf8')).toBe('source');
+        expect(fs.existsSync(path.join(destination, 'source.txt'))).toBe(false);
+        expect(fs.existsSync(path.join(destination, 'moved-parent'))).toBe(false);
+        expect(fs.existsSync(child)).toBe(true);
+      };
+
+      const asSource = await runEditRequestBypass(root, 'move', 'parent/child-node', { destination: 'destination' });
+      expect(asSource.allowed).toBe(true);
+      expect(asSource.error).toBe('Invalid folder path.');
+      expectUntouched();
+
+      const asDestination = await runEditRequestBypass(root, 'move', 'source.txt', { destination: 'parent/child-node' });
+      expect(asDestination.allowed).toBe(true);
+      expect(asDestination.error).toBe('Move source or destination folder is invalid.');
+      expectUntouched();
+
+      const carryingParent = await runEditRequestBypass(root, 'move', 'parent', { destination: 'destination', name: 'moved-parent' });
+      expect(carryingParent.allowed).toBe(true);
+      expect(carryingParent.error).toBe('A folder containing an independently owned Node cannot be moved.');
+      expectUntouched();
+      expect(fs.existsSync(parent)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer edit=delete dispatcher cannot delete or unmount through a nested child Node', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-edit-delete-child-scope-'));
+    const parent = path.join(root, 'parent');
+    const child = path.join(parent, 'child-node');
+    const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((entry) => {
+      const full = path.join(dir, entry);
+      return [entry, fs.statSync(full).isFile() ? fs.readFileSync(full, 'utf8') : null];
+    });
+
+    try {
+      fs.mkdirSync(child, { recursive: true });
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ title: 'Root' }));
+      fs.writeFileSync(path.join(parent, 'poff.config.json'), JSON.stringify({ id: 'poff_parent_scope' }));
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'f'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({ title: 'Child' }));
+      fs.writeFileSync(path.join(child, 'owned.txt'), 'child content');
+      const before = snapshot(root);
+
+      const parentDelete = await runEditRequestBypass(root, 'delete', 'parent');
+      expect(parentDelete.allowed).toBe(true);
+      expect(parentDelete.error).toBe('A folder containing an independently owned Node cannot be deleted.');
+      expect(snapshot(root)).toEqual(before);
+
+      const childDelete = await runEditRequestBypass(root, 'delete', 'parent/child-node');
+      expect(childDelete.error).toBe('Invalid folder path.');
+      expect(snapshot(root)).toEqual(before);
+
+      const childUnmount = await runEditRequestBypass(root, 'delete', 'parent/child-node', { unmountOnly: true });
+      expect(childUnmount.error).toBe('Invalid folder path.');
+      expect(snapshot(root)).toEqual(before);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -3133,6 +3427,49 @@ describe('MCP create route helper (CLI)', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('GET to POST-only edit actions is rejected before persisting Work identity', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-editor-get-no-write-'));
+    fs.mkdirSync(path.join(root, 'collection'));
+    fs.writeFileSync(path.join(root, 'note.txt'), 'hello');
+    const snapshot = () => fs.readdirSync(root, { recursive: true }).sort();
+    const before = snapshot();
+
+    try {
+      for (const action of ['models', 'save', 'prompt', 'upload', 'delete', 'move', 'reset']) {
+        for (const target of ['note.txt', 'collection']) {
+          const result = spawnSync('php', [
+            path.join(ROOT, 'tests/php_viewer_edit_config.php'), root, target, action, 'GET',
+          ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+          expect(result.status).toBe(0);
+          expect(JSON.parse(result.stdout).error).toMatch(/requires POST/);
+        }
+      }
+      expect(snapshot()).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('editor config denies nested child Node file and folder targets without mutating them', () => {
+    const result = spawnSync('php', [path.join(ROOT, 'tests/php_viewer_edit_config_child_node.php')], {
+      cwd: ROOT, env: withTestEnv(), encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    const probe = JSON.parse(result.stdout);
+
+    expect(probe.childUnchanged).toBe(true);
+    // Boundary-crossing paths do not resolve, so rejection is "Invalid folder path." with no staleTarget flag.
+    expect(Object.values(probe.denied)).toEqual(Array(3).fill({
+      exposedConfig: false,
+      staleTarget: null,
+      error: 'Invalid folder path.',
+      stderr: '',
+    }));
+    expect(probe.controls.parent).toEqual(expect.objectContaining({ allowed: true, configId: true, subject: 'folder' }));
+    expect(probe.controls['parent/file.txt']).toEqual(expect.objectContaining({ allowed: true, configId: true, subject: 'file' }));
+    expect(probe.parentFolderIdPersisted).toBe(true);
   });
 
   test('concurrent config initialization preserves one folder and file identity', async () => {
@@ -6451,7 +6788,7 @@ describe('Poff converters', () => {
       }
       fs.rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30000);
 
   test('converts an inline file offered by a foreign Poff node', async () => {
     const body = fs.readFileSync(path.join(ROOT, 'archive/scan-001.tiff'));
@@ -7760,7 +8097,8 @@ describe('Poff converters', () => {
     for (const helper of ['text-operation.php', 'image-operation.php']) {
       fs.copyFileSync(path.join(ROOT, 'src/includes/worktypes/templates/converter', helper), path.join(converterDirectory, helper));
     }
-    const server = spawn('php', ['-S', `127.0.0.1:${port}`, '-t', root], {
+    // Ignore host PHP ini restrictions such as Uberspace restrictdocroot for this disposable /tmp server.
+    const server = spawn('php', ['-n', '-S', `127.0.0.1:${port}`, '-t', root], {
       cwd: ROOT,
       env: withTestEnv({
         POFF_CONVERTER_TRUSTED_PEERS: JSON.stringify({ 'direct-test-consumer': secret }),
@@ -7769,6 +8107,8 @@ describe('Poff converters', () => {
       }),
       stdio: ['ignore', 'ignore', 'pipe'],
     });
+    const serverStderr = [];
+    server.stderr.on('data', chunk => serverStderr.push(chunk.toString()));
 
     const post = (headers = {}) => new Promise((resolve, reject) => {
       const request = http.request(endpoint, {
@@ -7795,7 +8135,9 @@ describe('Poff converters', () => {
       });
 
       const unsigned = await post();
-      expect(unsigned.status).toBe(401);
+      if (unsigned.status !== 401) {
+        throw new Error(`Expected unsigned endpoint HTTP 401, got ${unsigned.status}; body=${unsigned.body}; PHP stderr=${serverStderr.join('')}`);
+      }
       expect(JSON.parse(unsigned.body).error).toMatch(/Authenticated converter peer request required/);
 
       const deniedPayload = { converter: { id: 'converter/convert-pageoff-remote-image' } };
@@ -11773,6 +12115,42 @@ describe('Worktype HBS renderer', () => {
       expect(await runViewer('collection', root)).toContain('?view&#x3D;1&amp;file&#x3D;collection%2Fphoto');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const nonRootTest = process.getuid && process.getuid() === 0 ? test.skip : test;
+  nonRootTest('reconnect keeps the prior address file intact when the atomic rename fails', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-node-address-write-failure-'));
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-node-address-scratch-'));
+    const origin = 'poff_node_1234567890abcdef1234567890abcdef';
+    const oldUrl = 'https://old.example/index.php';
+    const newUrl = 'https://new.example/index.php';
+    const addressPath = path.join(root, '.poff-node-addresses.json');
+    const previousTmpdir = process.env.TMPDIR;
+    const update = (url) => runRemoteContent('reconnect', root, '', { nodeId: origin, url, probeNodeId: origin });
+    try {
+      expect(await update(oldUrl)).toMatchObject({ ok: true });
+      const original = fs.readFileSync(addressPath);
+
+      // A read-only root makes rename() fail; tempnam() then falls back to TMPDIR, which is redirected to scratch.
+      process.env.TMPDIR = scratch;
+      fs.chmodSync(root, 0o555);
+      const failed = await update(newUrl);
+      fs.chmodSync(root, 0o755);
+
+      expect(failed).toMatchObject({ ok: false, error: 'Unable to save node addresses.' });
+      expect(fs.readFileSync(addressPath).equals(original)).toBe(true);
+      expect(fs.readdirSync(root).filter((name) => name.startsWith('.poff-node-address-'))).toEqual([]);
+      expect(fs.readdirSync(scratch)).toEqual([]);
+
+      expect(await update(newUrl)).toMatchObject({ ok: true, nodeId: origin, url: newUrl });
+      expect(JSON.parse(fs.readFileSync(addressPath, 'utf8'))).toEqual({ [origin]: newUrl });
+    } finally {
+      if (previousTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmpdir;
+      fs.chmodSync(root, 0o755);
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(scratch, { recursive: true, force: true });
     }
   });
 
@@ -15758,6 +16136,328 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test('reset dispatcher cannot reset a nested Node from its parent', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reset-child-scope-'));
+    const child = path.join(root, 'child-node');
+    const parentConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(child, 'poff.config.json');
+    const childLayout = path.join(child, '.layout');
+
+    try {
+      fs.mkdirSync(childLayout, { recursive: true });
+      fs.writeFileSync(parentConfigPath, JSON.stringify({
+        id: `poff_work_${'a'.repeat(32)}`, title: 'Parent',
+      }));
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(childConfigPath, JSON.stringify({
+        id: `poff_work_${'c'.repeat(32)}`, title: 'Child',
+        work: { layout: { preset: 'custom', template: '<main>child</main>' } },
+      }));
+      fs.writeFileSync(path.join(childLayout, 'template.hbs'), '<main>child-layout</main>');
+      fs.writeFileSync(path.join(childLayout, 'works.hbs'), '<section>child-works</section>');
+      const parentBefore = fs.readFileSync(parentConfigPath);
+      const childBefore = fs.readFileSync(childConfigPath);
+      const layoutBefore = ['template.hbs', 'works.hbs'].map(name => fs.readFileSync(path.join(childLayout, name)));
+
+      for (const relativePath of ['child-node', 'child-node/.layout']) {
+        const denied = await runEditRequestBypass(root, 'reset', relativePath, {});
+        expect(['Invalid folder path.', 'Invalid reset target.']).toContain(denied.error);
+      }
+
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+      expect(fs.readFileSync(childConfigPath).equals(childBefore)).toBe(true);
+      expect(['template.hbs', 'works.hbs'].every((name, i) =>
+        fs.readFileSync(path.join(childLayout, name)).equals(layoutBefore[i]))).toBe(true);
+      expect(fs.existsSync(path.join(child, '.poff-reset-layout.journal.json'))).toBe(false);
+      expect(fs.readdirSync(child).some(name => name.startsWith('.poff-reset-layout-'))).toBe(false);
+
+      const owned = await runEditRequestBypass(child, 'reset', '', {});
+      expect(owned.allowed).toBe(true);
+      expect(owned.reset).toEqual([expect.objectContaining({ name: '.layout' })]);
+      expect(fs.existsSync(childLayout)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer save keeps section layout writes inside the selected Node despite supplied directory fields', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-section-layout-node-scope-'));
+    const childLayout = path.join(root, 'child', '.layout');
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+        id: 'poff_layout_editor', title: 'Parent', work: { layout: { preset: 'custom' } },
+      }));
+      fs.mkdirSync(childLayout, { recursive: true });
+      fs.writeFileSync(path.join(root, 'child', 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(childLayout, 'works.hbs'), '<section>CHILD-SECTION-ORIGINAL</section>');
+
+      const result = await runViewerSave(root, '', {
+        layout: {
+          sectionTemplate: '<section>PARENT-SECTION-UPDATE</section>',
+          sectionDirectory: 'child/.layout',
+          sectionBaseHref: 'child/.layout',
+          directory: 'child/.layout',
+          inheritedDirectory: 'child/.layout',
+        },
+      });
+
+      expect(result.saved).toBe(true);
+      expect(fs.readFileSync(path.join(root, '.layout', 'works.hbs'), 'utf8'))
+        .toContain('PARENT-SECTION-UPDATE');
+      expect(fs.readFileSync(path.join(childLayout, 'works.hbs'), 'utf8'))
+        .toBe('<section>CHILD-SECTION-ORIGINAL</section>');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer save does not read a nested Node layout through a traversing shared layout name', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-shared-layout-name-'));
+    const childLayout = path.join(root, 'child', '.layout');
+    const sharedRoot = path.join(ROOT, 'src/includes/worktypes/templates/layout');
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ id: 'poff_layout_editor', title: 'Parent' }));
+      fs.mkdirSync(childLayout, { recursive: true });
+      fs.writeFileSync(path.join(root, 'child', 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(childLayout, 'template.hbs'), '<main>CHILD-NODE-SECRET</main>');
+      fs.writeFileSync(path.join(childLayout, 'style.css'), '.secret { content: "CHILD-NODE-SECRET"; }');
+
+      const result = await runViewerSave(root, '', {
+        layout: { preset: 'shared', mode: 'x', sharedName: path.relative(sharedRoot, childLayout) },
+      });
+
+      expect(result.saved).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('CHILD-NODE-SECRET');
+      expect(fs.readFileSync(path.join(childLayout, 'template.hbs'), 'utf8')).toBe('<main>CHILD-NODE-SECRET</main>');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer save does not read a nested Node layout through a shared layout symlink', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-shared-layout-link-'));
+    const childLayout = path.join(root, 'child', '.layout');
+    const linkName = `zz-probe-link-${process.pid}-${Date.now()}`;
+    const linkPath = path.join(ROOT, 'src/includes/worktypes/templates/layout', linkName);
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ id: 'poff_layout_editor', title: 'Parent' }));
+      fs.mkdirSync(childLayout, { recursive: true });
+      fs.writeFileSync(path.join(root, 'child', 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(childLayout, 'template.hbs'), '<main>CHILD-LINK-SECRET</main>');
+      fs.writeFileSync(path.join(childLayout, 'style.css'), '.s { content: "CHILD-LINK-SECRET"; }');
+      fs.writeFileSync(path.join(childLayout, 'script.js'), 'var s = "CHILD-LINK-SECRET";');
+      fs.writeFileSync(path.join(childLayout, 'works.hbs'), 'CHILD-LINK-SECRET');
+      fs.symlinkSync(childLayout, linkPath, 'dir');
+
+      const result = await runViewerSave(root, '', {
+        layout: { preset: 'shared', mode: 'x', sharedName: linkName },
+      });
+
+      expect(result.saved).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('CHILD-LINK-SECRET');
+    } finally {
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer save does not read nested Node layout files through shared package file symlinks', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-shared-layout-file-link-'));
+    const childLayout = path.join(root, 'child', '.layout');
+    const packageName = `zz-probe-pkg-${process.pid}-${Date.now()}`;
+    const packageDir = path.join(ROOT, 'src/includes/worktypes/templates/layout', packageName);
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ id: 'poff_layout_editor', title: 'Parent' }));
+      fs.mkdirSync(childLayout, { recursive: true });
+      fs.writeFileSync(path.join(root, 'child', 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.mkdirSync(packageDir);
+      for (const file of ['template.hbs', 'style.css', 'script.js', 'works.hbs']) {
+        fs.writeFileSync(path.join(childLayout, file), file.endsWith('.hbs')
+          ? `<main>CHILD-FILE-LINK-SECRET ${file}</main>`
+          : `/* CHILD-FILE-LINK-SECRET ${file} */`);
+        fs.symlinkSync(path.join(childLayout, file), path.join(packageDir, file));
+      }
+
+      const result = await runViewerSave(root, '', {
+        layout: { preset: 'shared', mode: 'x', sharedName: packageName },
+      });
+
+      expect(result.saved).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('CHILD-FILE-LINK-SECRET');
+    } finally {
+      fs.rmSync(packageDir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('shared layout packages allow safe names with repeated dots', () => {
+    const packageName = `zz-safe..layout-${process.pid}-${Date.now()}`;
+    const packageDir = path.join(ROOT, 'src/includes/worktypes/templates/layout', packageName);
+    fs.mkdirSync(packageDir, { recursive: true });
+    fs.writeFileSync(path.join(packageDir, 'template.hbs'), '<main>SAFE-DOT-PACKAGE</main>');
+
+    try {
+      const result = spawnSync('php', [path.join(ROOT, 'tests/php_worktype_layout_package.php'), packageName], {
+        cwd: ROOT,
+        env: withTestEnv(),
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ template: '<main>SAFE-DOT-PACKAGE</main>' });
+    } finally {
+      fs.rmSync(packageDir, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer save does not load a nested Node worktype file through a traversing work type', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-work-type-traversal-'));
+    const childDir = path.join(root, 'child');
+    const worktypesDir = path.join(ROOT, 'src/includes/worktypes');
+    const marker = path.join(root, 'executed.txt');
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ id: 'poff_layout_editor', title: 'Parent' }));
+      fs.mkdirSync(childDir);
+      fs.writeFileSync(path.join(childDir, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(childDir, 'leak.worktype.php'), `<?php
+file_put_contents(${JSON.stringify(marker)}, 'ran');
+return ['template' => 'CHILD-WORKTYPE-SECRET'];
+`);
+
+      const result = await runViewerSave(root, '', {
+        work: { type: path.relative(worktypesDir, path.join(childDir, 'leak')) },
+      });
+
+      expect(JSON.stringify(result)).not.toContain('CHILD-WORKTYPE-SECRET');
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('viewer read and save ignore a stored path-like work type pointing at a nested Node worktype file', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-stored-work-type-'));
+    const childDir = path.join(root, 'child');
+    const worktypesDir = path.join(ROOT, 'src/includes/worktypes');
+    const marker = path.join(root, 'executed.txt');
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.mkdirSync(childDir);
+      fs.writeFileSync(path.join(childDir, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(childDir, 'leak.worktype.php'), `<?php
+file_put_contents(${JSON.stringify(marker)}, 'ran');
+return ['template' => 'CHILD-STORED-SECRET', 'model' => ['title' => 'CHILD-STORED-SECRET']];
+`);
+      const traversing = path.relative(worktypesDir, path.join(childDir, 'leak'));
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+        id: 'poff_layout_editor', title: 'Parent', work: { type: traversing },
+      }));
+
+      const rendered = await runViewer('', root, true);
+      const saved = await runViewerSave(root, '', { description: 'stored type probe' });
+
+      expect(rendered).not.toContain('CHILD-STORED-SECRET');
+      expect(JSON.stringify(saved)).not.toContain('CHILD-STORED-SECRET');
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('shipped worktype keys still load definitions and templates', async () => {
+    const script = `<?php
+require ${JSON.stringify(path.join(ROOT, 'src/includes/Worktype.php'))};
+$out = [];
+foreach (['image', 'video', 'audio', 'pdf', 'text', 'link', 'folder', 'other', 'converter', 'htaccess'] as $k) {
+  $out[$k] = [Worktype::definition($k) !== [], Worktype::template($k) !== null];
+}
+echo json_encode($out);
+`;
+    const file = path.join(os.tmpdir(), `poff-shipped-keys-${process.pid}.php`);
+    fs.writeFileSync(file, script);
+    try {
+      const out = JSON.parse(require('child_process').execFileSync('php', [file], { cwd: ROOT, encoding: 'utf8' }));
+      for (const key of ['image', 'video', 'audio', 'pdf', 'text', 'link', 'folder', 'other', 'converter', 'htaccess']) {
+        expect(out[key][0]).toBe(true);
+      }
+      expect(out.image[1]).toBe(true);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+
+  test('viewer read and save ignore a worktype file symlinked into a nested Node', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-worktype-symlink-'));
+    const childDir = path.join(root, 'child');
+    const key = `zz-probe-worktype-${process.pid}-${Date.now()}`;
+    const linkPath = path.join(ROOT, 'src/includes/worktypes', `${key}.worktype.php`);
+    const marker = path.join(root, 'executed.txt');
+
+    try {
+      fs.mkdirSync(path.join(root, 'build'));
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'build', 'BuildConfig.php'), '<?php\n');
+      fs.mkdirSync(childDir);
+      fs.writeFileSync(path.join(childDir, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(childDir, 'leak.worktype.php'), `<?php
+file_put_contents(${JSON.stringify(marker)}, 'ran');
+return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYMLINK-SECRET']];
+`);
+      fs.symlinkSync(path.join(childDir, 'leak.worktype.php'), linkPath);
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+        id: 'poff_layout_editor', title: 'Parent', work: { type: key },
+      }));
+
+      const rendered = await runViewer('', root, true);
+      const saved = await runViewerSave(root, '', { description: 'symlink type probe' });
+
+      expect(rendered).not.toContain('CHILD-SYMLINK-SECRET');
+      expect(JSON.stringify(saved)).not.toContain('CHILD-SYMLINK-SECRET');
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('allows edit mode without an allow marker', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-markerless-edit-'));
 
@@ -15794,6 +16494,68 @@ describe('Worktype HBS renderer', () => {
       expect(result.error).toBe('Edit mode not enabled.');
     } finally {
       fs.rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('upload route cannot cross into a nested independently scoped Node', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-upload-child-scope-'));
+    const child = path.join(root, 'child-node');
+    const parentConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(child, 'poff.config.json');
+
+    try {
+      fs.mkdirSync(child);
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'e'.repeat(32)}`,
+      }));
+      fs.writeFileSync(parentConfigPath, JSON.stringify({ title: 'Parent' }));
+      fs.writeFileSync(childConfigPath, JSON.stringify({ title: 'Child' }));
+      const parentBefore = fs.readFileSync(parentConfigPath);
+      const childBefore = fs.readFileSync(childConfigPath);
+
+      const denied = await runEditRequestBypass(root, 'upload', 'child-node', {
+        source: 'blank',
+        fileName: 'cross-node.txt',
+        contents: 'must not be written',
+      });
+
+      expect(denied.error).toBe('Invalid folder path.');
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+      expect(fs.readFileSync(childConfigPath).equals(childBefore)).toBe(true);
+      expect(fs.existsSync(path.join(child, 'cross-node.txt'))).toBe(false);
+
+      fs.mkdirSync(path.join(child, '.works'));
+      fs.writeFileSync(path.join(child, '.layout'), 'child layout');
+      fs.writeFileSync(path.join(child, '.works', 'item.txt'), 'work');
+      fs.writeFileSync(path.join(child, '.works', 'item.txt.layout'), 'work layout');
+      const snapshot = () => ['.layout', '.works/item.txt', '.works/item.txt.layout', 'poff.config.json']
+        .map((name) => fs.readFileSync(path.join(child, name)));
+      const childFilesBefore = snapshot();
+      for (const virtualPath of ['child-node/.layout', 'child-node/.works/item.txt.layout', 'child-node\\.works\\item.txt.layout']) {
+        const virtualDenied = await runEditRequestBypass(root, 'upload', virtualPath, {
+          source: 'blank',
+          fileName: 'virtual-cross.txt',
+          contents: 'must not be written',
+        });
+        expect(virtualDenied.error).toBe('Invalid folder path.');
+      }
+      expect(snapshot().every((buf, i) => buf.equals(childFilesBefore[i]))).toBe(true);
+      expect(fs.existsSync(path.join(child, 'virtual-cross.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(child, '.works', 'virtual-cross.txt'))).toBe(false);
+
+      const owned = await runEditRequestBypass(child, 'upload', '', {
+        source: 'blank',
+        fileName: 'child-owned.txt',
+        contents: 'written by child root',
+      });
+
+      expect(owned.allowed).toBe(true);
+      expect(owned.uploaded).toEqual([expect.objectContaining({ name: 'child-owned.txt' })]);
+      expect(fs.readFileSync(path.join(child, 'child-owned.txt'), 'utf8')).toBe('written by child root');
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -16935,6 +17697,78 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test('Viewer delete action unmounts only the receiving local reference and refuses child-owned edges', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-viewer-unmount-'));
+    const originRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-viewer-unmount-origin-'));
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const workId = 'poff_3333333333333333';
+    const childDir = path.join(root, 'child');
+    const rootConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(childDir, 'poff.config.json');
+    const originFile = path.join(originRoot, 'note.txt');
+    const originConfig = path.join(originRoot, 'poff.config.json');
+    const edge = (name) => ({
+      name, path: name, type: 'file', pageLink: 'https://origin.example/index.php?path=note.txt',
+      externalWork: true, remoteNodeId: nodeId, remoteWorkId: workId,
+    });
+    // The Viewer dispatcher answers a successful form post with an empty-body 303 redirect.
+    const viewerDelete = (relativePath, payload) => {
+      const result = spawnSync('php', [
+        path.join(ROOT, 'tests/php_edit_request.php'),
+        root,
+        'delete',
+        relativePath,
+        JSON.stringify({ _https: 'on', _host: 'node.example', _origin: 'https://node.example', ...payload }),
+      ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+      expect(result.status).toBe(0);
+      return result.stdout.trim() === '' ? { redirected: true } : JSON.parse(result.stdout);
+    };
+    try {
+      fs.mkdirSync(childDir);
+      fs.writeFileSync(originFile, 'origin-owned content');
+      fs.writeFileSync(originConfig, JSON.stringify({ id: 'poff_origin_work', tree: [] }));
+      fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: 'https://origin.example/index.php' }));
+      fs.writeFileSync(path.join(childDir, 'poff.node.json'), JSON.stringify({ schemaVersion: 1, id: 'poff_node_cccccccccccccccccccccccccccccccc' }));
+      fs.writeFileSync(path.join(childDir, 'child-bytes.txt'), 'child-owned bytes');
+      fs.writeFileSync(childConfigPath, JSON.stringify({ id: 'poff_child_work', folderName: 'child', tree: [edge('Child ref')] }));
+      fs.writeFileSync(rootConfigPath, JSON.stringify({ id: 'poff_parent_work', tree: [edge('Parent ref'), edge('Control ref')] }));
+
+      const snapshot = () => ({
+        child: fs.readFileSync(childConfigPath, 'utf8'),
+        childBytes: fs.readFileSync(path.join(childDir, 'child-bytes.txt'), 'utf8'),
+        origin: fs.readFileSync(originFile, 'utf8'),
+        originConfig: fs.readFileSync(originConfig, 'utf8'),
+        addresses: fs.readFileSync(path.join(root, '.poff-node-addresses.json'), 'utf8'),
+      });
+      const before = snapshot();
+
+      expect(viewerDelete('Parent ref', { unmountOnly: true })).toEqual({ redirected: true });
+      const remoteNames = () => JSON.parse(fs.readFileSync(rootConfigPath, 'utf8')).tree
+        .filter((item) => item.remoteWorkId === workId).map((item) => item.name);
+      const rootAfter = JSON.parse(fs.readFileSync(rootConfigPath, 'utf8'));
+      expect(rootAfter.id).toBe('poff_parent_work');
+      expect(remoteNames()).toEqual(['Control ref']);
+      expect(snapshot()).toEqual(before);
+
+      const rootBeforeDenied = fs.readFileSync(rootConfigPath, 'utf8');
+      for (const payload of [{ unmountOnly: true }, { unmountOnly: false }]) {
+        const denied = viewerDelete('child/Child ref', payload);
+        expect(denied.redirected).toBeUndefined();
+        expect(denied.unmounted).not.toBe(true);
+        expect(denied.deleted).toBeUndefined();
+        expect(snapshot()).toEqual(before);
+        expect(fs.readFileSync(rootConfigPath, 'utf8')).toBe(rootBeforeDenied);
+      }
+
+      expect(viewerDelete('Control ref', { unmountOnly: true })).toEqual({ redirected: true });
+      expect(remoteNames()).toEqual([]);
+      expect(snapshot()).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(originRoot, { recursive: true, force: true });
+    }
+  });
+
   test('unmount-only refuses to delete a local file that now occupies the reference path', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-unmount-collision-'));
     const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
@@ -17398,6 +18232,50 @@ describe('Worktype HBS renderer', () => {
       expect(result.config.operatorExtension).toEqual({ keep: true });
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test('reset route cannot cross into a nested independently scoped Node', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reset-child-scope-'));
+    const child = path.join(root, 'child-node');
+    const parentConfigPath = path.join(root, 'poff.config.json');
+    const childConfigPath = path.join(child, 'poff.config.json');
+    const childLayoutPath = path.join(child, '.layout', 'template.hbs');
+
+    try {
+      fs.mkdirSync(path.join(child, '.layout'), { recursive: true });
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'f'.repeat(32)}`,
+      }));
+      fs.writeFileSync(parentConfigPath, JSON.stringify({ id: 'poff_parent_reset_scope', title: 'Parent' }));
+      fs.writeFileSync(childConfigPath, JSON.stringify({
+        id: 'poff_child_reset_scope',
+        title: 'Child',
+        work: { layout: { preset: 'custom' } },
+      }));
+      fs.writeFileSync(childLayoutPath, '<main>child layout</main>');
+      const parentBefore = fs.readFileSync(parentConfigPath);
+      const childBefore = fs.readFileSync(childConfigPath);
+
+      const denied = await runEditRequestBypass(root, 'reset', 'child-node');
+
+      expect(denied.error).toBe('Invalid folder path.');
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+      expect(fs.readFileSync(childConfigPath).equals(childBefore)).toBe(true);
+      expect(fs.readFileSync(childLayoutPath, 'utf8')).toBe('<main>child layout</main>');
+
+      const owned = await runEditRequestBypass(child, 'reset', '');
+
+      expect(owned.allowed).toBe(true);
+      expect(owned.reset).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'layout' }),
+      ]));
+      expect(fs.existsSync(childLayoutPath)).toBe(false);
+      expect(JSON.parse(fs.readFileSync(childConfigPath, 'utf8')).id).toBe('poff_child_reset_scope');
+      expect(fs.readFileSync(parentConfigPath).equals(parentBefore)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -17865,5 +18743,90 @@ describe('Worktype HBS renderer', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Viewer edit=move Node boundaries', () => {
+  const STABLE_ID = 'poff_parent_work';
+  let moveBase;
+  let parentNode;
+
+  function writeMoveFixture(file, contents) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+  }
+
+  function snapshotTree(directory) {
+    const entries = {};
+    const walk = (current) => {
+      for (const name of fs.readdirSync(current).sort()) {
+        const full = path.join(current, name);
+        const relative = path.relative(directory, full);
+        if (fs.statSync(full).isDirectory()) {
+          entries[relative] = 'dir';
+          walk(full);
+        } else {
+          entries[relative] = fs.readFileSync(full).toString('base64');
+        }
+      }
+    };
+    walk(directory);
+    return entries;
+  }
+
+  // Real dispatcher harness: GET edit=move&path=<source>, POST body {destination}.
+  function dispatchMove(source, destination) {
+    const result = spawnSync('php', [
+      path.join(ROOT, 'tests/php_edit_request.php'),
+      parentNode,
+      'move',
+      source,
+      JSON.stringify({ destination }),
+    ], { cwd: ROOT, encoding: 'utf8', env: withTestEnv() });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    return result;
+  }
+
+  beforeEach(() => {
+    moveBase = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'poff-move-child-')));
+    parentNode = path.join(moveBase, 'parent');
+    writeMoveFixture(path.join(parentNode, 'work.txt'), 'parent-owned work');
+    writeMoveFixture(path.join(parentNode, '.works', 'work.txt.config.json'), JSON.stringify({
+      id: STABLE_ID,
+      name: 'work.txt',
+      type: 'file',
+      path: 'work.txt',
+    }));
+    writeMoveFixture(path.join(parentNode, 'plain', 'keep.txt'), 'plain destination');
+    writeMoveFixture(path.join(parentNode, 'child', 'poff.node.json'), '{"id":"child-node"}\n');
+    writeMoveFixture(path.join(parentNode, 'child', 'poff.config.json'), '{"id":"child-root","tree":[]}\n');
+    writeMoveFixture(path.join(parentNode, 'child', 'owned.txt'), 'child-owned work');
+    writeMoveFixture(path.join(parentNode, 'child', '.works', 'owned.txt.config.json'), '{"id":"child-work"}\n');
+    writeMoveFixture(path.join(parentNode, 'child', '.works', 'owned.txt.layout', 'template.hbs'), '<p>child layout</p>');
+    writeMoveFixture(path.join(parentNode, 'child', 'sub', 'deep.txt'), 'child nested');
+  });
+
+  afterEach(() => fs.rmSync(moveBase, { recursive: true, force: true }));
+
+  test('parent-owned destination control moves the Work and preserves its stable ID', () => {
+    const result = dispatchMove('work.txt', 'plain');
+    expect(result.stdout).toBe('');
+    expect(fs.existsSync(path.join(parentNode, 'work.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(parentNode, 'plain', 'work.txt'), 'utf8')).toBe('parent-owned work');
+    const moved = JSON.parse(fs.readFileSync(path.join(parentNode, 'plain', '.works', 'work.txt.config.json'), 'utf8'));
+    expect(moved.id).toBe(STABLE_ID);
+  });
+
+  test.each(['child', 'child/sub'])('parent Work move into child Node %s is rejected before mutation', (destination) => {
+    const childBefore = snapshotTree(path.join(parentNode, 'child'));
+
+    const result = dispatchMove('work.txt', destination);
+
+    expect(JSON.parse(result.stdout)).toEqual({ allowed: true, error: 'Move source or destination folder is invalid.' });
+    expect(snapshotTree(path.join(parentNode, 'child'))).toEqual(childBefore);
+    expect(fs.readFileSync(path.join(parentNode, 'work.txt'), 'utf8')).toBe('parent-owned work');
+    expect(JSON.parse(fs.readFileSync(path.join(parentNode, '.works', 'work.txt.config.json'), 'utf8')).id).toBe(STABLE_ID);
+    expect(fs.existsSync(path.join(parentNode, 'child', 'work.txt'))).toBe(false);
   });
 });

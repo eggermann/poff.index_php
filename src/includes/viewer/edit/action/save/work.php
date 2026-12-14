@@ -25,7 +25,8 @@ function cmsEditSaveApplyWorkFields(array &$config, array $data, string $targetD
         $workType = trim((string) $data['work_type']);
         $hasWorkType = true;
     }
-    if ($hasWorkType && $workType !== '') {
+    // Work types name bundled worktype definitions; path-like values would be included as PHP from outside them.
+    if ($hasWorkType && $workType !== '' && preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]*$/', $workType) === 1) {
         $work['type'] = $workType;
     }
 

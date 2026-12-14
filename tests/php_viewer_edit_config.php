@@ -19,7 +19,7 @@ if (!is_string($rootDir) || !is_dir($rootDir)) {
 }
 
 chdir($rootDir);
-$_GET = ['edit' => 'config', 'path' => $relativePath];
+$_GET = ['edit' => (string) ($argv[3] ?? 'config'), 'path' => $relativePath];
 $_POST = [];
-$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_METHOD'] = strtoupper((string) ($argv[4] ?? 'GET'));
 cmsHandleEditAction();

@@ -77,25 +77,34 @@ The shared rules disable directory indexes and MultiViews; deny private dotfiles
 
 Builder initialization no longer reads HTTP `base` from GET, POST or REQUEST. The installation directory is the default Node root; only locally defined `POFF_BASE_DIR` may select a different physical directory. Do not map a request/header into this constant. CLI helpers continue accepting explicit trusted directory arguments, and MCP tooling retains operator environment configuration. Tests extract only the initialization block from `build/build.php` source into a disposable context, then check viewer/MCP target resolution and auth scope against sibling Node, server-directory, relative and missing-path attempts. They also verify the operator constant remains usable. No generated artifact is executed; existing installations remain on their old behavior until separately updated. The old HTTP-root path is release-blocking for any artifact still containing it.
 
-## Nginx deployment contract — proposed, runtime UNKNOWN
+## Nginx deployment contract — exact FastCGI/static boundary tested in containers; deployment UNKNOWN
 
-Nginx does not consume the generated Apache policy. A dedicated Node virtual host must use an exact `/index.php` PHP/FastCGI location and no general PHP fallback. Place deny regex locations before other regex locations; a `^~` public prefix can bypass regex checks and must not cover private paths. Keep directory listings off, server configuration outside the content tree, and prevent user-controlled aliases, child configs and filesystem symlinks from escaping the Node.
+Nginx does not consume the generated Apache policy. A dedicated Node virtual host must use an exact `/index.php` PHP/FastCGI location and no general PHP fallback. Place deny regex locations before other regex locations; a `^~` public prefix can bypass regex checks and must not cover private paths. Keep directory listings off, server configuration outside the content tree, and prevent user-controlled aliases, child configs and filesystem symlinks from escaping the Node. The tested profile uses `disable_symlinks on`; Nginx otherwise follows a public symlink outside the Node root by default.
 
 Example for a Node mounted at the virtual-host root (adapt prefixes for a subpath and verify before release):
 
 ```nginx
-# server context; root and the exact index.php FastCGI handler are operator-owned.
+# server context; root and PHP-FPM upstream are operator-owned.
 autoindex off;
+index index.php;
+disable_symlinks on;
+location = /index.php {
+    try_files /index.php =404;
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME $document_root/index.php;
+    fastcgi_param PATH_INFO "";
+    fastcgi_pass poff-php-fpm:9000; # adapt to the operator's FPM socket/upstream
+}
 location ~* (^|/)\.(?!layout(?:/|$)) { return 403; }
 location ~* (?:\.config\.(?:json|toon)(?:\.[^/]*)?|/poff\.node\.json(?:\.[^/]*)?|/auth\.config\.php(?:\.[^/]*)?|/edit\.(?:not-)?allow)$ { return 403; }
 location ~* (?:\.(?:bak|backup|old|orig|save|tmp|temp|swp|swo)(?:\.[^/]*)?|~)$ { return 403; }
 location ~* \.(?:php[0-9]?|phtml|phar|phps|cgi|pl|fcgi|fpl)(?:[./]|$) { return 403; }
-# An operator-defined `location = /index.php` takes precedence over regex rules.
-# Only that exact file may be forwarded to PHP; use try_files to require it exists.
 location / { try_files $uri $uri/ =404; }
 ```
 
-No Nginx binary is available in the current environment; this example is not syntax- or HTTP-verified. Nginx release remains blocked until a disposable Nginx installation passes the same private/public matrix as Apache and the actual FastCGI and prefix configuration is checked. Apache evidence cannot establish Nginx behavior. References: [Apache per-directory rewrite behavior](https://httpd.apache.org/docs/2.4/mod/mod_rewrite.html), [Nginx location precedence](https://nginx.org/en/docs/http/ngx_http_core_module.html#location).
+**Tested evidence (14 December 2026):** disposable local `nginx:stable-alpine` plus `php:8.4-fpm-alpine` containers passed `nginx -t` and HTTP checks with a temporary docroot. Only exact `/index.php` was forwarded to PHP-FPM and returned a marker; `/` internally reached that entrypoint. `/upload.php` and `/index.php/extra` returned 403. The private config/auth/Node/`.works`/environment/edit-marker/temp/backup paths returned 403, while `/.layout/site.css`, `/work.txt` and `/media/image.jpg` returned 200. In a paired symlink check, default Nginx returned 200 with content from a fixture mounted outside the Node root; `disable_symlinks on` changed this to 404. The containers, network and fixtures were removed. This verifies the tested root-mounted profile only; it does not verify prefixed installations, operator aliases, real deployment configuration, Apache, or MAMP/production servers.
+
+**Still UNKNOWN / release-gated:** prefixed installations, operator alias mappings, the actual deployed configuration, and whether the target host honors the tested exact FastCGI and `disable_symlinks on` settings. The root-mounted exact-entrypoint/FastCGI/symlink profile is verified above. Nginx release remains blocked until the target setup is checked. Apache evidence cannot establish Nginx behavior, and this Nginx evidence cannot establish Apache or MAMP behavior. References: [Apache per-directory rewrite behavior](https://httpd.apache.org/docs/2.4/mod/mod_rewrite.html), [Nginx location precedence](https://nginx.org/en/docs/http/ngx_http_core_module.html#location).
 
 ## Authentication lifecycle — implemented versioned credentials and migration
 
@@ -155,6 +164,8 @@ Tests: deterministic clock expiry/idle/revocation/rotation, store caps/permissio
 | Inline Work text and shortcut links | Viewer text previews read at most 2 MiB and show an explicit truncation notice; converter text input reads at most 1 MiB; `.url`/`.webloc`/`.desktop` shortcuts read at most 64 KiB; the shared prefix reader rejects symlinks/non-regular files | Larger text remains available from its original file; callers that add new inline text paths must use the bounded reader. |
 | Filesystem/config | Shared Work category discovery scans at most 10,000 entries (depth 12), reads at most 5,000 candidate configs and 16 MiB total/1 MiB per file; public MCP trees cap at 5,000 entries, depth 24 and 16 MiB aggregate name/path bytes; bounded navigation/copy/delete use 5,000 entries and depth 24 (delete counts its root in both passes); remote-import stage cleanup preflights at most 56 entries/depth 1 and preserves unsupported stage shapes; copied-Work identity revalidation repeats the 5,000-entry/depth-24 bounds and caps aggregate config reads at 32 MiB plus one overflow-detection byte; sidecars cap at 8 MiB; aggregate context caps at 32 MiB where enforced; copy preflight caps at 512 MiB; identity 4 KiB, address/Converter definition and iframe-policy `.htaccess` 1 MiB; empty-layout check scans incrementally; private folder-view cache reads and writes cap at 32 MiB; Node metadata and recovery reads use capped handle reads with path/opened-inode checks | Not every traversal shares an aggregate allocation budget. Remaining raw directory/layout reads need continued review. Fixed app-owned layout/template and shared-prompt assets use whole-file reads from installation paths; these are not Node-controlled metadata, and the package does not impose separate per-asset byte caps. Delete/copy preflight cannot make concurrent hostile filesystem mutation atomic; same-account attackers remain outside the supported boundary. |
 | Trusted PHP | Operator-installed private path, stable identity/hash verification, implementation limited to 2 MiB with bounded reading, format/output checks and PHP time limit | Implementation executes in the host PHP process and can access that account's resources. Neither hash nor set_time_limit isolates filesystem, network, memory, subprocesses or blocking I/O. Only enable code trusted as that OS account; multi-tenant/untrusted Converter PHP is blocked from release without actual OS isolation. |
+
+Evidence classification for this table: numeric JSON, MCP, Converter, filesystem and recovery bounds marked as implemented/tested are source-level controls with disposable regression evidence. PHP multipart parsing, web-server/proxy body and connection limits, listener-wide quotas, and OS-user/container behavior are deployment-dependent or unknown until the effective host configuration is verified. ImageMagick behavior beyond the recorded local CLI build is host-specific. Trusted-PHP OS isolation is proposed, not implemented; request-triggered recovery is not fsync or power-loss durability and does not protect direct readers or writers outside the Node lock.
 
 HTTP response-body paths using PHP streams (viewer model requests, MCP Prompt, and the Converter IP-literal fallback) enforce a total body-read deadline after the response stream opens by applying the remaining time before each read and failing closed on timeout. A per-operation socket timeout alone can be reset by a peer that trickles body data; PHP's `set_time_limit()` does not count stream operations on the default non-Windows execution timer ([PHP manual](https://www.php.net/manual/en/function.set-time-limit.php)). The HTTP wrapper's `fopen()` phase still uses its configured stream-context read timeout ([PHP HTTP context options](https://www.php.net/manual/en/context.http.php)). A loopback regression on the current PHP runtime confirms that this timeout also aborts a response that trickles incomplete headers every 80 ms, within the configured 350 ms; DNS resolution, other PHP/platform versions, and deployed network behavior remain unverified. cURL transports keep their total `CURLOPT_TIMEOUT`. These application deadlines do not replace web-server, proxy, or listener-wide connection limits.
 
