@@ -6836,7 +6836,9 @@ describe('Poff converters', () => {
         converter: { id: 'converter/convert-image', format: 'png' },
       }, { TMPDIR: temporaryRoot });
       expect(result.ok).toBe(true);
-      expect(fs.readdirSync(temporaryRoot).filter((name) => name.startsWith('poff-image-'))).toEqual([]);
+      const workspaceRootName = fs.readdirSync(temporaryRoot).find((name) => name.startsWith('.poff-image-workspaces-'));
+      expect(workspaceRootName).toBeDefined();
+      expect(fs.readdirSync(path.join(temporaryRoot, workspaceRootName)).filter((name) => name.startsWith('poff-image-'))).toEqual([]);
     } finally {
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
     }
@@ -6876,6 +6878,9 @@ describe('Poff converters', () => {
       expect(fs.existsSync(activeWorkspace)).toBe(false);
       holder = null;
 
+      for (let index = 0; index < 300; index++) {
+        fs.writeFileSync(path.join(temporaryRoot, 'unrelated-' + index), 'fixture');
+      }
       const crashedMarker = path.join(temporaryRoot, 'crashed-workspace.txt');
       const crashedRelease = path.join(temporaryRoot, 'crashed-release');
       holder = spawn('php', [helper, 'hold', crashedMarker, crashedRelease], { cwd: ROOT, env });

@@ -324,15 +324,50 @@ final class PoffConverterImageOperation
         }
     }
 
-    public static function privateWorkspace(): ?string
+    private static function workspaceRoot(): ?string
     {
-        self::cleanupAbandonedWorkspaces();
         $temporaryRoot = realpath(sys_get_temp_dir());
         if (!is_string($temporaryRoot) || $temporaryRoot === '' || !is_dir($temporaryRoot)) {
             return null;
         }
+        $root = rtrim($temporaryRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
+            . '.poff-image-workspaces-' . self::effectiveUserId();
+        $created = false;
+        if (!is_dir($root)) {
+            $created = @mkdir($root, 0700);
+            if (!$created && !is_dir($root)) {
+                return null;
+            }
+        }
+        if (is_link($root) || !is_dir($root)) {
+            return null;
+        }
+        if ($created) {
+            @chmod($root, 0700);
+        }
+        clearstatcache(true, $root);
+        $stat = @lstat($root);
+        $resolvedRoot = realpath($root);
+        if (!is_array($stat)
+            || (($stat['mode'] ?? 0) & 0170000) !== 0040000
+            || (($stat['mode'] ?? 0) & 0777) !== 0700
+            || (int) ($stat['uid'] ?? -1) !== self::effectiveUserId()
+            || !is_string($resolvedRoot)
+            || dirname($resolvedRoot) !== rtrim($temporaryRoot, DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+        return $resolvedRoot;
+    }
+
+    public static function privateWorkspace(): ?string
+    {
+        self::cleanupAbandonedWorkspaces();
+        $workspaceRoot = self::workspaceRoot();
+        if (!is_string($workspaceRoot)) {
+            return null;
+        }
         try {
-            $path = rtrim($temporaryRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
+            $path = rtrim($workspaceRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
                 . self::WORKSPACE_PREFIX . bin2hex(random_bytes(16));
         } catch (Throwable) {
             return null;
@@ -374,8 +409,8 @@ final class PoffConverterImageOperation
             return;
         }
         $lease = self::$workspaceLeases[$path];
-        $released = self::withWorkspaceCleanupLock(static function (string $temporaryRoot) use ($path, $lease): bool {
-            if (!self::isPrivateWorkspacePath($path, $temporaryRoot)) {
+        $released = self::withWorkspaceCleanupLock(static function (string $workspaceRoot) use ($path, $lease): bool {
+            if (!self::isPrivateWorkspacePath($path, $workspaceRoot)) {
                 unset(self::$workspaceLeases[$path]);
                 @flock($lease, LOCK_UN);
                 fclose($lease);
@@ -404,90 +439,109 @@ final class PoffConverterImageOperation
 
     private static function cleanupAbandonedWorkspaces(): void
     {
-        self::withWorkspaceCleanupLock(static function (string $temporaryRoot): void {
-            $iterator = @opendir($temporaryRoot);
-            if (!is_resource($iterator)) {
-                return;
-            }
-            $scanned = 0;
-            $removed = 0;
-            $cutoff = time() - self::WORKSPACE_MAX_AGE_SECONDS;
-            try {
-                while (($name = readdir($iterator)) !== false) {
-                    if ($scanned >= self::WORKSPACE_SCAN_LIMIT || $removed >= self::WORKSPACE_CLEANUP_LIMIT) {
-                        break;
-                    }
-                    $scanned++;
-                    if (!preg_match('/^' . preg_quote(self::WORKSPACE_PREFIX, '/') . '[a-f0-9]{32}$/D', $name)) {
-                        continue;
-                    }
-                    $path = $temporaryRoot . DIRECTORY_SEPARATOR . $name;
-                    $stat = @lstat($path);
-                    if (!is_array($stat)
-                        || (($stat['mode'] ?? 0) & 0170000) !== 0040000
-                        || (($stat['mode'] ?? 0) & 0777) !== 0700
-                        || (int) ($stat['uid'] ?? -1) !== self::effectiveUserId()
-                        || (int) ($stat['mtime'] ?? PHP_INT_MAX) >= $cutoff
-                        || !self::isPrivateWorkspacePath($path, $temporaryRoot)) {
-                        continue;
-                    }
-
-                    $leasePath = $path . DIRECTORY_SEPARATOR . '.lease';
-                    $lease = null;
-                    $leaseStat = @lstat($leasePath);
-                    if (is_array($leaseStat)) {
-                        if ((($leaseStat['mode'] ?? 0) & 0170000) !== 0100000
-                            || (($leaseStat['mode'] ?? 0) & 0777) !== 0600
-                            || (int) ($leaseStat['nlink'] ?? 0) !== 1
-                            || (int) ($leaseStat['uid'] ?? -1) !== self::effectiveUserId()) {
-                            continue;
-                        }
-                        $lease = @fopen($leasePath, 'c+b');
-                        $openedStat = is_resource($lease) ? @fstat($lease) : false;
-                        if (!is_resource($lease)
-                            || !is_array($openedStat)
-                            || (int) ($openedStat['dev'] ?? -1) !== (int) ($leaseStat['dev'] ?? -2)
-                            || (int) ($openedStat['ino'] ?? -1) !== (int) ($leaseStat['ino'] ?? -2)
-                            || !@flock($lease, LOCK_EX | LOCK_NB)) {
-                            if (is_resource($lease)) {
-                                fclose($lease);
-                            }
-                            continue;
-                        }
-                    }
-
-                    $entryBudget = self::WORKSPACE_ENTRY_LIMIT;
-                    if (self::removeWorkspaceContents($path, 0, $entryBudget, $leasePath)) {
-                        if (is_resource($lease)) {
-                            @flock($lease, LOCK_UN);
-                            fclose($lease);
-                        }
-                        @unlink($leasePath);
-                        if (@rmdir($path)) {
-                            $removed++;
-                        }
-                    } else {
-                        @touch($path, time() - self::WORKSPACE_MAX_AGE_SECONDS - 1);
-                        if (is_resource($lease)) {
-                            @flock($lease, LOCK_UN);
-                            fclose($lease);
-                        }
-                    }
-                }
-            } finally {
-                closedir($iterator);
+        self::withWorkspaceCleanupLock(static function (string $workspaceRoot): void {
+            $removed = self::sweepWorkspaceParent(
+                $workspaceRoot,
+                self::WORKSPACE_SCAN_LIMIT,
+                self::WORKSPACE_CLEANUP_LIMIT
+            );
+            $temporaryRoot = realpath(sys_get_temp_dir());
+            if (is_string($temporaryRoot) && $temporaryRoot !== $workspaceRoot
+                && $removed < self::WORKSPACE_CLEANUP_LIMIT) {
+                // Reclaim bounded residue created by older releases directly in the system temp root.
+                self::sweepWorkspaceParent(
+                    $temporaryRoot,
+                    self::WORKSPACE_SCAN_LIMIT,
+                    self::WORKSPACE_CLEANUP_LIMIT - $removed
+                );
             }
         });
     }
 
+    private static function sweepWorkspaceParent(string $parent, int $scanLimit, int $removeLimit): int
+    {
+        $iterator = @opendir($parent);
+        if (!is_resource($iterator)) {
+            return 0;
+        }
+        $scanned = 0;
+        $removed = 0;
+        $cutoff = time() - self::WORKSPACE_MAX_AGE_SECONDS;
+        try {
+            while (($name = readdir($iterator)) !== false) {
+                if ($scanned >= $scanLimit || $removed >= $removeLimit) {
+                    break;
+                }
+                $scanned++;
+                if (!preg_match('/^' . preg_quote(self::WORKSPACE_PREFIX, '/') . '[a-f0-9]{32}$/D', $name)) {
+                    continue;
+                }
+                $path = $parent . DIRECTORY_SEPARATOR . $name;
+                $stat = @lstat($path);
+                if (!is_array($stat)
+                    || (($stat['mode'] ?? 0) & 0170000) !== 0040000
+                    || (($stat['mode'] ?? 0) & 0777) !== 0700
+                    || (int) ($stat['uid'] ?? -1) !== self::effectiveUserId()
+                    || (int) ($stat['mtime'] ?? PHP_INT_MAX) >= $cutoff
+                    || !self::isPrivateWorkspacePath($path, $parent)) {
+                    continue;
+                }
+
+                $leasePath = $path . DIRECTORY_SEPARATOR . '.lease';
+                $lease = null;
+                $leaseStat = @lstat($leasePath);
+                if (is_array($leaseStat)) {
+                    if ((($leaseStat['mode'] ?? 0) & 0170000) !== 0100000
+                        || (($leaseStat['mode'] ?? 0) & 0777) !== 0600
+                        || (int) ($leaseStat['nlink'] ?? 0) !== 1
+                        || (int) ($leaseStat['uid'] ?? -1) !== self::effectiveUserId()) {
+                        continue;
+                    }
+                    $lease = @fopen($leasePath, 'c+b');
+                    $openedStat = is_resource($lease) ? @fstat($lease) : false;
+                    if (!is_resource($lease)
+                        || !is_array($openedStat)
+                        || (int) ($openedStat['dev'] ?? -1) !== (int) ($leaseStat['dev'] ?? -2)
+                        || (int) ($openedStat['ino'] ?? -1) !== (int) ($leaseStat['ino'] ?? -2)
+                        || !@flock($lease, LOCK_EX | LOCK_NB)) {
+                        if (is_resource($lease)) {
+                            fclose($lease);
+                        }
+                        continue;
+                    }
+                }
+
+                $entryBudget = self::WORKSPACE_ENTRY_LIMIT;
+                if (self::removeWorkspaceContents($path, 0, $entryBudget, $leasePath)) {
+                    if (is_resource($lease)) {
+                        @flock($lease, LOCK_UN);
+                        fclose($lease);
+                    }
+                    @unlink($leasePath);
+                    if (@rmdir($path)) {
+                        $removed++;
+                    }
+                } else {
+                    @touch($path, time() - self::WORKSPACE_MAX_AGE_SECONDS - 1);
+                    if (is_resource($lease)) {
+                        @flock($lease, LOCK_UN);
+                        fclose($lease);
+                    }
+                }
+            }
+        } finally {
+            closedir($iterator);
+        }
+        return $removed;
+    }
+
     private static function withWorkspaceCleanupLock(callable $callback): mixed
     {
-        $temporaryRoot = realpath(sys_get_temp_dir());
-        if (!is_string($temporaryRoot) || $temporaryRoot === '' || !is_dir($temporaryRoot)) {
+        $workspaceRoot = self::workspaceRoot();
+        if (!is_string($workspaceRoot)) {
             return null;
         }
-        $lockPath = rtrim($temporaryRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
-            . '.poff-image-workspace-cleanup-' . self::effectiveUserId() . '.lock';
+        $lockPath = $workspaceRoot . DIRECTORY_SEPARATOR . '.cleanup.lock';
         if (is_link($lockPath)) {
             return null;
         }
@@ -501,14 +555,14 @@ final class PoffConverterImageOperation
             return null;
         }
         try {
-            return $callback($temporaryRoot);
+            return $callback($workspaceRoot);
         } finally {
             @flock($lock, LOCK_UN);
             fclose($lock);
         }
     }
 
-    private static function isPrivateWorkspacePath(string $path, string $temporaryRoot): bool
+    private static function isPrivateWorkspacePath(string $path, string $workspaceRoot): bool
     {
         if (is_link($path) || !preg_match('/^' . preg_quote(self::WORKSPACE_PREFIX, '/') . '[a-f0-9]{32}$/D', basename($path))) {
             return false;
@@ -520,7 +574,7 @@ final class PoffConverterImageOperation
             && (($stat['mode'] ?? 0) & 0777) === 0700
             && (int) ($stat['uid'] ?? -1) === self::effectiveUserId()
             && is_string($resolvedPath)
-            && dirname($resolvedPath) === rtrim($temporaryRoot, DIRECTORY_SEPARATOR);
+            && dirname($resolvedPath) === rtrim($workspaceRoot, DIRECTORY_SEPARATOR);
     }
 
     private static function removeWorkspaceContents(
