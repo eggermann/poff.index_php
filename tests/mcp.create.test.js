@@ -9378,6 +9378,73 @@ describe('Poff converters', () => {
     }
   });
 
+  test.each(['viewer', 'standalone'])(
+    '%s create-converter keeps child context outside the parent install destination',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-install-converter-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      try {
+        fs.mkdirSync(child, { recursive: true });
+        fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'a'.repeat(32)}`,
+          privateMarker: 'parent-node-private-marker',
+        }));
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'b'.repeat(32)}`,
+          privateMarker: 'child-node-private-marker',
+        }));
+        fs.writeFileSync(path.join(child, 'context.txt'), 'child-private-context');
+        fs.writeFileSync(path.join(child, 'private-child-bytes.bin'), Buffer.from('child-private-bytes'));
+        const childSnapshot = () => ({
+          node: fs.readFileSync(path.join(child, 'poff.node.json')),
+          context: fs.readFileSync(path.join(child, 'context.txt')),
+          private: fs.readFileSync(path.join(child, 'private-child-bytes.bin')),
+          entries: fs.readdirSync(child).sort(),
+        });
+        const request = (baseDir, payload) => runViewerMcpRoute('create-converter', baseDir, {
+          ...payload,
+          _testStandalone: adapter === 'standalone',
+        });
+
+        const before = childSnapshot();
+        const parentResult = await request(root, {
+          path: 'child/context.txt',
+          name: 'convert-parent-context',
+        });
+        expect(parentResult).toEqual(expect.objectContaining({
+          route: 'create-converter',
+          ok: true,
+          folder: 'converters/convert-parent-context',
+        }));
+        expect(JSON.stringify(parentResult)).not.toContain('child-node-private-marker');
+        expect(JSON.stringify(parentResult)).not.toContain('child-private-context');
+        expect(JSON.stringify(parentResult)).not.toContain('child-private-bytes');
+        expect(childSnapshot()).toEqual(before);
+        expect(fs.existsSync(path.join(root, 'converters', 'convert-parent-context', 'poff.config.json'))).toBe(true);
+        expect(fs.existsSync(path.join(child, 'converters'))).toBe(false);
+
+        const childResult = await request(child, {
+          path: 'context.txt',
+          name: 'convert-child-root',
+        });
+        expect(childResult).toEqual(expect.objectContaining({
+          route: 'create-converter',
+          ok: true,
+          folder: 'converters/convert-child-root',
+        }));
+        expect(fs.existsSync(path.join(child, 'converters', 'convert-child-root', 'poff.config.json'))).toBe(true);
+        expect(childSnapshot()).toEqual({
+          ...before,
+          entries: [...before.entries, 'converters'].sort(),
+        });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   test('directly opening a created converter folder renders it as a converter work', async () => {
     const tempRoot = path.join(POFF_DIR, `converter-viewer-${Date.now()}`);
     fs.mkdirSync(tempRoot, { recursive: true });
