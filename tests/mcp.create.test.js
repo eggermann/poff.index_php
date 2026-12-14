@@ -8692,6 +8692,44 @@ describe('Poff converters', () => {
     }
   });
 
+  test('fresh Converter Work retry preserves a nonempty valid-shaped orphan stage', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-converter-orphan-shaped-'));
+    const name = 'convert-install-test';
+    const parent = path.join(root, 'converters');
+
+    try {
+      expect(await runConverterRoute('create-converter', root, {
+        name,
+        _testStarterWriteFailure: 'after-stage-mkdir',
+      })).toEqual({ interrupted: true });
+      const stage = fs.readdirSync(parent).find((entry) => /^\.poff-converter-[a-f0-9]{32}$/.test(entry));
+      expect(stage).toBeTruthy();
+      const stagePath = path.join(parent, stage);
+      fs.mkdirSync(path.join(stagePath, '.layout'));
+      for (const file of ['template.hbs', 'work.hbs', 'external.hbs', 'style.css', 'script.js']) {
+        fs.writeFileSync(path.join(stagePath, '.layout', file), `operator-${file}`);
+      }
+      fs.writeFileSync(path.join(stagePath, 'poff.config.json'), '{"operator":true}');
+      const snapshot = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .flatMap((entry) => {
+          const full = path.join(dir, entry.name);
+          return entry.isDirectory()
+            ? [`dir:${entry.name}`, ...snapshot(full).map((item) => `${entry.name}/${item}`)]
+            : [`file:${entry.name}:${fs.readFileSync(full).toString('base64')}`];
+        });
+      const before = snapshot(stagePath);
+
+      const retried = await runConverterRoute('create-converter', root, { name });
+      expect(retried.ok).toBe(false);
+      expect(retried.error).toMatch(/manual recovery/i);
+      expect(fs.existsSync(path.join(parent, name))).toBe(false);
+      expect(snapshot(stagePath)).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test.each(['replaced stage', 'unexpected file', 'linked file'])(
     'Converter recovery preserves ambiguous staging files after %s',
     async (conflict) => {

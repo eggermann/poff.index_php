@@ -206,7 +206,7 @@ trait ConverterInstallation
     {
         clearstatcache(true, $journal);
         if (!file_exists($journal) && !is_link($journal)) {
-            return self::recoverOrphanedConverterStages($parent, $layoutNames);
+            return self::recoverOrphanedConverterStages($parent);
         }
         try {
             $contents = PoffConfig::readBoundedRegularFileContents($journal, 512, true);
@@ -232,15 +232,19 @@ trait ConverterInstallation
         }
         return !is_link($journal)
             && @unlink($journal)
-            && self::recoverOrphanedConverterStages($parent, $layoutNames);
+            && self::recoverOrphanedConverterStages($parent);
     }
 
-    private static function recoverOrphanedConverterStages(string $parent, array $layoutNames): bool
+    private static function recoverOrphanedConverterStages(string $parent): bool
     {
         $entries = @scandir($parent);
-        if (!is_array($entries) || count($entries) > 256) {
+        $parentIdentity = @lstat($parent);
+        if (!is_array($entries) || count($entries) > 256
+            || !is_array($parentIdentity)
+            || (($parentIdentity['mode'] ?? 0) & 0170000) !== 0040000) {
             return false;
         }
+        $parentDevice = (int) ($parentIdentity['dev'] ?? -1);
 
         foreach ($entries as $entry) {
             if (preg_match('/^\.poff-converter-[a-f0-9]{32}$/D', $entry) !== 1) {
@@ -250,7 +254,11 @@ trait ConverterInstallation
             $identity = @lstat($stage);
             if (!is_array($identity)
                 || (($identity['mode'] ?? 0) & 0170000) !== 0040000
-                || !self::removeConverterInstallStage($stage, (int) ($identity['dev'] ?? -1), $layoutNames)) {
+                || (int) ($identity['dev'] ?? -1) !== $parentDevice) {
+                return false;
+            }
+            $stageEntries = @scandir($stage);
+            if (!is_array($stageEntries) || count($stageEntries) !== 2 || !@rmdir($stage)) {
                 return false;
             }
         }
