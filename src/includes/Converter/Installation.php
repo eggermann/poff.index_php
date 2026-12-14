@@ -143,6 +143,10 @@ trait ConverterInstallation
         if (!@mkdir($stage, 0700)) {
             return false;
         }
+        $crashHook = $GLOBALS['__poff_converter_install_stage_hook'] ?? null;
+        if (is_callable($crashHook)) {
+            $crashHook('after-stage-mkdir', $stage);
+        }
         if (!self::recordConverterInstallStage($stage, $journal)) {
             @rmdir($stage);
             return false;
@@ -202,7 +206,7 @@ trait ConverterInstallation
     {
         clearstatcache(true, $journal);
         if (!file_exists($journal) && !is_link($journal)) {
-            return true;
+            return self::recoverOrphanedConverterStages($parent, $layoutNames);
         }
         try {
             $contents = PoffConfig::readBoundedRegularFileContents($journal, 512, true);
@@ -226,7 +230,32 @@ trait ConverterInstallation
                 return false;
             }
         }
-        return !is_link($journal) && @unlink($journal);
+        return !is_link($journal)
+            && @unlink($journal)
+            && self::recoverOrphanedConverterStages($parent, $layoutNames);
+    }
+
+    private static function recoverOrphanedConverterStages(string $parent, array $layoutNames): bool
+    {
+        $entries = @scandir($parent);
+        if (!is_array($entries) || count($entries) > 256) {
+            return false;
+        }
+
+        foreach ($entries as $entry) {
+            if (preg_match('/^\.poff-converter-[a-f0-9]{32}$/D', $entry) !== 1) {
+                continue;
+            }
+            $stage = $parent . DIRECTORY_SEPARATOR . $entry;
+            $identity = @lstat($stage);
+            if (!is_array($identity)
+                || (($identity['mode'] ?? 0) & 0170000) !== 0040000
+                || !self::removeConverterInstallStage($stage, (int) ($identity['dev'] ?? -1), $layoutNames)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function removeConverterInstallStage(string $stage, int $device, array $layoutNames): bool
