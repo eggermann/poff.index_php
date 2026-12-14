@@ -5927,6 +5927,77 @@ describe('Poff converters', () => {
     expect(result.converters.every((converter) => converter.engine === undefined)).toBe(true);
   });
 
+  test.each(['viewer', 'standalone'])(
+    '%s converter offers stop at marked child Nodes while preserving selected-root ownership',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-offers-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      try {
+        fs.mkdirSync(child, { recursive: true });
+        createOrdinaryConverterWork(root, 'parent-offer', 'parent-offer-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          engine: 'text-copy', defaults: { format: 'txt' }, network: { publish: true },
+          label: 'Parent converter offer',
+        });
+        fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'e'.repeat(32)}`,
+        }));
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'f'.repeat(32)}`,
+          privateMarker: 'child-node-private-marker',
+        }));
+        createOrdinaryConverterWork(child, 'child-offer', 'child-offer-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          engine: 'text-copy', defaults: { format: 'txt' }, network: { publish: true },
+          label: 'CHILD PRIVATE CONVERTER OFFER',
+        });
+        const childWorkConfigPath = path.join(child, 'tools', 'child-offer', 'poff.config.json');
+        const childWorkConfig = JSON.parse(fs.readFileSync(childWorkConfigPath, 'utf8'));
+        childWorkConfig.privateMarker = 'child-work-private-config';
+        fs.writeFileSync(childWorkConfigPath, JSON.stringify(childWorkConfig));
+        fs.writeFileSync(path.join(child, 'private-child-marker.txt'), 'private child bytes');
+
+        const request = (baseDir) => runViewerMcpRoute('converter-offers', baseDir, {
+          mimeType: 'text/plain',
+          kind: 'text',
+          extension: 'txt',
+          _testStandalone: adapter === 'standalone',
+        });
+        const parentResult = await request(root);
+        expect(parentResult).toEqual(expect.objectContaining({
+          ok: true,
+          route: 'converter-offers',
+          protocol: 'poff-converter/1',
+        }));
+        expect(parentResult.converters).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            id: 'converter/parent-offer',
+            label: 'Parent converter offer',
+          }),
+        ]));
+        expect(parentResult.converters.map(({ id }) => id)).not.toContain('converter/child-offer');
+        const parentSerialized = JSON.stringify(parentResult);
+        expect(parentSerialized).not.toContain('CHILD PRIVATE CONVERTER OFFER');
+        expect(parentSerialized).not.toContain('child-node-private-marker');
+        expect(parentSerialized).not.toContain('child-work-private-config');
+        expect(parentSerialized).not.toContain('private child bytes');
+
+        const childResult = await request(child);
+        expect(childResult.converters).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            id: 'converter/child-offer',
+            label: 'CHILD PRIVATE CONVERTER OFFER',
+          }),
+        ]));
+        expect(childResult.converters.map(({ id }) => id)).not.toContain('converter/parent-offer');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   test('registers the current page with Poff using existing work categories', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-register-node-'));
     try {
