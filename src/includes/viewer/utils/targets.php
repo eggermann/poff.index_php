@@ -62,6 +62,7 @@ function cmsResolveConfiguredRemoteTreeReference(string $rootDir, string $relati
 {
     $normalizedPath = cmsNormalizeRelativeViewerPath($relativePath);
     if ($normalizedPath === '' || cmsPathHasSymlinkComponent($rootDir, $normalizedPath)
+        || PoffFilesystemPathPolicy::crossesNodeBoundary($rootDir, $normalizedPath)
         || cmsResolvePhysicalTarget($rootDir, $normalizedPath) !== null) {
         return null;
     }

@@ -74,3 +74,9 @@
 - Made `export-content` a public read-only interoperability surface for public Poff works.
 - Captured `player-local-1440.png` and `external-work-takeover-ui.png`.
 - Verified 168/168 MCP tests, 2/2 upload UI tests, 7/7 preview tests, PHP lint, and JS syntax.
+
+## Remote Reference Status Child Boundary
+- Confirmed and fixed a resolver bypass for configured remote references below independently marked child Nodes.
+- Added regression coverage for no-fetch denial, private-marker non-disclosure, parent-owned success, child-root success, and unchanged parent/child bytes.
+- Focused test, PHP lint, and diff whitespace checks pass.
+- Full MCP suite: 518 passed, 2 environment failures from Uberspace PHP CLI docroot restrictions on temporary HTTP fixtures.

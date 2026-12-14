@@ -88,6 +88,15 @@ Treat `index.php` as a hidden system entry during Poff tree scans.
 Consequences:
 Visitors see authored works only; single-file implementation remains portable but invisible.
 
+### D-0014: Remote reference status honors marked child Node ownership
+Status: Accepted
+Context:
+Configured remote references could be resolved from a parent root even when their path descended into an independently marked child Node.
+Decision:
+Reject marked-child crossings in the shared configured remote-reference resolver before address loading or outbound status fetches.
+Consequences:
+Parent and child Nodes remain decentralized; each reference works only from its owning Node root.
+
 ### D-0011: Public navigation is progressive, editor navigation stays immediate
 Status: Accepted
 Context:

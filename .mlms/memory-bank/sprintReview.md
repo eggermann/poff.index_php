@@ -179,6 +179,20 @@
 ### Process Decision
 - Stop
 
+## Remote Reference Status Child Boundary Review
+### What Changed
+- Added the shared marked-child boundary check to configured remote-reference resolution.
+- Added route-level regression coverage for parent-owned, parent-to-child denial, and child-root status checks.
+
+### Verification Result
+- Focused remote-reference boundary test passed.
+- PHP lint passed for the changed resolver.
+- `git diff --check` passed.
+- Full MCP suite: 518 passed, 2 failed because Uberspace PHP CLI rejects temporary scripts outside `/var/www/virtual/eggman4/`; exact stderr: `PHP Fatal error: PHP Request Startup: script /tmp/.../converter.php is not inside docroot /var/www/virtual/eggman4/ in Unknown on line 0`.
+
+### Process Decision
+- Commit and push the task branch only; no merge or deployment.
+
 ## Loop 2 Review
 ### What Changed
 - Re-checked the diff for `src/includes/viewer/edit/upload/work-folder.php` and `tests/php_upload_work_folder.php`.

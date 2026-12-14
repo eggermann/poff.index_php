@@ -16,5 +16,8 @@ The rebuilt index is deployed to eggman1 and verified on dominikeggermann.com. T
 ## Next Action
 Await owner feedback on story copy and any desired cleanup of the legacy deployment target.
 
+## Architecture Evolution Ticket
+Remote reference status now rejects configured references below marked child Nodes before loading remote addresses or making outbound status requests. Focused regression covers parent-owned and child-root references, with unchanged tree/config bytes.
+
 ## Previous Goal
 The three-node Pageoff study is complete. Its detailed record remains in progress and sprint review history.

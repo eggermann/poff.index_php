@@ -17369,6 +17369,97 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test('remote reference status stops before fetching references below a marked child Node', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-reference-child-boundary-'));
+    const child = path.join(root, 'child');
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const parentWorkId = 'poff_parent_remote_work';
+    const childWorkId = 'poff_child_remote_work';
+    const address = 'https://owner.example/pageoff/index.php';
+    const snapshot = () => {
+      const files = {};
+      const walk = (directory) => {
+        fs.readdirSync(directory, { withFileTypes: true }).forEach((entry) => {
+          const entryPath = path.join(directory, entry.name);
+          if (entry.isDirectory()) walk(entryPath);
+          else files[path.relative(root, entryPath)] = fs.readFileSync(entryPath);
+        });
+      };
+      walk(root);
+      return files;
+    };
+    try {
+      fs.mkdirSync(child, { recursive: true });
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+        tree: [
+          {
+            name: 'parent-remote',
+            path: 'parent-remote',
+            type: 'folder',
+            externalWork: true,
+            remoteNodeId: nodeId,
+            remoteWorkId: parentWorkId,
+            pageLink: `${address}?path=parent`,
+          },
+          {
+            name: 'child-remote',
+            path: 'child/child-remote',
+            type: 'folder',
+            externalWork: true,
+            remoteNodeId: nodeId,
+            remoteWorkId: childWorkId,
+            pageLink: `${address}?path=child`,
+          },
+        ],
+      }));
+      fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: address }));
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({ privateMarker: 'child-private-marker' }));
+      fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({
+        privateMarker: 'child-private-config',
+        tree: [{
+          name: 'child-remote',
+          path: 'child-remote',
+          type: 'folder',
+          externalWork: true,
+          remoteNodeId: nodeId,
+          remoteWorkId: childWorkId,
+          pageLink: `${address}?path=child`,
+        }],
+      }));
+      fs.writeFileSync(path.join(child, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: address }));
+      const before = snapshot();
+
+      const parentOwned = await runRemoteContent('reference-status', root, '', {
+        path: 'parent-remote',
+        mockResponse: { body: { resolved: true, nodeId, workId: parentWorkId } },
+      });
+      expect(parentOwned.result).toEqual({ ok: true, status: 'available', label: 'Available' });
+      expect(parentOwned.requests).toEqual([
+        `${address}?ajax=resolve&nodeId=${nodeId}&workId=${parentWorkId}`,
+      ]);
+
+      const childCrossing = await runRemoteContent('reference-status', root, '', {
+        path: 'child/child-remote',
+        mockResponse: { body: { resolved: true, nodeId, workId: childWorkId } },
+      });
+      expect(childCrossing.result.ok).toBe(false);
+      expect(childCrossing.requests).toEqual([]);
+      expect(JSON.stringify(childCrossing.result)).not.toContain('child-private');
+
+      const childRoot = await runRemoteContent('reference-status', child, '', {
+        path: 'child-remote',
+        mockResponse: { body: { resolved: true, nodeId, workId: childWorkId } },
+      });
+      expect(childRoot.result).toEqual({ ok: true, status: 'available', label: 'Available' });
+      expect(childRoot.requests).toEqual([
+        `${address}?ajax=resolve&nodeId=${nodeId}&workId=${childWorkId}`,
+      ]);
+      expect(snapshot()).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('resets a folder work override back to the inherited default layout', async () => {
     const tempDir = path.join(POFF_DIR, `reset-layout-${Date.now()}`);
     copyDirSync(PERSIST_LAYOUT_DIR, tempDir);
