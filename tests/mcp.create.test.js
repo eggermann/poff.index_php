@@ -5607,6 +5607,68 @@ function createOrdinaryConverterWork(rootDir, name, workId, capability) {
 
 describe('Poff converters', () => {
 
+  test.each(['viewer', 'standalone'])(
+    '%s converter discovery denies paths inside a marked child Node before listing converters',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-converter-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      try {
+        fs.writeFileSync(path.join(root, '.edit.allow'), '');
+        fs.mkdirSync(child, { recursive: true });
+        createOrdinaryConverterWork(root, 'parent-converter', 'parent-converter-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          defaults: { format: 'txt' }, label: 'Parent converter',
+        });
+        fs.writeFileSync(path.join(root, 'parent-source.txt'), 'parent source');
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'b'.repeat(32)}`,
+        }));
+        createOrdinaryConverterWork(child, 'private-child-converter', 'private-child-converter-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          defaults: { format: 'txt' }, label: 'PRIVATE CHILD CONVERTER',
+        });
+        fs.writeFileSync(path.join(child, 'private-child-data.txt'), 'PRIVATE CHILD DATA');
+        fs.writeFileSync(path.join(child, 'child-source.txt'), 'child source');
+
+        const request = (baseDir, pathValue) => runViewerMcpRoute('converters', baseDir, {
+          path: pathValue,
+          mimeType: 'text/plain',
+          kind: 'text',
+          _testStandalone: adapter === 'standalone',
+        });
+        const parentResult = await request(root, 'parent-source.txt');
+        expect(parentResult.available).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: 'converter/parent-converter', label: 'Parent converter' }),
+        ]));
+        expect(parentResult.available.map(({ id }) => id)).not.toContain(
+          'converter/private-child-converter'
+        );
+        expect(JSON.stringify(parentResult)).not.toContain('PRIVATE CHILD');
+
+        const blocked = await request(root, 'child/private-child-converter');
+        expect(blocked).toEqual(expect.objectContaining({
+          route: 'converters',
+          allowed: false,
+          error: 'Invalid target path.',
+        }));
+        expect(blocked).not.toHaveProperty('available');
+        expect(JSON.stringify(blocked)).not.toContain('PRIVATE CHILD');
+
+        const childResult = await request(child, 'child-source.txt');
+        expect(childResult.available).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            id: 'converter/private-child-converter',
+            label: 'PRIVATE CHILD CONVERTER',
+          }),
+        ]));
+        expect(JSON.stringify(childResult)).toContain('PRIVATE CHILD CONVERTER');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   test('discovers converter app folders and derives IDs from folder names', async () => {
     const tempRoot = path.join(POFF_DIR, `converter-discovery-${Date.now()}`);
     fs.mkdirSync(tempRoot, { recursive: true });
