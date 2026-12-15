@@ -3120,6 +3120,86 @@ describe('MCP create route helper (CLI)', () => {
         fs.rmSync(base, { recursive: true, force: true });
       }
     });
+
+test('public export isolates a marked child Node from parent export and direct child export', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-export-node-isolation-'));
+    const parentNodeId = `poff_node_${'a'.repeat(32)}`;
+    const childNodeId = `poff_node_${'d'.repeat(32)}`;
+    const childWorkId = 'poff_cccccccccccccccc';
+    const childDir = path.join(root, 'child-node');
+    const markers = ['CHILD_PRIVATE_CONTENT_MARKER', 'CHILD_PRIVATE_CONFIG_MARKER', 'CHILD_PRIVATE_TITLE_MARKER'];
+    fs.mkdirSync(path.join(root, '.works'));
+    fs.mkdirSync(path.join(childDir, '.works'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'public.txt'), 'public work');
+    fs.writeFileSync(path.join(root, '.works', 'public.txt.config.json'), JSON.stringify({ id: 'poff_bbbbbbbbbbbbbbbb' }));
+    fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: parentNodeId,
+      createdAt: '2026-01-01T00:00:00+00:00',
+    }));
+    fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+      id: 'poff_aaaaaaaaaaaaaaaa',
+      folderName: 'root',
+      title: 'Root',
+      slug: 'root',
+      tree: [],
+    }));
+    fs.writeFileSync(path.join(childDir, 'poff.node.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: childNodeId,
+      createdAt: '2026-01-01T00:00:00+00:00',
+    }));
+    fs.writeFileSync(path.join(childDir, 'secret.txt'), markers[0]);
+    fs.writeFileSync(path.join(childDir, '.works', 'secret.txt.config.json'), JSON.stringify({
+      id: 'poff_dddddddddddddddd',
+      title: markers[2],
+    }));
+    fs.writeFileSync(path.join(childDir, 'poff.config.json'), JSON.stringify({
+      id: childWorkId,
+      folderName: 'child-node',
+      title: markers[2],
+      slug: 'child-node',
+      tree: [],
+      work: { fields: [{ key: 'apiToken', value: markers[1] }] },
+    }));
+
+    const snapshot = (dir, prefix = '') => fs.readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .flatMap((entry) => {
+        const relative = `${prefix}${entry.name}`;
+        const full = path.join(dir, entry.name);
+        return entry.isDirectory()
+          ? [`${relative}/`, ...snapshot(full, `${relative}/`)]
+          : [`${relative}\n${fs.readFileSync(full, 'utf8')}`];
+      });
+    const before = snapshot(root);
+
+    try {
+      const parent = await runRemoteContent('export', root, '', { baseUrl: 'https://origin.example/index.php' });
+      const serializedParent = JSON.stringify(parent);
+      expect(parent.route).toBe('export-content');
+      expect(parent.error).toBeUndefined();
+      expect(parent.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        name: 'public.txt',
+        workId: 'poff_bbbbbbbbbbbbbbbb',
+      })]));
+      expect(parent.items.some((item) => item.name === 'child-node')).toBe(false);
+      for (const leaked of [...markers, 'child-node', 'secret.txt', childNodeId, childWorkId, 'poff_dddddddddddddddd']) {
+        expect(serializedParent).not.toContain(leaked);
+      }
+
+      const direct = await runRemoteContent('export', root, 'child-node', { baseUrl: 'https://origin.example/index.php' });
+      const serializedDirect = JSON.stringify(direct);
+      expect(direct.error).toBe('Invalid folder path.');
+      expect(direct.items).toBeUndefined();
+      for (const leaked of [...markers, 'secret.txt', childNodeId, childWorkId]) {
+        expect(serializedDirect).not.toContain(leaked);
+      }
+
+      expect(snapshot(root)).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('viewer and MCP share physical Work identity while MCP rechecks stored IDs', async () => {
