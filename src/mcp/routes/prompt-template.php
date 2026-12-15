@@ -1190,7 +1190,7 @@ function handlePromptTemplate(array $opts): array
 
     $targetDir = mcpResolveDirectoryInsideRoot($rootDir, (string) $path);
     if ($targetDir === null) {
-        return mcpPromptError('Invalid folder path.');
+        return mcpPromptError('Invalid folder path.', false);
     }
 
     $allowed = cmsEditModeAllowedForDirectory($targetDir, $rootDir);

@@ -5944,6 +5944,24 @@ function createOrdinaryConverterWork(rootDir, name, workId, capability) {
 
 describe('Poff converters', () => {
 
+  test('prompt and remote converter adapters reject paths into marked child Nodes', () => {
+    const probe = spawnSync('php', [path.join(ROOT, 'tests/php_prompt_converter_child_boundary.php')], {
+      cwd: ROOT,
+      env: withTestEnv(),
+      encoding: 'utf8',
+    });
+    expect(probe.status).toBe(0);
+    expect(probe.stderr).toBe('');
+    expect(JSON.parse(probe.stdout)).toMatchObject({
+      viewerPromptBoundary: 'covered by php_viewer_prompt.php',
+      standalonePromptBoundary: true,
+      standaloneRemoteConverterBoundary: true,
+      parentControls: true,
+      childRootControls: true,
+      treeAndConfigUnchanged: true,
+    });
+  });
+
   test('discovers converter app folders and derives IDs from folder names', async () => {
     const tempRoot = path.join(POFF_DIR, `converter-discovery-${Date.now()}`);
     fs.mkdirSync(tempRoot, { recursive: true });
