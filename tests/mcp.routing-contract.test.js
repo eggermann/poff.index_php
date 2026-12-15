@@ -6,6 +6,7 @@ const source = fs.readFileSync(path.join(root, 'src/includes/viewer.php'), 'utf8
 const standalone = fs.readFileSync(path.join(root, 'src/mcp/server.php'), 'utf8');
 const builder = fs.readFileSync(path.join(root, 'build/build.php'), 'utf8');
 const dispatcher = fs.readFileSync(path.join(root, 'src/mcp/dispatcher.php'), 'utf8');
+const httpServer = fs.readFileSync(path.join(root, 'src/mcp/http-server.php'), 'utf8');
 const mcpHelpers = fs.readFileSync(path.join(root, 'src/mcp/helpers.php'), 'utf8');
 const remoteContentRoute = fs.readFileSync(path.join(root, 'src/mcp/routes/remote-content.php'), 'utf8');
 const convertersRoute = fs.readFileSync(path.join(root, 'src/mcp/routes/converters.php'), 'utf8');
@@ -72,8 +73,10 @@ test('edit-config receives HTTP method and body from the JSON adapter', () => {
   expect(editConfigRoute).not.toContain('mcpReadRequestData()');
 });
 
-test('export-content receives public URL base from the JSON adapter', () => {
+test('export-content receives public URL base from its adapters', () => {
   expect(dispatcher).toContain("'baseUrl' => mcpRequestExportBaseUrl(),");
+  expect(httpServer).toContain("$resolvedBaseUrl = mcpRequestExportBaseUrl();");
+  expect(remoteContentRoute).not.toContain('mcpRequestExportBaseUrl()');
   expect(remoteContentRoute).not.toContain("\$_SERVER['HTTP_HOST']");
   expect(remoteContentRoute).not.toContain("\$_SERVER['SCRIPT_NAME']");
 });
@@ -93,6 +96,7 @@ test('converters route receives normalized input from each adapter', () => {
   expect(remotePresentationRoute).not.toContain('cmsRequestScheme()');
   expect(dispatcher).toContain("'nodeUrl' => mcpRequestNodeUrl(),");
   expect(converterNetworkRoute).not.toContain('mcpConverterCurrentNodeUrl');
+  expect(converterNetworkRoute).not.toContain('mcpRequestNodeUrl()');
   expect(converterNetworkRoute).not.toContain("\$_SERVER['HTTP_HOST']");
   expect(promptTemplateRoute).not.toContain('mcpReadRequestData()');
   expect(dispatcher).toContain("'input' => mcpReadRequestData(),");
@@ -125,6 +129,7 @@ test('Core and JSON route operations stay independent of direct HTTP transport',
       expect(source).not.toMatch(/\b(?:header|http_response_code)\s*\(/);
       expect(source).not.toMatch(/\b(?:echo|print)\b/);
       expect(source).not.toMatch(/\b(?:mcpJsonError|mcpJsonResponse)\s*\(/);
+      expect(source).not.toMatch(/\b(?:mcpRequestNodeUrl|mcpRequestExportBaseUrl|mcpQueryString|mcpRoutePath|mcpReadRequestData)\s*\(/);
     }
   }
 });

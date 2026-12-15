@@ -76,10 +76,14 @@ $server = Server::make()
         function (Context $context, string $path = '', string $baseUrl = '', string $sourceId = '') use ($rootDir) {
             $args = compact('path', 'baseUrl', 'sourceId');
             return mcpStreamableRunTool($rootDir, 'export_content', $args, $context, static function () use ($rootDir, $args) {
+                $resolvedBaseUrl = trim((string) ($args['baseUrl'] ?? ''));
+                if ($resolvedBaseUrl === '') {
+                    $resolvedBaseUrl = mcpRequestExportBaseUrl();
+                }
                 return mcpStreamableAssertBoundedToolResult(handleExportContent([
                     'rootDir' => $rootDir,
                     'path' => $args['path'] ?? '',
-                    'baseUrl' => $args['baseUrl'] ?? '',
+                    'baseUrl' => $resolvedBaseUrl,
                     'sourceId' => $args['sourceId'] ?? '',
                 ]));
             });

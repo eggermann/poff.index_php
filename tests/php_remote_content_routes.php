@@ -168,12 +168,16 @@ if ($mode === 'export') {
             PoffNodeIdentity::rotate($nodeRoot);
         };
     }
+    $baseUrl = trim((string) ($payload['baseUrl'] ?? ''));
+    if ($baseUrl === '') {
+        $baseUrl = mcpRequestExportBaseUrl();
+    }
     $result = handleExportContent([
         'rootDir' => $rootDir,
         'path' => $path,
         'nodeId' => $payload['nodeId'] ?? '',
         'workId' => $payload['workId'] ?? '',
-        'baseUrl' => $payload['baseUrl'] ?? '',
+        'baseUrl' => $baseUrl,
         'sourceId' => $payload['sourceId'] ?? '',
     ]);
     echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
