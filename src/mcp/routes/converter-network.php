@@ -98,7 +98,14 @@ function handleConverterOffers(array $opts): array
 {
     $rootDir = (string) ($opts['rootDir'] ?? '');
     $input = is_array($opts['input'] ?? null) ? $opts['input'] : [];
-    $nodeUrl = trim((string) ($opts['nodeUrl'] ?? mcpRequestNodeUrl()));
+    $nodeUrl = trim((string) ($opts['nodeUrl'] ?? ''));
+    if ($nodeUrl === '') {
+        return [
+            'ok' => false,
+            'route' => 'converter-offers',
+            'error' => 'Node URL must be provided by the request adapter.',
+        ];
+    }
     $stableNodeId = null;
     if (class_exists('PoffNodeIdentity')) {
         try {
