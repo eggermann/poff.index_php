@@ -18356,6 +18356,107 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
     }
   });
 
+  test('viewer Move and unmount stop at marked child Node boundaries without changing either Node', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-viewer-reference-child-boundary-'));
+    const child = path.join(root, 'child');
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const parentWorkId = 'poff_parent_remote_work';
+    const childWorkId = 'poff_child_remote_work';
+    const address = 'https://owner.example/pageoff/index.php';
+    const snapshot = (directory) => {
+      const files = {};
+      const walk = (current) => {
+        fs.readdirSync(current, { withFileTypes: true }).forEach((entry) => {
+          const entryPath = path.join(current, entry.name);
+          if (entry.isDirectory()) walk(entryPath);
+          else files[path.relative(directory, entryPath)] = fs.readFileSync(entryPath);
+        });
+      };
+      walk(directory);
+      return files;
+    };
+    try {
+      fs.mkdirSync(child, { recursive: true });
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+        tree: [
+          {
+            name: 'parent-remote',
+            path: 'parent-remote',
+            type: 'folder',
+            externalWork: true,
+            remoteNodeId: nodeId,
+            remoteWorkId: parentWorkId,
+            pageLink: `${address}?path=parent`,
+          },
+          {
+            name: 'child-remote',
+            path: 'child/child-remote',
+            type: 'folder',
+            externalWork: true,
+            remoteNodeId: nodeId,
+            remoteWorkId: childWorkId,
+            pageLink: `${address}?path=child`,
+          },
+        ],
+      }));
+      fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: address }));
+      fs.writeFileSync(path.join(root, 'parent-owned.txt'), 'parent bytes');
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({ privateMarker: 'child-private-marker' }));
+      fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({
+        privateMarker: 'child-private-config',
+        tree: [{
+          name: 'child-remote',
+          path: 'child-remote',
+          type: 'folder',
+          externalWork: true,
+          remoteNodeId: nodeId,
+          remoteWorkId: childWorkId,
+          pageLink: `${address}?path=child`,
+        }],
+      }));
+      fs.writeFileSync(path.join(child, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: address }));
+      fs.writeFileSync(path.join(child, 'child-owned.txt'), 'child bytes');
+
+      const before = snapshot(root);
+      const blockedMove = await runMoveWork(root, 'child/child-remote', '', 'moved-child');
+      expect(blockedMove.errors).toEqual(['Move source is not a local Work or a mounted reference.']);
+      const blockedDelete = JSON.parse(await runDeleteTarget(root, 'child/child-remote'));
+      expect(blockedDelete.errors).toEqual(['Invalid delete target.']);
+      const blockedUnmount = JSON.parse(await runDeleteTarget(root, 'child/child-remote', true));
+      expect(blockedUnmount.errors).toEqual(['Remote reference is no longer available to unmount.']);
+      expect(snapshot(root)).toEqual(before);
+
+      const moved = await runMoveWork(root, 'parent-remote', '', 'renamed-parent');
+      expect(moved.errors).toEqual([]);
+      expect(moved.moved).toEqual([expect.objectContaining({
+        from: 'parent-remote',
+        to: 'renamed-parent',
+        reference: true,
+        id: parentWorkId,
+      })]);
+      const unmounted = JSON.parse(await runDeleteTarget(root, 'renamed-parent', true));
+      expect(unmounted.errors).toEqual([]);
+      expect(unmounted.unmounted).toBe(true);
+      expect(snapshot(child)).toEqual({
+        'poff.node.json': before['child/poff.node.json'],
+        'poff.config.json': before['child/poff.config.json'],
+        '.poff-node-addresses.json': before['child/.poff-node-addresses.json'],
+        'child-owned.txt': before['child/child-owned.txt'],
+      });
+
+      const childRoot = await runRemoteContent('reference-status', child, '', {
+        path: 'child-remote',
+        mockResponse: { body: { resolved: true, nodeId, workId: childWorkId } },
+      });
+      expect(childRoot.result).toEqual({ ok: true, status: 'available', label: 'Available' });
+      expect(childRoot.requests).toEqual([
+        `${address}?ajax=resolve&nodeId=${nodeId}&workId=${childWorkId}`,
+      ]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('resets a folder work override back to the inherited default layout', async () => {
     const tempDir = path.join(POFF_DIR, `reset-layout-${Date.now()}`);
     copyDirSync(PERSIST_LAYOUT_DIR, tempDir);
