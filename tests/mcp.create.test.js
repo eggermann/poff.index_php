@@ -18172,6 +18172,24 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
     }
   });
 
+  test('rejects upload requests exceeding the PHP post_max_size before target preparation', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-upload-post-overflow-'));
+    try {
+      const result = await runEditRequestBypass(root, 'upload', '', {
+        source: 'upload',
+        saveTarget: 'work-folder',
+        activeWorkName: 'must-not-be-created',
+        _contentLength: '9223372036854775807',
+        _contentType: 'multipart/form-data; boundary=test',
+      });
+      expect(result.allowed).toBe(true);
+      expect(result.error).toBe('Request body exceeds the server post_max_size limit.');
+      expect(fs.existsSync(path.join(root, 'must-not-be-created'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('competing uploads preserve both files and Parentfolder entries', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-concurrent-upload-'));
     const target = path.join(root, 'target');
