@@ -3908,6 +3908,11 @@ describe('MCP create route helper (CLI)', () => {
     expect(result.sourceRead).toBe(result.sourceId);
     expect(result.cloneRead).toBe(result.rotated.id);
     expect(result.cloneRotatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(result.rotationShortWriteRejected).toBe(true);
+    expect(result.rotationShortWritePreserved).toBe(true);
+    expect(result.rotationShortWriteRetrySucceeded).toBe(true);
+    expect(result.retryRotation.previousId).toBe(result.rotated.id);
+    expect(result.cloneAfterRetryRead).toBe(result.retryRotation.id);
     expect(result.cloneWorkId).toBe('poff_existing_work_id');
     expect(result.sourceWorkId).toBe('poff_existing_work_id');
     expect(result.oversizedIdentityRejected).toBe(true);
