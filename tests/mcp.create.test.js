@@ -10562,6 +10562,79 @@ describe('Poff converters', () => {
     }
   });
 
+  test.each(['viewer', 'standalone'])('%s save-converted-work route cannot publish from a marked child Node', (adapter) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-save-node-boundary-'));
+    const child = path.join(root, 'child-node');
+    const contentMarker = `private-content-${Date.now()}-${process.pid}`;
+    const configMarker = `private-config-${Date.now()}-${process.pid}`;
+    fs.mkdirSync(child);
+    fs.writeFileSync(path.join(root, '.edit.allow'), '');
+    fs.writeFileSync(path.join(root, 'parent.txt'), 'parent text source');
+    fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({ schemaVersion: 1, id: `poff_node_${'c'.repeat(32)}` }));
+    fs.writeFileSync(path.join(child, 'private.txt'), contentMarker);
+    fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({ id: 'poff_child_private', title: configMarker }));
+    const snapshot = () => {
+      const entries = {};
+      const walk = (dir) => {
+        for (const name of fs.readdirSync(dir).sort()) {
+          const full = path.join(dir, name);
+          const rel = path.relative(root, full);
+          if (fs.lstatSync(full).isDirectory()) {
+            entries[rel] = 'dir';
+            walk(full);
+          } else {
+            entries[rel] = fs.readFileSync(full).toString('base64');
+          }
+        }
+      };
+      walk(root);
+      return entries;
+    };
+    const request = (sourcePath, name) => {
+      const probe = spawnSync('php', [
+        path.join(ROOT, 'tests/php_viewer_mcp_route.php'),
+        root,
+        'save-converted-work',
+        JSON.stringify({
+          _testReportStatus: true,
+          _testStandalone: adapter === 'standalone',
+          sourcePath,
+          conversion: {
+            ok: true,
+            source: { path: sourcePath, mimeType: 'text/plain' },
+            output: {
+              name,
+              mimeType: 'text/plain',
+              kind: 'text',
+              size: 9,
+              bodyBase64: Buffer.from('generated').toString('base64'),
+            },
+          },
+        }),
+      ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+      expect(probe.status).toBe(0);
+      return { status: probe.stderr, raw: probe.stdout, body: JSON.parse(probe.stdout) };
+    };
+
+    try {
+      const allowed = request('parent.txt', 'parent-result.txt');
+      expect(allowed.body.ok).toBe(true);
+      expect(fs.readFileSync(path.join(root, 'parent-result.txt'), 'utf8')).toBe('generated');
+
+      const before = snapshot();
+      const denied = request('child-node/private.txt', 'child-result.txt');
+      expect(denied.body.ok).not.toBe(true);
+      expect(denied.raw).not.toContain(contentMarker);
+      expect(denied.raw).not.toContain(configMarker);
+      expect(fs.existsSync(path.join(child, 'child-result.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(child, 'child-result.txt.config.json'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'child-result.txt'))).toBe(false);
+      expect(snapshot()).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('save-converted-work stores hidden generated metadata beside source', async () => {
     const tempDir = path.join(POFF_DIR, `converter-save-${Date.now()}`);
     fs.mkdirSync(tempDir, { recursive: true });
