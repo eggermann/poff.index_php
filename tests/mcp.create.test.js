@@ -8782,6 +8782,70 @@ test('converter offers require explicit adapter-supplied Node URL and identity',
     expect(result.error).toMatch(/source image content does not match/i);
   });
 
+  test.each(['viewer', 'standalone'])('%s convert route stops at a marked child Node boundary', (adapter) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-convert-node-boundary-'));
+    const snapshot = (dir, base = dir) => fs.readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(base, full);
+        return entry.isDirectory()
+          ? [`d:${rel}`, ...snapshot(full, base)]
+          : [`f:${rel}:${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`];
+      });
+    const request = (payload) => {
+      const probe = spawnSync('php', [
+        path.join(ROOT, 'tests/php_viewer_mcp_route.php'),
+        root,
+        'convert',
+        JSON.stringify({ ...payload, _testReportStatus: true, _testStandalone: adapter === 'standalone' }),
+      ], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+      expect(probe.status).toBe(0);
+      return { status: probe.stderr, raw: probe.stdout, body: JSON.parse(probe.stdout) };
+    };
+
+    try {
+      fs.writeFileSync(path.join(root, '.edit.allow'), '');
+      createOrdinaryConverterWork(root, 'boundary-text-copy', 'poff_boundary_text_copy', {
+        engine: 'text-copy', accepts: ['text/plain'], outputs: ['text/plain'],
+        formats: ['txt'], defaults: { format: 'txt' },
+      });
+      const childContent = 'PRIVATE_CHILD_CONTENT_7f3a91';
+      const childMeta = 'PRIVATE_CHILD_META_c20b44';
+      const child = path.join(root, 'child-node');
+      fs.mkdirSync(child);
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: `poff_node_${'b'.repeat(32)}`, note: childMeta,
+      }));
+      fs.writeFileSync(path.join(child, 'PRIVATE_CHILD_FILE_5e8d12.txt'), childContent);
+      fs.writeFileSync(path.join(child, 'PRIVATE_CHILD_FILE_5e8d12.txt.poff.json'), JSON.stringify({ id: childMeta }));
+      fs.writeFileSync(path.join(root, 'parent.txt'), 'parent-owned text');
+
+      const makePayload = (sourcePath) => ({
+        source: { path: sourcePath, name: path.basename(sourcePath), mimeType: 'text/plain' },
+        converter: { id: 'converter/boundary-text-copy', format: 'txt' },
+        target: { saveAs: 'out.txt', mode: 'new-hidden-work' },
+      });
+
+      const ok = request(makePayload('parent.txt'));
+      expect(ok.body.ok).toBe(true);
+      expect(Buffer.from(ok.body.output.bodyBase64, 'base64').toString()).toBe('parent-owned text');
+
+      const before = snapshot(root);
+      const denied = request(makePayload('child-node/PRIVATE_CHILD_FILE_5e8d12.txt'));
+      expect(denied.body.route).toBe('convert');
+      expect(denied.body.allowed).toBe(false);
+      expect(denied.body.ok).not.toBe(true);
+      expect(denied.body.output).toBeUndefined();
+      for (const marker of [childContent, childMeta, Buffer.from(childContent).toString('base64')]) {
+        expect(denied.raw).not.toContain(marker);
+      }
+      expect(snapshot(root)).toEqual(before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('standalone converter PHP endpoint rejects unsigned requests and accepts a signed peer', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-direct-converter-'));
     const consumer = path.join(root, 'consumer');
