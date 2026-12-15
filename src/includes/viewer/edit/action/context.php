@@ -116,6 +116,12 @@ function cmsBuildEditActionContext(): array
         cmsRequireEditorAccess($runtimeRootDir, true);
     }
 
+    // Reject wrong-method requests before config/identity preparation can persist anything.
+    if ($action !== 'config' && cmsEditRequestMethod() !== 'POST') {
+        $label = $action === 'delete' && !empty($data['unmountOnly']) ? 'Unmount' : ucfirst($action);
+        cmsEditRequirePost($label);
+    }
+
     if (!class_exists('PoffConfig')) {
         cmsJsonResponse(['allowed' => true, 'error' => 'PoffConfig unavailable.', 'auth' => cmsBuildEditorAuthView($runtimeRootDir, true)]);
     }

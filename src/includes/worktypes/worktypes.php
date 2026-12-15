@@ -8,13 +8,21 @@
  $metadata = [];
  $templates = [];
 
+ $worktypesRoot = realpath(__DIR__);
  foreach ((glob(__DIR__ . '/*.worktype.php') ?: []) as $worktypePath) {
+     $resolvedPath = realpath($worktypePath);
+     if ($worktypesRoot === false
+         || $resolvedPath === false
+         || !str_starts_with($resolvedPath, rtrim($worktypesRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+         || !is_file($resolvedPath)) {
+         continue;
+     }
      $type = pathinfo($worktypePath, PATHINFO_FILENAME);
      $type = preg_replace('/\.worktype$/', '', $type) ?? $type;
      if ($type === 'worktypes') {
          continue;
      }
-     $entry = include $worktypePath;
+     $entry = include $resolvedPath;
      if (!is_array($entry)) {
          continue;
      }

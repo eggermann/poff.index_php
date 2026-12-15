@@ -22,6 +22,20 @@ function cmsHandleEditAction(): void
         return;
     }
 
+    $contentType = strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? ''));
+    if ($action === 'upload'
+        && cmsEditRequestMethod() === 'POST'
+        && str_starts_with($contentType, 'multipart/form-data')) {
+        $postLimit = cmsIniBytes((string) ini_get('post_max_size'));
+        $contentLength = filter_var($_SERVER['CONTENT_LENGTH'] ?? '', FILTER_VALIDATE_INT);
+        if ($postLimit > 0 && is_int($contentLength) && $contentLength > $postLimit) {
+            cmsJsonResponse([
+                'allowed' => true,
+                'error' => 'Request body exceeds the server post_max_size limit.',
+            ], 413);
+        }
+    }
+
     $ctx = cmsBuildEditActionContext();
     switch ((string) ($ctx['action'] ?? '')) {
         case 'auth':

@@ -118,7 +118,9 @@ if ($mode === 'reference-status') {
             return [
                 'ok' => (bool) ($mockResponse['ok'] ?? true),
                 'status' => (int) ($mockResponse['status'] ?? 200),
-                'body' => json_encode($mockResponse['body'] ?? [], JSON_UNESCAPED_SLASHES),
+                'body' => array_key_exists('rawBody', $mockResponse)
+                    ? (string) $mockResponse['rawBody']
+                    : json_encode($mockResponse['body'] ?? [], JSON_UNESCAPED_SLASHES),
             ];
         }
     );
@@ -168,12 +170,16 @@ if ($mode === 'export') {
             PoffNodeIdentity::rotate($nodeRoot);
         };
     }
+    $baseUrl = trim((string) ($payload['baseUrl'] ?? ''));
+    if ($baseUrl === '') {
+        $baseUrl = mcpRequestExportBaseUrl();
+    }
     $result = handleExportContent([
         'rootDir' => $rootDir,
         'path' => $path,
         'nodeId' => $payload['nodeId'] ?? '',
         'workId' => $payload['workId'] ?? '',
-        'baseUrl' => $payload['baseUrl'] ?? '',
+        'baseUrl' => $baseUrl,
         'sourceId' => $payload['sourceId'] ?? '',
     ]);
     echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);

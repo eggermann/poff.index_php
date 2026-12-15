@@ -138,7 +138,7 @@ if ($mode === 'legacy-folder-save-after-move') {
     chdir($root);
     $_GET = ['edit' => 'save', 'path' => 'folder'];
     $_POST = [];
-    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['REQUEST_METHOD'] = 'POST';
     $_SERVER['HTTP_HOST'] = 'node.example';
     $_SERVER['SERVER_PORT'] = '80';
     $context = cmsBuildEditActionContext();

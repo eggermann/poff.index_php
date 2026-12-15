@@ -190,19 +190,38 @@ trait WorktypeLayoutTrait
             return self::layoutBundleDirectory($name);
         }
 
+        // Bundled shared layouts are single directory names; anything else could escape into a Node.
+        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $name) !== 1) {
+            return null;
+        }
+
+        $sharedRoot = realpath(__DIR__ . '/../worktypes/templates/layout');
+        if ($sharedRoot === false) {
+            return null;
+        }
+
         $candidate = __DIR__ . '/../worktypes/templates/layout/' . $name;
         if (is_dir($candidate) && is_file($candidate . DIRECTORY_SEPARATOR . 'template.hbs')) {
-            return $candidate;
+            return self::pathInsideRoot($candidate, $sharedRoot) ? $candidate : null;
         }
 
         $candidate = __DIR__ . '/../worktypes/templates/layout/shared/' . $section . '/' . $name;
-        return is_dir($candidate) ? $candidate : null;
+        return is_dir($candidate) && self::pathInsideRoot($candidate, $sharedRoot) ? $candidate : null;
+    }
+
+    private static function pathInsideRoot(string $path, string $root): bool
+    {
+        $resolved = realpath($path);
+        return $resolved !== false && str_starts_with($resolved, rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR);
     }
 
     private static function readLayoutPackageFile(string $directory, string $file): ?string
     {
         $path = rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . ltrim($file, '/');
-        return is_file($path) ? (string) file_get_contents($path) : null;
+        $root = realpath(__DIR__ . '/../worktypes/templates/layout');
+        return is_file($path) && $root !== false && self::pathInsideRoot($path, $root)
+            ? (string) file_get_contents($path)
+            : null;
     }
 
     public static function layoutBundleAsset(string $name, string $file): ?string

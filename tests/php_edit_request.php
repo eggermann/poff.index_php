@@ -30,6 +30,16 @@ if (($sessionPath = getenv('POFF_TEST_SESSION_PATH')) !== false && $sessionPath 
 if (isset($payload['_authToken'])) { $_SERVER['HTTP_X_POFF_EDITOR_AUTH'] = (string) $payload['_authToken']; unset($payload['_authToken']); }
 if (isset($payload['_authCookie'])) { $_COOKIE['poff_editor_auth'] = (string) $payload['_authCookie']; unset($payload['_authCookie']); }
 $queryToken = $payload['_queryAuthToken'] ?? null; unset($payload['_queryAuthToken']);
+$uploadedFiles = $payload['_files'] ?? null; unset($payload['_files']);
+if (is_array($uploadedFiles)) $_FILES['files'] = $uploadedFiles;
+if (array_key_exists('_contentLength', $payload)) {
+    $_SERVER['CONTENT_LENGTH'] = (string) $payload['_contentLength'];
+    unset($payload['_contentLength']);
+}
+if (array_key_exists('_contentType', $payload)) {
+    $_SERVER['CONTENT_TYPE'] = (string) $payload['_contentType'];
+    unset($payload['_contentType']);
+}
 
 foreach (['_origin' => 'HTTP_ORIGIN', '_fetchSite' => 'HTTP_SEC_FETCH_SITE', '_host' => 'HTTP_HOST', '_scheme' => 'REQUEST_SCHEME', '_https' => 'HTTPS'] as $payloadKey => $serverKey) {
     if (!array_key_exists($payloadKey, $payload)) {
