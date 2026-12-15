@@ -6844,6 +6844,94 @@ describe('Poff converters', () => {
     expect(Buffer.from(result.output.bodyBase64, 'base64').subarray(0, 8).toString('binary')).toBe('\x89PNG\r\n\x1a\n');
   });
 
+  test.each(['viewer', 'standalone'])(
+    '%s convert-offered refuses a child Work from the Parent Node and executes it from the child root',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-convert-offered-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      const childWorkId = 'child-offered-work';
+      const childNodeId = `poff_node_${'a'.repeat(32)}`;
+      const sourceBody = 'child converter source bytes';
+      try {
+        fs.mkdirSync(child, { recursive: true });
+        fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'b'.repeat(32)}`,
+        }));
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: childNodeId,
+          privateMarker: 'child-node-private-marker',
+        }));
+        createOrdinaryConverterWork(child, 'child-offered', childWorkId, {
+          engine: 'text-copy',
+          accepts: ['text/plain'],
+          outputs: ['text/plain'],
+          formats: ['txt'],
+          defaults: { format: 'txt' },
+          network: { publish: true },
+          label: 'CHILD PRIVATE CONVERTER',
+        });
+        const childWorkConfigPath = path.join(child, 'tools', 'child-offered', 'poff.config.json');
+        const childWorkConfig = JSON.parse(fs.readFileSync(childWorkConfigPath, 'utf8'));
+        childWorkConfig.privateMarker = 'child-work-private-config';
+        fs.writeFileSync(childWorkConfigPath, JSON.stringify(childWorkConfig));
+        fs.writeFileSync(path.join(child, 'private-child-bytes.txt'), 'private child bytes');
+        const snapshot = () => ({
+          node: fs.readFileSync(path.join(child, 'poff.node.json')),
+          work: fs.readFileSync(childWorkConfigPath),
+          privateFile: fs.readFileSync(path.join(child, 'private-child-bytes.txt')),
+        });
+        const before = snapshot();
+        const basePayload = {
+          source: {
+            name: 'source.txt',
+            mimeType: 'text/plain',
+            bodyBase64: Buffer.from(sourceBody).toString('base64'),
+          },
+          converter: {
+            id: 'converter/child-offered',
+            workIdentity: { nodeId: childNodeId, workId: childWorkId },
+            format: 'txt',
+          },
+        };
+        const request = (baseDir) => runViewerMcpRoute('convert-offered', baseDir, {
+          ...basePayload,
+          _testPeerAuth: true,
+          _testStandalone: adapter === 'standalone',
+        });
+
+        const blocked = await request(root);
+        expect(blocked).toEqual({
+          ok: false,
+          route: 'convert-offered',
+          error: 'Converter is not offered by this Poff node.',
+        });
+        const blockedSerialized = JSON.stringify(blocked);
+        expect(blockedSerialized).not.toContain('CHILD PRIVATE CONVERTER');
+        expect(blockedSerialized).not.toContain('child-node-private-marker');
+        expect(blockedSerialized).not.toContain('child-work-private-config');
+        expect(blockedSerialized).not.toContain('private child bytes');
+        expect(snapshot()).toEqual(before);
+
+        const childResult = await request(child);
+        expect(childResult).toEqual(expect.objectContaining({
+          ok: true,
+          route: 'convert-offered',
+          output: expect.objectContaining({ mimeType: 'text/plain' }),
+          generatedBy: expect.objectContaining({
+            id: 'converter/child-offered',
+            workIdentity: { nodeId: childNodeId, workId: childWorkId },
+          }),
+        }));
+        expect(Buffer.from(childResult.output.bodyBase64, 'base64').toString()).toContain(sourceBody);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   test('provider removes private image workspaces after conversion', async () => {
     const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-private-workspaces-'));
     try {
