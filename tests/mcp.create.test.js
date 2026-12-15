@@ -5961,6 +5961,67 @@ describe('Poff converters', () => {
       treeAndConfigUnchanged: true,
     });
   });
+  test.each(['viewer', 'standalone'])(
+    '%s converter discovery denies paths inside a marked child Node before listing converters',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-converter-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      try {
+        fs.writeFileSync(path.join(root, '.edit.allow'), '');
+        fs.mkdirSync(child, { recursive: true });
+        createOrdinaryConverterWork(root, 'parent-converter', 'parent-converter-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          defaults: { format: 'txt' }, label: 'Parent converter',
+        });
+        fs.writeFileSync(path.join(root, 'parent-source.txt'), 'parent source');
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'b'.repeat(32)}`,
+        }));
+        createOrdinaryConverterWork(child, 'private-child-converter', 'private-child-converter-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          defaults: { format: 'txt' }, label: 'PRIVATE CHILD CONVERTER',
+        });
+        fs.writeFileSync(path.join(child, 'private-child-data.txt'), 'PRIVATE CHILD DATA');
+        fs.writeFileSync(path.join(child, 'child-source.txt'), 'child source');
+
+        const request = (baseDir, pathValue) => runViewerMcpRoute('converters', baseDir, {
+          path: pathValue,
+          mimeType: 'text/plain',
+          kind: 'text',
+          _testStandalone: adapter === 'standalone',
+        });
+        const parentResult = await request(root, 'parent-source.txt');
+        expect(parentResult.available).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: 'converter/parent-converter', label: 'Parent converter' }),
+        ]));
+        expect(parentResult.available.map(({ id }) => id)).not.toContain(
+          'converter/private-child-converter'
+        );
+        expect(JSON.stringify(parentResult)).not.toContain('PRIVATE CHILD');
+
+        const blocked = await request(root, 'child/private-child-converter');
+        expect(blocked).toEqual(expect.objectContaining({
+          route: 'converters',
+          allowed: false,
+          error: 'Invalid target path.',
+        }));
+        expect(blocked).not.toHaveProperty('available');
+        expect(JSON.stringify(blocked)).not.toContain('PRIVATE CHILD');
+
+        const childResult = await request(child, 'child-source.txt');
+        expect(childResult.available).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            id: 'converter/private-child-converter',
+            label: 'PRIVATE CHILD CONVERTER',
+          }),
+        ]));
+        expect(JSON.stringify(childResult)).toContain('PRIVATE CHILD CONVERTER');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   test('discovers converter app folders and derives IDs from folder names', async () => {
     const tempRoot = path.join(POFF_DIR, `converter-discovery-${Date.now()}`);
@@ -6220,6 +6281,77 @@ describe('Poff converters', () => {
     expect(result.converters.every((converter) => converter.engine === undefined)).toBe(true);
   });
 
+  test.each(['viewer', 'standalone'])(
+    '%s converter offers stop at marked child Nodes while preserving selected-root ownership',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-offers-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      try {
+        fs.mkdirSync(child, { recursive: true });
+        createOrdinaryConverterWork(root, 'parent-offer', 'parent-offer-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          engine: 'text-copy', defaults: { format: 'txt' }, network: { publish: true },
+          label: 'Parent converter offer',
+        });
+        fs.writeFileSync(path.join(root, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'e'.repeat(32)}`,
+        }));
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'f'.repeat(32)}`,
+          privateMarker: 'child-node-private-marker',
+        }));
+        createOrdinaryConverterWork(child, 'child-offer', 'child-offer-work', {
+          accepts: ['text/plain'], outputs: ['text/plain'], formats: ['txt'],
+          engine: 'text-copy', defaults: { format: 'txt' }, network: { publish: true },
+          label: 'CHILD PRIVATE CONVERTER OFFER',
+        });
+        const childWorkConfigPath = path.join(child, 'tools', 'child-offer', 'poff.config.json');
+        const childWorkConfig = JSON.parse(fs.readFileSync(childWorkConfigPath, 'utf8'));
+        childWorkConfig.privateMarker = 'child-work-private-config';
+        fs.writeFileSync(childWorkConfigPath, JSON.stringify(childWorkConfig));
+        fs.writeFileSync(path.join(child, 'private-child-marker.txt'), 'private child bytes');
+
+        const request = (baseDir) => runViewerMcpRoute('converter-offers', baseDir, {
+          mimeType: 'text/plain',
+          kind: 'text',
+          extension: 'txt',
+          _testStandalone: adapter === 'standalone',
+        });
+        const parentResult = await request(root);
+        expect(parentResult).toEqual(expect.objectContaining({
+          ok: true,
+          route: 'converter-offers',
+          protocol: 'poff-converter/1',
+        }));
+        expect(parentResult.converters).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            id: 'converter/parent-offer',
+            label: 'Parent converter offer',
+          }),
+        ]));
+        expect(parentResult.converters.map(({ id }) => id)).not.toContain('converter/child-offer');
+        const parentSerialized = JSON.stringify(parentResult);
+        expect(parentSerialized).not.toContain('CHILD PRIVATE CONVERTER OFFER');
+        expect(parentSerialized).not.toContain('child-node-private-marker');
+        expect(parentSerialized).not.toContain('child-work-private-config');
+        expect(parentSerialized).not.toContain('private child bytes');
+
+        const childResult = await request(child);
+        expect(childResult.converters).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            id: 'converter/child-offer',
+            label: 'CHILD PRIVATE CONVERTER OFFER',
+          }),
+        ]));
+        expect(childResult.converters.map(({ id }) => id)).not.toContain('converter/parent-offer');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   test('registers the current page with Poff using existing work categories', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-register-node-'));
     try {
@@ -6262,6 +6394,156 @@ describe('Poff converters', () => {
       }));
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test.each(['viewer', 'standalone'])(
+    '%s register-node denies a Work below a marked child Node before reading or registering it',
+    async (adapter) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `poff-register-child-boundary-${adapter}-`));
+      const child = path.join(root, 'child');
+      const childWork = path.join(child, 'child-work');
+      const invalidChildConfig = '{"privateMarker":"child-config-not-read"';
+      try {
+        fs.writeFileSync(path.join(root, '.edit.allow'), '');
+        fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+          folderName: 'parent',
+          title: 'Parent node',
+          type: 'folder',
+          tree: [],
+          work: { type: 'folder', categories: ['parent-category'] },
+        }));
+        fs.mkdirSync(childWork, { recursive: true });
+        fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+          schemaVersion: 1,
+          id: `poff_node_${'c'.repeat(32)}`,
+          privateMarker: 'child-node-private-marker',
+        }));
+        fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({
+          privateMarker: 'child-root-private-config',
+          tree: [],
+        }));
+        fs.writeFileSync(path.join(childWork, 'poff.config.json'), invalidChildConfig);
+        fs.writeFileSync(path.join(child, 'private-child-marker.txt'), 'private child bytes');
+        const snapshot = () => ({
+          node: fs.readFileSync(path.join(child, 'poff.node.json')),
+          rootConfig: fs.readFileSync(path.join(child, 'poff.config.json')),
+          workConfig: fs.readFileSync(path.join(childWork, 'poff.config.json')),
+          privateFile: fs.readFileSync(path.join(child, 'private-child-marker.txt')),
+        });
+        const before = snapshot();
+
+        const result = await runViewerMcpRoute('register-node', root, {
+          path: 'child/child-work',
+          pageUrl: 'https://child.example/index.php?view=1&path=child-work',
+          registryUrl: 'https://registry.example/',
+          _testStandalone: adapter === 'standalone',
+        });
+        expect(result).toEqual(expect.objectContaining({
+          route: 'register-node',
+          allowed: false,
+          error: 'Invalid target path.',
+        }));
+        expect(JSON.stringify(result)).not.toContain('child-node-private-marker');
+        expect(JSON.stringify(result)).not.toContain('child-config-not-read');
+        expect(JSON.stringify(result)).not.toContain('private child bytes');
+        expect(snapshot()).toEqual(before);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  test('register-node respects the child Node boundary with a mocked registry and works for each selected Node root', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-register-child-boundary-controls-'));
+    const child = path.join(root, 'child');
+    const childWork = path.join(child, 'child-work');
+    const invalidChildConfig = '{"privateMarker":"child-config-not-read"';
+    const pageUrl = 'https://node.example/index.php?view=1&path=.';
+    const registryUrl = 'https://pageoff.de/';
+    try {
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({
+        folderName: 'parent',
+        title: 'Parent node',
+        type: 'folder',
+        tree: [],
+        work: { type: 'folder', categories: ['parent-category'] },
+      }));
+      fs.mkdirSync(childWork, { recursive: true });
+      fs.writeFileSync(path.join(child, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1,
+        id: `poff_node_${'d'.repeat(32)}`,
+      }));
+      fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({
+        privateMarker: 'child-root-private-config',
+        tree: [],
+      }));
+      fs.writeFileSync(path.join(childWork, 'poff.config.json'), invalidChildConfig);
+      fs.writeFileSync(path.join(child, 'private-child-marker.txt'), 'private child bytes');
+      const snapshot = () => ({
+        node: fs.readFileSync(path.join(child, 'poff.node.json')),
+        rootConfig: fs.readFileSync(path.join(child, 'poff.config.json')),
+        workConfig: fs.readFileSync(path.join(childWork, 'poff.config.json')),
+        privateFile: fs.readFileSync(path.join(child, 'private-child-marker.txt')),
+      });
+      const before = snapshot();
+
+      const blocked = await runConverterRoute('register-node', root, {
+        path: 'child/child-work',
+        pageUrl: 'https://child.example/index.php?view=1&path=child-work',
+        registryUrl,
+        mockRegistry: { ok: true },
+      });
+      expect(blocked).toEqual(expect.objectContaining({
+        route: 'register-node',
+        allowed: false,
+        error: 'Invalid target path.',
+      }));
+      expect(blocked._capturedRegistry).toEqual([]);
+      expect(snapshot()).toEqual(before);
+
+      fs.writeFileSync(path.join(childWork, 'poff.config.json'), JSON.stringify({
+        folderName: 'child-work',
+        title: 'Child Work',
+        type: 'folder',
+        tree: [],
+        work: { type: 'folder', categories: ['child-category'] },
+      }));
+
+      const parentResult = await runConverterRoute('register-node', root, {
+        pageUrl,
+        registryUrl,
+        mockRegistry: { ok: true },
+      });
+      expect(parentResult).toEqual(expect.objectContaining({
+        ok: true,
+        pendingApproval: true,
+        categories: ['parent-category'],
+      }));
+      expect(parentResult._capturedRegistry.payload).toEqual(expect.objectContaining({
+        linkName: 'Parent node',
+        categories: ['parent-category'],
+      }));
+
+      const childResult = await runConverterRoute('register-node', child, {
+        path: 'child-work',
+        pageUrl,
+        registryUrl,
+        mockRegistry: { ok: true },
+      });
+      expect(childResult).toEqual(expect.objectContaining({
+        ok: true,
+        pendingApproval: true,
+        categories: ['child-category'],
+      }));
+      expect(childResult._capturedRegistry.payload).toEqual(expect.objectContaining({
+        linkName: 'Child Work',
+        categories: ['child-category'],
+      }));
+      expect(fs.readFileSync(path.join(child, 'poff.node.json'))).toEqual(before.node);
+      expect(fs.readFileSync(path.join(child, 'private-child-marker.txt'))).toEqual(before.privateFile);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
