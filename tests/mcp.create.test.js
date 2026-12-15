@@ -2902,6 +2902,9 @@ describe('MCP create route helper (CLI)', () => {
     expect(result.nodeIds[1]).toBe(result.nodeIds[0]);
     expect(result.lockLinkSafe).toBe(true);
     expect(result.shortIdentityWriteRejected).toBe(true);
+    expect(result.shortAddressWriteRejected).toBe(true);
+    expect(result.shortAddressPreserved).toBe(true);
+    expect(result.shortAddressRetrySucceeded).toBe(true);
     expect(result.oversizedAddressMapRejected).toBe(true);
     expect(result.locations).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: result.folder[0], type: 'folder', path: '' }),
@@ -3949,6 +3952,11 @@ describe('MCP create route helper (CLI)', () => {
     expect(result.sourceRead).toBe(result.sourceId);
     expect(result.cloneRead).toBe(result.rotated.id);
     expect(result.cloneRotatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(result.rotationShortWriteRejected).toBe(true);
+    expect(result.rotationShortWritePreserved).toBe(true);
+    expect(result.rotationShortWriteRetrySucceeded).toBe(true);
+    expect(result.retryRotation.previousId).toBe(result.rotated.id);
+    expect(result.cloneAfterRetryRead).toBe(result.retryRotation.id);
     expect(result.cloneWorkId).toBe('poff_existing_work_id');
     expect(result.sourceWorkId).toBe('poff_existing_work_id');
     expect(result.oversizedIdentityRejected).toBe(true);

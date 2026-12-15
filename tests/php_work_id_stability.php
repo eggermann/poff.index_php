@@ -122,6 +122,37 @@ try {
     } finally {
         unset($GLOBALS['__poff_node_identity_writer']);
     }
+    $shortAddressRoot = $rootDir . DIRECTORY_SEPARATOR . 'short-address-write';
+    mkdir($shortAddressRoot, 0755, true);
+    $shortAddressNodeId = 'poff_node_abcdefabcdefabcdefabcdefabcdefab';
+    $oldAddress = 'https://old-address.example/index.php';
+    $newAddress = 'https://new-address.example/index.php';
+    PoffRemoteNodeAddresses::remember($shortAddressRoot, $shortAddressNodeId, $oldAddress);
+    $shortAddressPath = $shortAddressRoot . DIRECTORY_SEPARATOR . '.poff-node-addresses.json';
+    $oldAddressBytes = file_get_contents($shortAddressPath);
+    $GLOBALS['__poff_remote_node_addresses_writer'] = static function (string $path, string $contents): int|false {
+        return file_put_contents($path, substr($contents, 0, max(0, strlen($contents) - 1)), LOCK_EX);
+    };
+    try {
+        PoffRemoteNodeAddresses::remember($shortAddressRoot, $shortAddressNodeId, $newAddress);
+        $shortAddressWriteRejected = false;
+        $shortAddressPreserved = false;
+    } catch (RuntimeException $error) {
+        $temporaryFiles = array_filter(
+            scandir($shortAddressRoot) ?: [],
+            static fn(string $name): bool => str_starts_with($name, '.poff-node-address-')
+        );
+        $shortAddressWriteRejected = $error->getMessage() === 'Unable to save node addresses.';
+        $shortAddressPreserved = is_string($oldAddressBytes)
+            && file_get_contents($shortAddressPath) === $oldAddressBytes
+            && $temporaryFiles === [];
+    } finally {
+        unset($GLOBALS['__poff_remote_node_addresses_writer']);
+    }
+    PoffRemoteNodeAddresses::remember($shortAddressRoot, $shortAddressNodeId, $newAddress);
+    $retriedAddresses = PoffRemoteNodeAddresses::load($shortAddressRoot);
+    $shortAddressRetrySucceeded = ($retriedAddresses[$shortAddressNodeId] ?? null) === $newAddress;
+
     file_put_contents($rootDir . DIRECTORY_SEPARATOR . '.poff-node-addresses.json', str_repeat('x', 1048577));
     $oversizedAddressMapRejected = PoffRemoteNodeAddresses::load($rootDir) === [];
 
@@ -143,6 +174,9 @@ try {
         'nodeIds' => [$firstNodeId, $secondNodeId],
         'lockLinkSafe' => $lockLinkSafe,
         'shortIdentityWriteRejected' => $shortIdentityWriteRejected,
+        'shortAddressWriteRejected' => $shortAddressWriteRejected,
+        'shortAddressPreserved' => $shortAddressPreserved,
+        'shortAddressRetrySucceeded' => $shortAddressRetrySucceeded,
         'oversizedAddressMapRejected' => $oversizedAddressMapRejected,
         'locations' => PoffConfig::findWorkLocations($rootDir),
     ], JSON_UNESCAPED_SLASHES);
