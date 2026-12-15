@@ -6050,6 +6050,17 @@ describe('Poff converters', () => {
     }
   );
 
+test('converter offers require explicit adapter-supplied Node URL and identity', () => {
+    const probe = spawnSync('php', [path.join(ROOT, 'tests/php_converter_offer_context.php')], {
+      cwd: ROOT,
+      env: withTestEnv(),
+      encoding: 'utf8',
+    });
+    expect(probe.status).toBe(0);
+    expect(probe.stderr).toBe('');
+    expect(JSON.parse(probe.stdout)).toEqual({ ok: true, explicitNodeContext: true });
+  });
+
   test('discovers converter app folders and derives IDs from folder names', async () => {
     const tempRoot = path.join(POFF_DIR, `converter-discovery-${Date.now()}`);
     fs.mkdirSync(tempRoot, { recursive: true });

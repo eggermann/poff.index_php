@@ -170,12 +170,7 @@ function mcpRemoteHttpGet(
 
 function mcpRemoteContentBaseUrl(array $opts): string
 {
-    $explicit = trim((string) ($opts['baseUrl'] ?? ''));
-    if ($explicit !== '') {
-        return rtrim($explicit, '/');
-    }
-
-    return mcpRequestExportBaseUrl();
+    return rtrim(trim((string) ($opts['baseUrl'] ?? '')), '/');
 }
 
 function mcpRemoteExportPathIsPublic(string $path): bool
