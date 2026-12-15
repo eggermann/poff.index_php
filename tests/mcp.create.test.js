@@ -3120,8 +3120,9 @@ describe('MCP create route helper (CLI)', () => {
         fs.rmSync(base, { recursive: true, force: true });
       }
     });
+  });
 
-test('public export isolates a marked child Node from parent export and direct child export', async () => {
+  test('public export isolates a marked child Node from parent export and direct child export', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-export-node-isolation-'));
     const parentNodeId = `poff_node_${'a'.repeat(32)}`;
     const childNodeId = `poff_node_${'d'.repeat(32)}`;
@@ -16435,7 +16436,7 @@ describe('Worktype HBS renderer', () => {
 
       expect(result).toEqual(expect.objectContaining({
         route: 'import-remote',
-        error: 'Invalid folder path.',
+        error: 'Invalid target path.',
         remoteRequests: [],
       }));
       expect(snapshot()).toEqual(before);

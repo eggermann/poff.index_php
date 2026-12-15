@@ -47,4 +47,3 @@ if ($mode === 'probe') {
 
 fwrite(STDERR, "Invalid image workspace test mode.\n");
 exit(2);
-
