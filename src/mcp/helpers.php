@@ -643,7 +643,8 @@ function mcpEditorAccessState(string $rootDir, ?string $path = null): array
     $candidateDir = $rootDir;
     if (is_string($path) && trim($path) !== '') {
         $normalizedPath = str_replace('\\', '/', trim($path, "/\\"));
-        if (mcpPathHasSymlinkComponent($rootDir, $normalizedPath)) {
+        if (mcpPathHasSymlinkComponent($rootDir, $normalizedPath)
+            || PoffFilesystemPathPolicy::crossesNodeBoundary($rootDir, $normalizedPath)) {
             return [
                 'allowed' => false,
                 'editModeAllowed' => false,
