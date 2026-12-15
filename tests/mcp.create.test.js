@@ -19274,6 +19274,52 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
     }
   });
 
+  test('remote reference status fails closed on malformed owner JSON or missing owner address', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-reference-status-closed-'));
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const workId = 'poff_aaaaaaaaaaaaaaaa';
+    const address = 'https://owner.example/pageoff/index.php';
+    const expectedUrl = `${address}?ajax=resolve&nodeId=${nodeId}&workId=${workId}`;
+    const configPath = path.join(root, 'poff.config.json');
+    const addressesPath = path.join(root, '.poff-node-addresses.json');
+    try {
+      fs.writeFileSync(configPath, JSON.stringify({
+        type: 'folder',
+        tree: [{
+          name: 'remote-album',
+          path: 'remote-album',
+          type: 'folder',
+          externalWork: true,
+          pageLink: 'https://owner.example/pageoff/index.php?view=1&path=album',
+          remoteNodeId: nodeId,
+          remoteWorkId: workId,
+          visible: true,
+        }],
+      }));
+      fs.writeFileSync(addressesPath, JSON.stringify({ [nodeId]: address }));
+
+      const malformed = await runRemoteContent('reference-status', root, '', {
+        path: 'remote-album',
+        mockResponse: { rawBody: '{"resolved": true,' },
+      });
+      expect(malformed.result).toEqual({ ok: true, status: 'unknown', label: 'Unknown' });
+      expect(malformed.requests).toEqual([expectedUrl]);
+      expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).tree).toEqual([
+        expect.objectContaining({ name: 'remote-album', remoteNodeId: nodeId, remoteWorkId: workId }),
+      ]);
+
+      fs.writeFileSync(addressesPath, JSON.stringify({}));
+      const noAddress = await runRemoteContent('reference-status', root, '', {
+        path: 'remote-album',
+        mockResponse: { body: { resolved: true, nodeId, workId } },
+      });
+      expect(noAddress.result).toEqual({ ok: true, status: 'unknown', label: 'Unknown' });
+      expect(noAddress.requests).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('remote Node reference status checks the owner Node identity', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-node-status-'));
     const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
