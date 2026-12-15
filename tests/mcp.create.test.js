@@ -14500,6 +14500,167 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test('four independent Nodes preserve Work ownership across a mount-copy-feed graph', async () => {
+    const nodes = {
+      artist: {
+        root: fs.mkdtempSync(path.join(os.tmpdir(), 'poff-four-node-artist-')),
+        nodeId: 'poff_node_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        workId: 'poff_aaaaaaaaaaaaaaaa',
+        url: 'https://artist.example/index.php',
+      },
+      writer: {
+        root: fs.mkdtempSync(path.join(os.tmpdir(), 'poff-four-node-writer-')),
+        nodeId: 'poff_node_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        workId: 'poff_bbbbbbbbbbbbbbbb',
+        url: 'https://writer.example/index.php',
+      },
+      curator: {
+        root: fs.mkdtempSync(path.join(os.tmpdir(), 'poff-four-node-curator-')),
+        nodeId: 'poff_node_cccccccccccccccccccccccccccccccc',
+        url: 'https://curator.example/index.php',
+      },
+      civic: {
+        root: fs.mkdtempSync(path.join(os.tmpdir(), 'poff-four-node-civic-')),
+        nodeId: 'poff_node_dddddddddddddddddddddddddddddddd',
+      },
+    };
+    const artistDir = path.join(nodes.artist.root, 'gallery');
+    const artistPhoto = path.join(artistDir, 'portrait.jpg');
+    const artistPhotoConfig = path.join(artistDir, '.works', 'portrait.jpg.config.json');
+    const writerDir = path.join(nodes.writer.root, 'notes');
+    const writerText = path.join(writerDir, 'essay.txt');
+    const writerTextConfig = path.join(writerDir, '.works', 'essay.txt.config.json');
+    const artistFeedUrl = `${nodes.artist.url}?mcp=1&route=export-content&path=gallery`;
+    const writerFeedUrl = `${nodes.writer.url}?mcp=1&route=export-content&path=notes`;
+    const curatorFeedUrl = `${nodes.curator.url}?mcp=1&route=export-content`;
+    const writerTextBytes = 'Writer-owned text bytes';
+    const artistBytes = 'Artist-owned photo bytes';
+
+    const writeNodeIdentity = ({ root, nodeId }) => fs.writeFileSync(
+      path.join(root, 'poff.node.json'),
+      JSON.stringify({ schemaVersion: 1, id: nodeId })
+    );
+    const snapshotOwner = (root) => {
+      const files = {};
+      for (const relativePath of fs.readdirSync(root, { recursive: true })) {
+        const absolutePath = path.join(root, relativePath);
+        if (fs.statSync(absolutePath).isFile()) {
+          files[relativePath] = fs.readFileSync(absolutePath);
+        }
+      }
+      return files;
+    };
+
+    try {
+      writeNodeIdentity(nodes.artist);
+      fs.mkdirSync(artistDir, { recursive: true });
+      fs.writeFileSync(path.join(artistDir, 'poff.config.json'), JSON.stringify({
+        id: 'poff_1111111111111111', folderName: 'gallery', tree: [],
+      }));
+      fs.writeFileSync(artistPhoto, artistBytes);
+      fs.mkdirSync(path.dirname(artistPhotoConfig), { recursive: true });
+      fs.writeFileSync(artistPhotoConfig, JSON.stringify({ id: nodes.artist.workId, title: 'Artist portrait' }));
+
+      writeNodeIdentity(nodes.writer);
+      fs.mkdirSync(writerDir, { recursive: true });
+      fs.writeFileSync(path.join(writerDir, 'poff.config.json'), JSON.stringify({
+        id: 'poff_2222222222222222', folderName: 'notes', tree: [],
+      }));
+      fs.writeFileSync(writerText, writerTextBytes);
+      fs.mkdirSync(path.dirname(writerTextConfig), { recursive: true });
+      fs.writeFileSync(writerTextConfig, JSON.stringify({ id: nodes.writer.workId, title: 'Writer essay' }));
+
+      writeNodeIdentity(nodes.curator);
+      fs.writeFileSync(path.join(nodes.curator.root, 'poff.config.json'), JSON.stringify({
+        id: 'poff_3333333333333333', folderName: 'curator', tree: [],
+      }));
+      writeNodeIdentity(nodes.civic);
+      fs.writeFileSync(path.join(nodes.civic.root, 'poff.config.json'), JSON.stringify({
+        id: 'poff_4444444444444444', folderName: 'civic', tree: [],
+      }));
+
+      const artistSnapshot = snapshotOwner(nodes.artist.root);
+      const writerSnapshot = snapshotOwner(nodes.writer.root);
+      const artistFeed = await runRemoteContent('export', nodes.artist.root, 'gallery', { baseUrl: nodes.artist.url });
+      const writerFeed = await runRemoteContent('export', nodes.writer.root, 'notes', { baseUrl: nodes.writer.url });
+      const artistItem = artistFeed.items.find((item) => item.name === 'portrait.jpg');
+      const writerItem = writerFeed.items.find((item) => item.name === 'essay.txt');
+      expect(artistFeed.source.nodeId).toBe(nodes.artist.nodeId);
+      expect(artistItem.workId).toBe(nodes.artist.workId);
+      expect(writerFeed.source.nodeId).toBe(nodes.writer.nodeId);
+      expect(writerItem.workId).toBe(nodes.writer.workId);
+
+      const artistMounted = await runRemoteContent('import', nodes.curator.root, '', {
+        url: artistFeedUrl,
+        mode: 'mount',
+        mountPath: artistItem.relativePath,
+        mockResponse: { status: 200, body: artistFeed },
+      });
+      expect(artistMounted).toMatchObject({ saved: true, mounted: true, nodeId: nodes.artist.nodeId, workId: nodes.artist.workId });
+
+      const writerCopy = await runRemoteContent('import', nodes.curator.root, '', {
+        url: writerFeedUrl,
+        mode: 'copy',
+        destinationName: 'writer-copy',
+        mockResponses: {
+          [writerFeedUrl]: { status: 200, body: writerFeed },
+          [writerItem.srcUrl]: { status: 200, bodyRaw: writerTextBytes },
+        },
+      });
+      expect(writerCopy).toMatchObject({ saved: true, mode: 'copy', destinationName: 'writer-copy' });
+      expect(fs.readFileSync(path.join(nodes.curator.root, 'writer-copy', 'essay.txt'), 'utf8')).toBe(writerTextBytes);
+      const curatorConfig = JSON.parse(fs.readFileSync(path.join(nodes.curator.root, 'poff.config.json'), 'utf8'));
+      const writerCopyId = JSON.parse(fs.readFileSync(path.join(nodes.curator.root, 'writer-copy', 'poff.config.json'), 'utf8')).id;
+      expect(writerCopyId).toMatch(/^poff_[a-f0-9]{16}$/);
+      expect(writerCopyId).not.toBe(nodes.writer.workId);
+      expect(curatorConfig.tree).toContainEqual(expect.objectContaining({
+        title: 'Artist portrait', remoteNodeId: nodes.artist.nodeId, remoteWorkId: nodes.artist.workId,
+      }));
+
+      const curatorFeed = await runRemoteContent('export', nodes.curator.root, '', { baseUrl: nodes.curator.url });
+      expect(curatorFeed.source.nodeId).toBe(nodes.curator.nodeId);
+      const forwardedArtist = curatorFeed.items.find((item) => item.reference?.nodeId === nodes.artist.nodeId);
+      const forwardedCopy = curatorFeed.items.find((item) => item.name === 'writer-copy');
+      expect(forwardedArtist.reference).toEqual({ nodeId: nodes.artist.nodeId, workId: nodes.artist.workId });
+      expect(forwardedCopy.workId).toBe(writerCopyId);
+
+      const civicImport = await runRemoteContent('import', nodes.civic.root, '', {
+        url: curatorFeedUrl,
+        mockResponse: { status: 200, body: curatorFeed },
+      });
+      expect(civicImport).toMatchObject({ saved: true, importedCount: 2 });
+      const civicConfig = JSON.parse(fs.readFileSync(path.join(nodes.civic.root, 'poff.config.json'), 'utf8'));
+      expect(civicConfig.remoteSources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ nodeId: nodes.curator.nodeId, url: curatorFeedUrl }),
+      ]));
+      expect(civicConfig.tree).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          title: 'Artist portrait',
+          remoteNodeId: nodes.artist.nodeId,
+          remoteWorkId: nodes.artist.workId,
+          remoteFeedNodeId: nodes.curator.nodeId,
+        }),
+        expect.objectContaining({
+          name: 'notes',
+          path: 'writer-copy',
+          remoteNodeId: nodes.curator.nodeId,
+          remoteWorkId: writerCopyId,
+          remoteFeedNodeId: nodes.curator.nodeId,
+        }),
+      ]));
+      expect(fs.readFileSync(artistPhoto, 'utf8')).toBe(artistBytes);
+      expect(fs.readFileSync(writerText, 'utf8')).toBe(writerTextBytes);
+      expect(snapshotOwner(nodes.artist.root)).toEqual(artistSnapshot);
+      expect(snapshotOwner(nodes.writer.root)).toEqual(writerSnapshot);
+      expect(fs.existsSync(path.join(nodes.civic.root, 'portrait.jpg'))).toBe(false);
+      expect(fs.existsSync(path.join(nodes.civic.root, 'writer-copy'))).toBe(false);
+    } finally {
+      for (const { root } of Object.values(nodes)) {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   test('remote feed import mounts only direct entries and ignores nested remote children', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-direct-mount-'));
     const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
