@@ -351,6 +351,12 @@ if ($mode === 'converter-prompt') {
 if ($mode === 'create-converter') {
     $failure = $payload['_testStarterWriteFailure'] ?? null;
     unset($payload['_testStarterWriteFailure']);
+    if ($failure === 'after-stage-mkdir') {
+        $GLOBALS['__poff_converter_install_stage_hook'] = static function (): never {
+            echo json_encode(['interrupted' => true]);
+            exit(0);
+        };
+    }
     if (in_array($failure, ['short-write', 'interrupted'], true)) {
         $GLOBALS['__poff_config_json_writer'] = static function (string $temporaryPath, string $config) use ($failure): int|false {
             $written = file_put_contents($temporaryPath, substr($config, 0, 10));
