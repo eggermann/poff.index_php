@@ -14493,6 +14493,60 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test('remote presentation respects child Node boundary', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-presentation-boundary-'));
+    const childRoot = path.join(tempRoot, 'child-node');
+    const localName = 'local-image.jpg';
+    const workUrl = 'https://origin.example/index.php?view=1&file=works%2Ffullscreen.jpg';
+    const snapshotUrl = 'https://origin.example/index.php?ajax=snapshot&file=works%2Ffullscreen.jpg';
+    fs.mkdirSync(childRoot, { recursive: true });
+    fs.writeFileSync(path.join(tempRoot, 'poff.config.json'), '{"parent":true}\n');
+    fs.writeFileSync(path.join(childRoot, 'poff.node.json'), '{"id":"child-node"}\n');
+    fs.writeFileSync(path.join(childRoot, 'poff.config.json'), '{"child":true}\n');
+    fs.copyFileSync(path.join(POFF_DIR, '.layout', 'poff.profile.jpg'), path.join(childRoot, localName));
+    const snapshot = () => fs.readFileSync(path.join(tempRoot, 'poff.config.json'), 'utf8')
+      + fs.readFileSync(path.join(childRoot, 'poff.config.json'), 'utf8');
+    const before = snapshot();
+    const request = {
+      url: workUrl,
+      captureRemotePolicy: true,
+      mockResponses: {
+        [snapshotUrl]: {
+          status: 200,
+          body: {
+            resolved: true,
+            kind: 'image',
+            meta: { title: 'Fullscreen image', path: 'works/fullscreen.jpg' },
+            context: {
+              mimeType: 'image/jpeg',
+              work: {
+                type: 'image',
+                layout: { sectionTemplate: '<div class="fullscreen"><img src="{{srcUrl}}"></div>' },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    try {
+      const blocked = await runRemoteContent('presentation', tempRoot, `child-node/${localName}`, request);
+      expect(blocked.ok).toBe(false);
+      expect(blocked.remoteRequests).toEqual([]);
+      expect(snapshot()).toBe(before);
+
+      const allowed = await runRemoteContent('presentation', childRoot, localName, request);
+      expect(allowed.ok).toBe(true);
+      expect(allowed.remoteRequests).toEqual([
+        expect.objectContaining({ url: snapshotUrl }),
+      ]);
+      expect(fs.existsSync(path.join(childRoot, localName))).toBe(true);
+      expect(snapshot()).toBe(before);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   test('inspects and atomically replaces a compatible remote work presentation', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-presentation-'));
     const localName = 'local-image.jpg';
