@@ -2902,6 +2902,9 @@ describe('MCP create route helper (CLI)', () => {
     expect(result.nodeIds[1]).toBe(result.nodeIds[0]);
     expect(result.lockLinkSafe).toBe(true);
     expect(result.shortIdentityWriteRejected).toBe(true);
+    expect(result.shortAddressWriteRejected).toBe(true);
+    expect(result.shortAddressPreserved).toBe(true);
+    expect(result.shortAddressRetrySucceeded).toBe(true);
     expect(result.oversizedAddressMapRejected).toBe(true);
     expect(result.locations).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: result.folder[0], type: 'folder', path: '' }),

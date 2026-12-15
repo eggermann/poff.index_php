@@ -84,7 +84,11 @@ final class PoffRemoteNodeAddresses
                 if (strlen($json) > self::MAX_FILE_BYTES) {
                     throw new RuntimeException('Node address list exceeds the safe read limit.');
                 }
-                if (@file_put_contents($temporary, $json) !== strlen($json)
+                $writer = $GLOBALS['__poff_remote_node_addresses_writer'] ?? null;
+                $written = is_callable($writer)
+                    ? $writer($temporary, $json)
+                    : @file_put_contents($temporary, $json);
+                if ($written !== strlen($json)
                     || !@rename($temporary, self::path($resolvedRoot, self::FILE_NAME))) {
                     throw new RuntimeException('Unable to save node addresses.');
                 }
