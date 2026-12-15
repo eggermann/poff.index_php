@@ -18128,6 +18128,50 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
     );
   });
 
+  test('reports PHP multipart failures without storing incomplete files', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-upload-parser-errors-'));
+    const source = path.join(root, 'complete-source.txt');
+    fs.writeFileSync(source, 'complete upload');
+
+    try {
+      const mixed = await runEditRequestBypass(root, 'upload', '', {
+        _files: {
+          name: ['complete.txt', 'partial.txt'],
+          tmp_name: [source, ''],
+          error: [0, 3],
+          size: [Buffer.byteLength('complete upload'), 0],
+          type: ['text/plain', 'text/plain'],
+        },
+      });
+      expect(mixed.allowed).toBe(true);
+      expect(mixed.uploaded).toEqual([expect.objectContaining({ name: 'complete.txt' })]);
+      expect(mixed.errors).toEqual(['Upload was incomplete.']);
+      expect(fs.readFileSync(path.join(root, 'complete.txt'), 'utf8')).toBe('complete upload');
+      expect(fs.existsSync(path.join(root, 'partial.txt'))).toBe(false);
+
+      const rejectedRoot = path.join(root, 'rejected');
+      fs.mkdirSync(rejectedRoot);
+      const rejected = await runEditRequestBypass(rejectedRoot, 'upload', '', {
+        source: 'upload',
+        saveTarget: 'work-folder',
+        activeWorkName: 'must-not-be-created',
+        _files: {
+          name: ['partial.txt'],
+          tmp_name: [''],
+          error: [3],
+          size: [0],
+          type: ['text/plain'],
+        },
+      });
+      expect(rejected.allowed).toBe(true);
+      expect(rejected.error).toBe('Upload was incomplete.');
+      expect(rejected.errors).toEqual(['Upload was incomplete.']);
+      expect(fs.existsSync(path.join(rejectedRoot, 'must-not-be-created'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('competing uploads preserve both files and Parentfolder entries', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-concurrent-upload-'));
     const target = path.join(root, 'target');
