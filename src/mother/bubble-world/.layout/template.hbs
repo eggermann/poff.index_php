@@ -1,0 +1,13 @@
+<main class="mother-bubbles">
+    <header>
+        <strong>PageOff / Bubble World</strong>
+        {{#if isFolder}}
+            {{#if parentPageLink}}<a href="{{parentPageLink}}">↑ Surface</a>{{/if}}
+        {{else}}
+            <a href="{{directoryPageLink}}">↑ Back to the reef</a>
+        {{/if}}
+    </header>
+    <h1>{{title}}</h1>
+    {{#if description}}<p>{{description}}</p>{{/if}}
+    {{#if isFolder}}{{> works}}{{else}}{{> work}}{{/if}}
+</main>

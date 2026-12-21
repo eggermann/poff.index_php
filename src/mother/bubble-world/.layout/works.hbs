@@ -1,0 +1,15 @@
+<section class="reef" hidden>
+    <div class="reef-bar">
+        <span><b>P1</b> WASD &nbsp; <b>P2</b> ← ↑ ↓ →</span>
+        <button type="button">Dive in</button>
+    </div>
+    <canvas width="840" height="360" tabindex="0" aria-label="Collect numbered bubbles together. WASD and arrow keys move the two divers. Space pauses.">Open the links below to browse.</canvas>
+    <p role="status">Collect the numbered bubbles together. Open any entry below.</p>
+</section>
+<ol>
+    {{#each items}}
+        <li><a href="{{pageLink}}">{{#if isFolder}}▸ {{/if}}{{name}}</a></li>
+    {{else}}
+        <li>No entries in these waters.</li>
+    {{/each}}
+</ol>

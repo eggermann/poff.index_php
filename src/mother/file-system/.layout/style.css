@@ -1,0 +1,35 @@
+.mother-files {
+    background: #f4f7fb;
+    color: #16263a;
+    min-height: 100vh;
+    box-sizing: border-box;
+    padding: 3rem max(5%, (100% - 960px) / 2);
+    font: 1rem/1.5 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+}
+.mother-files header, .mother-files .files-path {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .75rem;
+    font: .9rem/1.5 ui-monospace, monospace;
+    color: #365273;
+}
+.mother-files h1 { font: 650 clamp(2rem, 6vw, 4rem)/1.2 system-ui; letter-spacing: -.045em; margin: 2rem 0; }
+.mother-files header a { color: #1558ba; }
+.mother-files ul { list-style: none; margin: .7rem 0; padding: 0; border: 1px solid #cad6e4; background: white; }
+.mother-files li + li { border-top: 1px solid #dfe7ef; }
+.mother-files li a {
+    display: grid;
+    grid-template-columns: 1.4rem 1fr auto;
+    align-items: center;
+    gap: 1rem;
+    color: inherit;
+    padding: .9rem 1.1rem;
+    text-decoration: none;
+}
+.mother-files li a:is(:hover, :focus-visible) { background: #deedff; color: #154e99; }
+.mother-files small { color: #526880; font: .82rem ui-monospace, monospace; }
+.mother-files li i { width: .9rem; height: 1.15rem; border: 1px solid #6888ac; border-radius: 2px; }
+.mother-files li .files-dir { position: relative; width: 1.3rem; height: .85rem; background: #378bf2; border: none; }
+.mother-files .files-dir::before { content: ""; position: absolute; top: -3px; width: 50%; height: 4px; background: #378bf2; border-radius: 2px; }

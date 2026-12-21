@@ -1,0 +1,2 @@
+The directory is the index. Add a Work here and its name becomes a row.
+A subfolder follows this layout until it chooses its own.

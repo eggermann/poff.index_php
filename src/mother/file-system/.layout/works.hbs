@@ -1,0 +1,14 @@
+<div class="files-path"><span>/{{path}}</span><span>{{itemCount}} entries</span></div>
+<ul>
+    {{#each items}}
+        <li>
+            <a href="{{pageLink}}">
+                {{#if isFolder}}<i class="files-dir" aria-hidden="true"></i>{{else}}<i aria-hidden="true"></i>{{/if}}
+                <span>{{name}}</span>
+                <small>{{#if isFolder}}Folder{{else}}File{{/if}}</small>
+            </a>
+        </li>
+    {{else}}
+        <li>This folder is empty.</li>
+    {{/each}}
+</ul>

@@ -12,7 +12,7 @@ trait WorktypeContextTrait
         $rawHref = (string) ($ctx['rawHref'] ?? self::defaultAssetHref($kind, $path));
         $directoryPath = $kind === 'folder'
             ? trim($path, '/')
-            : trim((string) preg_replace('~/[^/]+$~', '', $path), '/');
+            : (str_contains($path, '/') ? trim(dirname($path), '/') : '');
         $parentPath = '';
         if ($directoryPath !== '') {
             $parentPath = trim(dirname($directoryPath), '/.');

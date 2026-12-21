@@ -1,0 +1,21 @@
+<main class="mother-press">
+    <header>
+        <div class="press-line">
+            <span>Independent publishing</span>
+            <span>Mother &nbsp; / &nbsp; 01</span>
+        </div>
+        <div class="press-masthead">PageOff<span>.</span></div>
+        <div class="press-line">
+            {{#if isFolder}}
+                {{#if parentPageLink}}<a href="{{parentPageLink}}">↑ Up one level</a>{{else}}<span>Front page</span>{{/if}}
+                <span>{{itemCount}} entries</span>
+            {{else}}
+                <a href="{{directoryPageLink}}">↑ Contents</a>
+                <span>{{kind}}</span>
+            {{/if}}
+        </div>
+    </header>
+    <h1>{{title}}</h1>
+    {{#if description}}<p>{{description}}</p>{{/if}}
+    {{#if isFolder}}{{> works}}{{else}}{{> work}}{{/if}}
+</main>

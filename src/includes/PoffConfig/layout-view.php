@@ -82,12 +82,8 @@ trait PoffConfigLayoutViewHelpers
             : '';
         $resolvedDirectory = isset($resolved['directory']) && is_string($resolved['directory']) ? trim($resolved['directory'], "/\\") : '';
         $hasFilesystemLayout = ($resolved['storage'] ?? '') === 'filesystem';
-        $localDirectory = isset($resolved['localDirectory']) && is_string($resolved['localDirectory'])
-            ? trim($resolved['localDirectory'], "/\\")
-            : '';
-        $usesLocalFilesystemDirectory = $hasFilesystemLayout
-            && $localDirectory !== ''
-            && $resolvedDirectory === $localDirectory;
+        // A local wrapper and an inherited Node-root wrapper can both be named ".layout".
+        $usesLocalFilesystemDirectory = $hasFilesystemLayout && !empty($layout['hasLocalWrapper']);
         $usePublicBundleBasePath = in_array($layoutName, [Worktype::defaultLayoutName(), Worktype::filesystemLayoutName()], true)
             && !$hasFilesystemLayout;
         $basePath = $usesLocalFilesystemDirectory
@@ -99,6 +95,9 @@ trait PoffConfigLayoutViewHelpers
         $sectionBasePath = isset($resolved['sectionDirectory']) && is_string($resolved['sectionDirectory']) && trim($resolved['sectionDirectory']) !== ''
             ? str_replace('\\', '/', trim($resolved['sectionDirectory'], "/\\"))
             : $basePath;
+        if ($usesLocalFilesystemDirectory && $sectionBasePath === $resolvedDirectory) {
+            $sectionBasePath = $basePath;
+        }
         $resolved['sectionBaseHref'] = self::encodeRelativePath($sectionBasePath);
         $assets = [];
         $files = [];
@@ -219,6 +218,7 @@ trait PoffConfigLayoutViewHelpers
         $layoutDir = null;
         $resolved['directory'] = $localRelativeDir;
         $resolved['localDirectory'] = $localRelativeDir;
+        $resolved['hasLocalWrapper'] = $hasLocalWrapperFiles;
         $inheritedLayout = self::findInheritedLayoutDir($directories, $localLayoutDir);
         if (is_array($inheritedLayout)) $resolved['inheritedDirectory'] = $inheritedLayout['relative'];
 

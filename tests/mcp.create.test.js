@@ -17634,7 +17634,8 @@ describe('Worktype HBS renderer', () => {
       expect(result.saved).toBe(true);
       expect(JSON.stringify(result)).not.toContain('CHILD-LINK-SECRET');
     } finally {
-      fs.rmSync(linkPath, { force: true });
+      // Remove only the test link. Some Node versions treat a directory symlink as a directory in rmSync.
+      if (fs.lstatSync(linkPath, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(linkPath);
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

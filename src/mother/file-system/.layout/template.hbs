@@ -1,0 +1,13 @@
+<main class="mother-files">
+    <header>
+        <strong>PageOff / Files</strong>
+        {{#if isFolder}}
+            {{#if parentPageLink}}<a href="{{parentPageLink}}">↑ Parent folder</a>{{/if}}
+        {{else}}
+            <a href="{{directoryPageLink}}">↑ Enclosing folder</a>
+        {{/if}}
+    </header>
+    <h1>{{title}}</h1>
+    {{#if description}}<p>{{description}}</p>{{/if}}
+    {{#if isFolder}}{{> works}}{{else}}{{> work}}{{/if}}
+</main>
