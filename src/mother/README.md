@@ -1,5 +1,29 @@
 # PageOff Mother · 1.0 preview
 
+**[Download index.php](https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin)** · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/dev)
+
+The test download requires the Mother test login. Save `index.php` in an
+empty directory, run `php -S 127.0.0.1:8080` there and open
+[your local Node](http://127.0.0.1:8080/). Use PHP 8.4 for this preview.
+
+On first start, open **Mother ↗** in the root folder to visit the parent
+Node. This is a regular link Work with tree type `parentlink`. It stores
+Mother's original address in `linkUrl` and its public ID in `remoteNodeId`.
+Your Node keeps its own identity. The starter makes no automatic request
+to Mother and grants no permissions in either direction.
+
+Only a fresh root without a configuration or Node ID gets this link.
+If the owner confirms a new address for the same Node ID, the card and
+sidebar use it. **Unmount** removes the local link and it stays removed
+on subsequent starts. Importing content from Mother is a separate action.
+
+The single file starts the browser. The layouts and examples below are
+available separately in [the Mother folder](https://github.com/eggermann/poff.index_php/tree/dev/src/mother).
+Keep the preview on loopback. A public installation also needs web server
+rules to protect private data and a separately configured editor login.
+
+## Explore Mother
+
 Mother is a portable front page for a PageOff Node. It uses three ordinary
 layout directories. The Node owns the files and determines which Works appear.
 
@@ -48,6 +72,12 @@ show a message. The game never opens a link automatically or writes scores.
 Online multiplayer, touch steering and persistent progress are future work.
 
 ## Source checks
+
+For a starter build, set `POFF_PARENT_NODE_URL` to the canonical HTTPS
+address of the distributing Node and `POFF_PARENT_NODE_ID` to its public
+Node ID before running `npm run build:production`. Omit both for an
+unbranded build. Distribute the clean build artifact as an attachment.
+Never serve the installed Node's PHP file as a download.
 
 Run `npx --no-install jest --watchman=false --runInBand tests/mother-layout.test.js`
 from the checkout. The tests use temporary content and the PHP source helpers.

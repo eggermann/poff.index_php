@@ -878,6 +878,25 @@ trait PoffConfigCoreHelpers
         return $tree;
     }
 
+    // A later upload named Mother must not inherit the virtual link's metadata.
+    private static function separateParentLinks(array &$stored, array $physical): void
+    {
+        $occupied = $used = null;
+        foreach ($stored as &$item) {
+            if (($item['type'] ?? '') !== 'parentlink' || !is_string($item['name'] ?? null)) {
+                continue;
+            }
+            $occupied ??= array_fill_keys(array_column($physical, 'name'), true);
+            if (!isset($occupied[$item['name']])) {
+                continue;
+            }
+            $used ??= $occupied + array_fill_keys(array_filter(array_column($stored, 'name'), 'is_string'), true);
+            $item['name'] = self::uniqueImportedName($item['name'], 'parent', $used);
+            $item['path'] = $item['name'];
+            $item['slug'] = self::slugify($item['name']);
+        }
+    }
+
     public static function defaultConfig(
         string $dir,
         ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
@@ -885,8 +904,33 @@ trait PoffConfigCoreHelpers
     {
         $folderName = basename(rtrim($dir, DIRECTORY_SEPARATOR));
         $tree = self::buildFirstLevelTree($dir, $maxTreeEntries);
-        $treeHash = hash('sha256', json_encode($tree));
         $now = date('c');
+        // Seed the virtual link only when creating the starter's own root.
+        // An existing tree (including one where the owner removed it) wins.
+        if (defined('POFF_STARTER_PARENT') && defined('POFF_STARTER_ROOT')
+            && realpath($dir) === POFF_STARTER_ROOT
+            && !file_exists(self::configPath($dir)) && !is_link(self::configPath($dir))
+            && !file_exists($dir . '/poff.node.json')) {
+            $used = array_fill_keys(array_column($tree, 'name'), true);
+            $name = self::uniqueImportedName('Mother', 'parent', $used);
+            $tree[] = [
+                'name' => $name,
+                'slug' => self::slugify($name),
+                'title' => 'Mother · Parent Node',
+                'type' => 'parentlink',
+                'kind' => 'link',
+                'path' => $name,
+                'linkUrl' => POFF_STARTER_PARENT['baseUrl'],
+                'baseUrl' => POFF_STARTER_PARENT['baseUrl'],
+                'poffNode' => POFF_STARTER_PARENT,
+                'externalNode' => true,
+                'remoteNodeId' => POFF_STARTER_PARENT['nodeId'],
+                'work' => ['type' => 'link', 'categories' => ['parentlink']],
+                'visible' => true,
+                'modifiedAt' => $now,
+            ];
+        }
+        $treeHash = hash('sha256', json_encode($tree));
 
         return [
             '$schema' => 'https://dominikeggermann.com/poff-config.schema.json',
@@ -1113,6 +1157,7 @@ trait PoffConfigCoreHelpers
 
         $mergedTree = $defaults['tree'];
         if (is_array($existing) && isset($existing['tree']) && is_array($existing['tree'])) {
+            self::separateParentLinks($existing['tree'], $mergedTree);
             $existingByName = [];
             foreach ($existing['tree'] as $item) {
                 if (!isset($item['name'])) {
@@ -1552,6 +1597,7 @@ trait PoffConfigCoreHelpers
 
         $mergedTree = $defaults['tree'];
         if (is_array($existing) && isset($existing['tree']) && is_array($existing['tree'])) {
+            self::separateParentLinks($existing['tree'], $mergedTree);
             $existingByName = [];
             foreach ($existing['tree'] as $item) {
                 if (!isset($item['name'])) {

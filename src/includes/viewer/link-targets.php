@@ -106,6 +106,9 @@ function cmsConfiguredTreeExternalLinkUrl(array $item): string
 
 function cmsConfiguredTreeDirectLinkTarget(array $item): string
 {
+    if (($item['type'] ?? '') === 'parentlink') {
+        return PoffRemoteNodeAddresses::normalizeUrl($item['linkUrl'] ?? null);
+    }
     foreach (['link', 'url'] as $key) {
         $value = trim((string) ($item[$key] ?? ''));
         if ($value !== '') {

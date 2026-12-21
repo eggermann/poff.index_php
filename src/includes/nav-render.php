@@ -378,7 +378,12 @@ function cmsRenderNavListMarkup(array $context): string
                 $directories[] = $folderEntry + $entry;
             } else {
                 $fileEntry = cmsNavEntry($itemName, $relativePath, 'file', $fileIcon, $item, $relativePath, $editQuery);
-                if (PoffRemoteNodeAddresses::workUrl($addresses, $item) !== '') {
+                if ($itemType === 'parentlink') {
+                    $fileEntry['externalNode'] = ($item['externalNode'] ?? false) === true;
+                    $fileEntry['_directLocalTreeEntry'] = true;
+                    $fileEntry['externalFolderUrl'] = PoffRemoteNodeAddresses::parentLinkUrl($addresses, $item);
+                    $fileEntry['view_url'] = '';
+                } elseif (PoffRemoteNodeAddresses::workUrl($addresses, $item) !== '') {
                     $fileEntry['view_url'] = '';
                 }
                 $files[] = $fileEntry + $entry;

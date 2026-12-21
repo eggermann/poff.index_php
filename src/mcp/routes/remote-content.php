@@ -1448,7 +1448,8 @@ function handleImportRemote(array $opts): array
                     static function (array $config) use ($nodeId, $nodeUrl, $payload, &$mounted, &$alreadyMounted): array {
                         $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
                         foreach ($tree as $entry) {
-                            if (is_array($entry) && ($entry['externalNode'] ?? false) === true
+                            if (is_array($entry) && ($entry['type'] ?? '') !== 'parentlink'
+                                && ($entry['externalNode'] ?? false) === true
                                 && PoffNodeIdentity::normalizeId($entry['remoteNodeId'] ?? null) === $nodeId) {
                                 $alreadyMounted = true;
                                 return ['config' => $config, 'error' => null];

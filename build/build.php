@@ -36,6 +36,10 @@ if (!is_dir($outputDir)) {
 }
 
 try {
+    $starterParent = BuildMetadata::starterParent(
+        (string) getenv('POFF_PARENT_NODE_URL'),
+        (string) getenv('POFF_PARENT_NODE_ID')
+    );
     $buildContent = "<?php\n";
     $stripPhp = static function (string $content): string {
         $content = preg_replace('/^\s*<\?php\s*/', '', $content, 1) ?? $content;
@@ -395,6 +399,11 @@ PHP
         '/mcp/dispatcher.php',
     ];
     $appendSourceParts($buildContent, $mcpParts, $stripRequires);
+
+    if ($starterParent !== null) {
+        $appendPhpBlock($buildContent, 'const POFF_STARTER_ROOT = __DIR__;');
+        $appendExportAssignment($buildContent, 'const POFF_STARTER_PARENT', $starterParent);
+    }
 
     // Add initialization code
     $buildContent .= <<<'PHP'

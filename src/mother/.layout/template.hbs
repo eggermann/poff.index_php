@@ -16,6 +16,12 @@
         </div>
     </header>
     <h1>{{title}}</h1>
+    {{#unless isFolder}}
+        <nav class="press-start" data-file="{{path}}" aria-label="Get PageOff">
+            <a href="https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin" download="index.php">Download index.php ↓</a>
+            <a href="https://github.com/eggermann/poff.index_php/tree/dev" target="_blank" rel="noopener noreferrer">Source on GitHub ↗</a>
+        </nav>
+    {{/unless}}
     {{#if description}}<p>{{description}}</p>{{/if}}
     {{#if isFolder}}{{> works}}{{else}}{{> work}}{{/if}}
 </main>

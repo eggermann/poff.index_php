@@ -1,5 +1,7 @@
 # Poff File Browser
 
+[Download the built index.php](https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin) (Mother test login required) · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/dev) · [Quick start](src/mother/README.md)
+
 A single-file PHP file browser built from modular source files in `src/`.
 It includes a viewer for common file types, per-folder/per-file config, and MCP
 routes for automation helpers like create and workprompt.

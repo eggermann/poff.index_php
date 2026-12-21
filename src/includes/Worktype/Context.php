@@ -46,6 +46,9 @@ trait WorktypeContextTrait
             'srcUrl' => (string) ($ctx['srcUrl'] ?? ($ctx['assetUrl'] ?? $rawHref)),
             'sourceUrl' => (string) ($ctx['sourceUrl'] ?? ($ctx['srcUrl'] ?? ($ctx['assetUrl'] ?? $rawHref))),
             'layout' => $layout,
+            'hideDefaultProfile' => defined('POFF_STARTER_ROOT')
+                && !is_file(POFF_STARTER_ROOT . '/.layout/poff.profile.jpg')
+                && empty($layout['files']['poff.profile.jpg']),
             'work' => $work,
             'isFolder' => $kind === 'folder',
             'isImage' => $kind === 'image',

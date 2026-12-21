@@ -33,6 +33,13 @@ final class PoffRemoteNodeAddresses
         }
     }
 
+    public static function parentLinkUrl(array $addresses, array $reference): string
+    {
+        $nodeId = PoffNodeIdentity::normalizeId($reference['remoteNodeId'] ?? null);
+        $confirmed = $nodeId === '' ? '' : self::normalizeUrl($addresses[$nodeId] ?? '');
+        return $confirmed !== '' ? $confirmed : self::normalizeUrl($reference['linkUrl'] ?? null);
+    }
+
     public static function workUrl(array $addresses, array $reference): string
     {
         $nodeId = PoffNodeIdentity::normalizeId($reference['remoteNodeId'] ?? null);

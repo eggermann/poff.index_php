@@ -1,11 +1,13 @@
 <div class="poff-default-layout poff-default-layout--{{kind}}">
     <header class="poff-default-layout__header">
         <div class="poff-default-layout__header-art">
+            {{#unless hideDefaultProfile}}
             <img
                 class="poff-default-layout__profile"
                 src="{{layout.baseHref}}/poff.profile.jpg"
                 alt="Poff profile"
             >
+            {{/unless}}
         </div>
         <div class="poff-default-layout__header-copy">
             <h1 class="poff-default-layout__title">{{title}}</h1>

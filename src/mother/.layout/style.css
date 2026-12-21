@@ -29,6 +29,22 @@
 }
 .mother-press .press-masthead span, .mother-press a:is(:hover, :focus-visible), .mother-press small { color: #a3341b; }
 .mother-press h1 { font: italic 2.3rem Georgia, serif; margin: 1.4rem 0; }
+.mother-press .press-start { display: none; }
+.mother-press .press-start[data-file="README.md"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .75rem 1.5rem;
+    margin-bottom: 1.5rem;
+    align-items: center;
+}
+.mother-press .press-start a { text-decoration: underline; text-underline-offset: .2em; }
+.mother-press .press-start [download] {
+    padding: .65rem 1rem;
+    background: #993018;
+    color: white;
+    text-decoration: none;
+}
+.mother-press .press-start [download]:is(:hover, :focus-visible) { background: #201e19; color: white; }
 .mother-press .press-columns {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));

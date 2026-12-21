@@ -380,8 +380,15 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
         }
 
         $configuredType = strtolower(trim((string) ($entry['type'] ?? '')));
+        $isParentLink = !$hasPhysicalTarget && $configuredType === 'parentlink';
+        if ($isParentLink) {
+            if ($directLinkTarget === '') {
+                continue;
+            }
+            $entryTarget = $directLinkTarget;
+        }
         $isFolder = $hasPhysicalTarget ? is_dir($entryFullPath) : ($configuredType === 'folder');
-        $entryType = $isFolder ? 'folder' : 'file';
+        $entryType = $isFolder ? 'folder' : ($isParentLink ? 'parentlink' : 'file');
         $entryKind = $isFolder
             ? 'folder'
             : (($configuredType === 'link' || (!$hasPhysicalTarget && $entryTarget !== '')) ? 'link' : detectFileType($entryFullPath));
@@ -426,6 +433,7 @@ function buildFolderViewerItems(string $relativePath, string $fullPath, ?array $
             'isPdf' => !$isFolder && $entryKind === 'pdf',
             'isText' => !$isFolder && in_array($entryKind, ['text', 'htaccess'], true),
             'isLink' => !$isFolder && $entryKind === 'link',
+            'isParentLink' => $isParentLink,
             'isOther' => !$isFolder && $entryKind === 'other',
             'isVirtual' => !$hasPhysicalTarget,
         ]);

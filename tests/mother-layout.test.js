@@ -51,6 +51,23 @@ test('root file returns to the front page', () => {
   expect(render('README.md', 'text').html.replaceAll('&#x3D;', '=')).toContain('href="?view=1&amp;path="');
 });
 
+test('Mother README offers the same starter and source as the repository', () => {
+  const { html } = render('README.md', 'text');
+  expect(html).toContain('data-file="README.md"');
+  expect(html).toContain('download="index.php"');
+  for (const url of [
+    'https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin',
+    'https://github.com/eggermann/poff.index_php/tree/dev',
+  ]) {
+    expect(html).toContain('href="' + url + '"');
+    for (const file of ['../README.md', '../src/mother/README.md']) {
+      expect(fs.readFileSync(path.join(__dirname, file), 'utf8')).toContain('](' + url + ')');
+    }
+  }
+  expect(render('').html).not.toContain('download="index.php"');
+  expect(render('news/README.md', 'text').html).not.toContain('data-file="README.md"');
+});
+
 test('a separate Node cannot inherit Mother or select its packages', () => {
   const page = render('independent');
   expect(page.choices).not.toContain('bubble-world/.layout');

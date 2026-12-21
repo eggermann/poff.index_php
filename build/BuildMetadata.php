@@ -2,6 +2,22 @@
 
 final class BuildMetadata
 {
+    /** Optional provenance for a downloadable starter. Never take it from an HTTP request. */
+    public static function starterParent(string $url, string $nodeId): ?array
+    {
+        if ($url === '' && $nodeId === '') {
+            return null;
+        }
+
+        require_once __DIR__ . '/../src/includes/Core/RemoteNodeAddresses.php';
+        if ($url === '' || PoffRemoteNodeAddresses::normalizeUrl($url) !== $url
+            || $nodeId === '' || PoffNodeIdentity::normalizeId($nodeId) !== $nodeId) {
+            throw new InvalidArgumentException('Starter requires a public HTTPS parent URL and a valid PageOff Node ID.');
+        }
+
+        return ['protocol' => 'poff-node/1', 'baseUrl' => $url, 'nodeId' => $nodeId];
+    }
+
     public static function htmlComment(string $projectRoot): string
     {
         $branch = self::gitValue($projectRoot, ['branch', '--show-current']);

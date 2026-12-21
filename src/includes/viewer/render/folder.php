@@ -73,9 +73,12 @@ function cmsUseConfirmedWorkLinks(array $items, array $addresses): array
 {
     foreach ($items as &$item) {
         if (!empty($item['isVirtual'])) {
-            $url = PoffRemoteNodeAddresses::workUrl($addresses, $item);
+            $isParent = !empty($item['isParentLink']);
+            $url = $isParent
+                ? PoffRemoteNodeAddresses::parentLinkUrl($addresses, $item)
+                : PoffRemoteNodeAddresses::workUrl($addresses, $item);
             if ($url !== '') {
-                $viewerHref = cmsBuildViewerHrefFromRelativePath($item['relativePath'], $item['isFile']);
+                $viewerHref = $isParent ? $url : cmsBuildViewerHrefFromRelativePath($item['relativePath'], $item['isFile']);
                 foreach (['viewerHref', 'viewUrl', 'workUrl', 'pageLink', 'pageUrl'] as $field) {
                     $item[$field] = $viewerHref;
                 }

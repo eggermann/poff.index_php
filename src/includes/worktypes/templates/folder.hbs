@@ -12,11 +12,11 @@
                             <img class="aspect-square h-auto w-full object-cover" src="{{srcUrl}}" alt="{{title}}" loading="lazy">
                         </a>
                     {{/if}}
-                    <span class="folder-view-card-label inline-flex items-center gap-1.5 rounded-full bg-blue-500/20 px-2.5 py-1 text-xs uppercase tracking-wide text-blue-300">{{#if isFolder}}Folder{{else}}File{{/if}}</span>
+                    <span class="folder-view-card-label inline-flex items-center gap-1.5 rounded-full bg-blue-500/20 px-2.5 py-1 text-xs uppercase tracking-wide text-blue-300">{{#if isParentLink}}Parent Node{{else}}{{#if isFolder}}Folder{{else}}File{{/if}}{{/if}}</span>
                     <strong class="folder-view-card-name mt-3.5 block break-words text-base font-semibold text-slate-50">
-                        <a class="folder-view-card-link text-inherit no-underline hover:underline focus-visible:underline" href="{{pageLink}}">{{name}}</a>
+                        <a class="folder-view-card-link text-inherit no-underline hover:underline focus-visible:underline" href="{{pageLink}}" {{#if isParentLink}}target="_blank" rel="noopener noreferrer"{{/if}}>{{name}}{{#if isParentLink}} ↗{{/if}}</a>
                     </strong>
-                    <span class="folder-view-card-path mt-2 block break-words text-xs text-slate-400">{{path}}</span>
+                    <span class="folder-view-card-path mt-2 block break-words text-xs text-slate-400">{{#if isParentLink}}{{linkUrl}}<br>{{poffNode.nodeId}}{{else}}{{path}}{{/if}}</span>
                 </article>
             {{/each}}
         </div>
