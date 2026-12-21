@@ -41,7 +41,11 @@
 .mother-press article img { width: 100%; aspect-ratio: 5/3; object-fit: cover; }
 .mother-press h2 { font: bold clamp(1.7rem, 3.2vw, 3rem)/1.08 Georgia, serif; letter-spacing: -.04em; margin: .6rem 0; }
 .mother-press article a span { font-size: 1.6rem; }
-.mother-press article svg {
+.mother-press .press-art, .mother-press .press-art use { display: none; }
+.mother-press [data-name="bubble-world"] use[href="#press-bubbles"],
+.mother-press [data-name="file-system"] use[href="#press-files"],
+.mother-press [data-name="README.md"] use[href="#press-book"] { display: inline; }
+.mother-press .press-art:is([data-name="bubble-world"], [data-name="file-system"], [data-name="README.md"]) {
     display: block;
     width: 100%;
     margin-bottom: 1.2rem;

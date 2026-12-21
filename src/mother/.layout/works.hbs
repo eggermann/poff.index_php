@@ -1,34 +1,35 @@
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>
+    <g id="press-bubbles">
+        <g fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="87" cy="58" r="44"/><circle cx="87" cy="58" r="39"/>
+            <circle cx="176" cy="66" r="29"/><circle cx="226" cy="29" r="14"/>
+            <path d="M56 59Q57 35 82 28M155 66Q157 50 173 46" stroke-width="5"/>
+        </g>
+        <circle cx="104" cy="62" r="11"/><circle cx="183" cy="68" r="7"/>
+    </g>
+    <g id="press-files">
+        <g fill="none" stroke="currentColor" stroke-width="3">
+            <path d="M64 96V15h53l13 11h81v22M64 96l18-50h148l-19 50z"/>
+            <path d="M84 40h115M86 34h113M87 85l10-29m-3 29 10-29m-3 29 10-29"/>
+        </g>
+    </g>
+    <g id="press-book">
+        <g fill="none" stroke="currentColor" stroke-width="3">
+            <path d="M56 20q44-12 84 7 40-19 84-7v74q-44-12-84 7-40-19-84-7zM140 27v74"/>
+            <path d="M70 37q25-5 55 5M70 50q25-5 55 5M70 63q25-5 55 5M155 42q25-10 55-5M155 55q25-10 55-5M155 68q25-10 55-5"/>
+        </g>
+    </g>
+</defs></svg>
 <div class="press-columns">
     {{#each items}}
         <article>
             <a href="{{pageLink}}">
                 {{#if isImage}}<img loading="lazy" src="{{srcUrl}}" alt="">{{/if}}
-                {{#if (eq name "bubble-world")}}
-                    <svg aria-hidden="true" viewBox="0 0 280 112">
-                        <g fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="87" cy="58" r="44"/><circle cx="87" cy="58" r="39"/>
-                            <circle cx="176" cy="66" r="29"/><circle cx="226" cy="29" r="14"/>
-                            <path d="M56 59Q57 35 82 28M155 66Q157 50 173 46" stroke-width="5"/>
-                        </g>
-                        <circle cx="104" cy="62" r="11"/><circle cx="183" cy="68" r="7"/>
-                    </svg>
-                {{/if}}
-                {{#if (eq name "file-system")}}
-                    <svg aria-hidden="true" viewBox="0 0 280 112">
-                        <g fill="none" stroke="currentColor" stroke-width="3">
-                            <path d="M64 96V15h53l13 11h81v22M64 96l18-50h148l-19 50z"/>
-                            <path d="M84 40h115M86 34h113M87 85l10-29m-3 29 10-29m-3 29 10-29"/>
-                        </g>
-                    </svg>
-                {{/if}}
-                {{#if (eq name "README.md")}}
-                    <svg aria-hidden="true" viewBox="0 0 280 112">
-                        <g fill="none" stroke="currentColor" stroke-width="3">
-                            <path d="M56 20q44-12 84 7 40-19 84-7v74q-44-12-84 7-40-19-84-7zM140 27v74"/>
-                            <path d="M70 37q25-5 55 5M70 50q25-5 55 5M70 63q25-5 55 5M155 42q25-10 55-5M155 55q25-10 55-5M155 68q25-10 55-5"/>
-                        </g>
-                    </svg>
-                {{/if}}
+                <svg class="press-art" data-name="{{name}}" aria-hidden="true" viewBox="0 0 280 112">
+                    <use href="#press-bubbles"/>
+                    <use href="#press-files"/>
+                    <use href="#press-book"/>
+                </svg>
                 <small>{{#if isFolder}}Section{{else}}Work{{/if}}</small>
                 <h2>{{#if title}}{{title}}{{else}}{{name}}{{/if}}</h2>
                 {{#if description}}<p>{{description}}</p>{{/if}}

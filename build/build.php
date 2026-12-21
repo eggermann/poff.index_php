@@ -294,6 +294,15 @@ PHP
         $appendPhpBlock($buildContent, $phpBlock);
     }
 
+    // PoffConfig's require_once statements are stripped from the single-file build.
+    $appendSourceParts($buildContent, [
+        '/includes/NodeMutationRecovery.php',
+        '/includes/RemoteReferenceMoveRecovery.php',
+        '/includes/GeneratedWorkRecovery.php',
+        '/includes/LayoutMutationRecovery.php',
+        '/includes/ParentTreeSyncRecovery.php',
+    ], $stripPhp);
+
     // Inline viewer helpers so the built output stays single-file (no require_once).
     $viewerSharedParts = [
         '/includes/node-access-policy.php',
