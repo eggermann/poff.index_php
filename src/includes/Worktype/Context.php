@@ -94,7 +94,18 @@ trait WorktypeContextTrait
             }
         }
 
-        return self::hydrateRenderCollections($context);
+        $context = self::hydrateRenderCollections($context);
+        if ($kind === 'folder') {
+            // The default folder shows parent links separately. Keep the full
+            // tree and items available to inherited and custom layouts.
+            $items = is_array($context['items'] ?? null) ? $context['items'] : [];
+            $parents = array_filter($items, static fn($item) => !empty($item['isParentLink']));
+            $context['parentLinks'] = array_values($parents);
+            $context['folderEntries'] = $parents ? array_values(array_diff_key($items, $parents)) : $items;
+            $context['folderEntryCount'] = count($context['folderEntries']);
+            $context['singleFolderEntry'] = $context['folderEntryCount'] === 1;
+        }
+        return $context;
     }
 
     private static function defaultViewerHref(string $kind, string $path): string

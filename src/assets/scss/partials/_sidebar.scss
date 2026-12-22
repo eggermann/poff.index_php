@@ -3,6 +3,9 @@
 /* -------------- Sidebar -------------- */
 #appShell {
     --app-shell-sidebar-width: 318px;
+    --menu-left: 14px;
+    --menu-bottom: 18px;
+    --menu-size: 48px;
     --app-shell-surface: linear-gradient(180deg, rgba(250, 252, 255, 0.98), rgba(240, 245, 255, 0.96));
     --app-shell-line: rgba(148, 163, 184, 0.28);
     --app-shell-shadow: 0 24px 48px rgba(15, 23, 42, 0.12);
@@ -95,10 +98,10 @@
 .sidebar-toggle {
     position: absolute;
     left: calc(var(--app-shell-sidebar-width) - 26px);
-    bottom: 18px;
+    bottom: var(--menu-bottom);
     z-index: 12;
-    width: 48px;
-    height: 48px;
+    width: var(--menu-size);
+    height: var(--menu-size);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -117,7 +120,7 @@
 }
 
 #appShell.sidebar-collapsed .sidebar-toggle {
-    left: 14px;
+    left: var(--menu-left);
     width: auto;
     min-width: 48px;
     gap: 0.55rem;
@@ -126,6 +129,33 @@
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(241, 245, 249, 0.96));
     color: #0f172a;
     box-shadow: 0 16px 32px rgba(15, 23, 42, 0.14);
+}
+
+// The transformed preview is the containing block for fixed descendants.
+// Its usual bottom padding would shift the box over the toggle.
+#appShell.sidebar-collapsed #contentFrame:has(.poff-default-layout .folder-parent-links) {
+    padding-bottom: 0;
+
+    .folder-view-grid {
+        padding-bottom: 5rem;
+    }
+
+    .poff-default-layout__footer {
+        justify-content: flex-end;
+    }
+}
+
+#appShell.sidebar-collapsed #contentFrame .poff-default-layout .folder-parent-links {
+    position: fixed;
+    z-index: 2;
+    left: var(--menu-left);
+    bottom: calc(var(--menu-bottom) + var(--menu-size) + 10px);
+    max-width: calc(100% - 2 * var(--menu-left));
+    max-height: min(45dvh, max(6rem, 100dvh - 296px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgb(0 0 0 / 22%);
 }
 
 .sidebar-toggle__label {
@@ -836,10 +866,7 @@
 @media (max-width: t.$edit-breakpoint-md) {
     #appShell {
         --app-shell-sidebar-width: 286px;
-    }
-
-    .sidebar-toggle {
-        bottom: 14px;
+        --menu-bottom: 14px;
     }
 
     #appSidebar .app-edit-toggle-wrap {

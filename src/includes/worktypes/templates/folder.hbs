@@ -1,22 +1,39 @@
 <div class="folder-view flex flex-col gap-4">
     <div class="folder-view-summary flex flex-wrap items-center justify-between gap-3 text-sm text-slate-400">
         <span>{{displayPath}}</span>
-        <span>{{itemCount}} entries</span>
+        <span>{{folderEntryCount}} {{#if singleFolderEntry}}entry{{else}}entries{{/if}}</span>
     </div>
-    {{#if hasItems}}
+    {{#if parentLinks}}
+        <div class="folder-parent-links">
+            {{#each parentLinks}}
+                <details class="folder-parent-link"{{#unless ../folderEntries}} open{{/unless}}>
+                    <summary>PageOff · Parent Node</summary>
+                    <div class="folder-parent-link__info">
+                        <a href="{{pageLink}}" target="_blank" rel="noopener noreferrer">
+                            <strong>{{name}} ↗</strong>
+                            <span>{{linkUrl}}</span>
+                        </a>
+                        <code>{{remoteNodeId}}</code>
+                        <p>This Node is independent and inherits no permissions.</p>
+                    </div>
+                </details>
+            {{/each}}
+        </div>
+    {{/if}}
+    {{#if folderEntries}}
         <div class="folder-view-grid grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {{#each items}}
+            {{#each folderEntries}}
                 <article class="folder-view-card folder-view-card--{{type}} rounded-2xl border border-white/10 bg-slate-900/70 p-4 shadow-2xl">
                     {{#if isImage}}
                         <a class="folder-view-card-preview mb-3 block overflow-hidden rounded-xl bg-black/30" href="{{pageLink}}">
                             <img class="aspect-square h-auto w-full object-cover" src="{{srcUrl}}" alt="{{title}}" loading="lazy">
                         </a>
                     {{/if}}
-                    <span class="folder-view-card-label inline-flex items-center gap-1.5 rounded-full bg-blue-500/20 px-2.5 py-1 text-xs uppercase tracking-wide text-blue-300">{{#if isParentLink}}Parent Node{{else}}{{#if isFolder}}Folder{{else}}File{{/if}}{{/if}}</span>
+                    <span class="folder-view-card-label inline-flex items-center gap-1.5 rounded-full bg-blue-500/20 px-2.5 py-1 text-xs uppercase tracking-wide text-blue-300">{{#if isFolder}}Folder{{else}}File{{/if}}</span>
                     <strong class="folder-view-card-name mt-3.5 block break-words text-base font-semibold text-slate-50">
-                        <a class="folder-view-card-link text-inherit no-underline hover:underline focus-visible:underline" href="{{pageLink}}" {{#if isParentLink}}target="_blank" rel="noopener noreferrer"{{/if}}>{{name}}{{#if isParentLink}} ↗{{/if}}</a>
+                        <a class="folder-view-card-link text-inherit no-underline hover:underline focus-visible:underline" href="{{pageLink}}">{{name}}</a>
                     </strong>
-                    <span class="folder-view-card-path mt-2 block break-words text-xs text-slate-400">{{#if isParentLink}}{{linkUrl}}<br>{{poffNode.nodeId}}{{else}}{{path}}{{/if}}</span>
+                    <span class="folder-view-card-path mt-2 block break-words text-xs text-slate-400">{{path}}</span>
                 </article>
             {{/each}}
         </div>

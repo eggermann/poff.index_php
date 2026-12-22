@@ -241,6 +241,76 @@
     color: rgba(226, 232, 240, 0.72);
 }
 
+.poff-default-layout .folder-parent-links {
+    display: grid;
+    gap: 0.5rem;
+    width: fit-content;
+    max-width: 100%;
+}
+
+.folder-parent-link {
+    box-sizing: border-box;
+    max-width: 100%;
+    background: #fff9ed;
+    color: #281f1b;
+    border-radius: 14px;
+    font: 0.9rem/1.45 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+}
+
+.folder-parent-link summary {
+    padding: 0.8rem 1rem;
+    cursor: pointer;
+    font-weight: 650;
+}
+
+.folder-parent-link summary::marker {
+    color: #993018;
+}
+
+.folder-parent-link summary:focus-visible {
+    outline: 2px solid #993018;
+    outline-offset: -4px;
+    border-radius: inherit;
+}
+
+.folder-parent-link__info {
+    box-sizing: border-box;
+    width: min(27rem, 100vw - 28px);
+    max-width: 100%;
+    padding: 0 1rem 1rem;
+}
+
+.folder-parent-link__info a {
+    display: grid;
+    color: #942f16;
+    text-underline-offset: 0.18em;
+}
+
+.folder-parent-link__info span {
+    text-decoration: underline;
+}
+
+.folder-parent-link__info code {
+    display: block;
+    margin-top: 0.35rem;
+    font-size: 0.8rem;
+}
+
+.folder-parent-link__info p {
+    margin: 0.8rem 0 0;
+    padding-top: 0.65rem;
+    border-top: 1px solid #e6d9c6;
+    color: #655345;
+    font-size: 0.82rem;
+}
+
+@media (max-height: 520px) {
+    .folder-parent-link summary { padding: 0.5rem 0.75rem; }
+    .folder-parent-link__info { padding: 0 0.75rem 0.5rem; }
+    .folder-parent-link__info p { margin-top: 0.35rem; padding-top: 0.35rem; }
+}
+
 .poff-default-layout .folder-view-grid {
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 }

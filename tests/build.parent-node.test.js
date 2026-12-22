@@ -39,6 +39,32 @@ function run(action, url = parent, nodeId = id) {
 
 const ensure = 'PoffConfig::ensure($root)["tree"]';
 
+function renderFolder(tree) {
+  return JSON.parse(execFileSync('php', [path.join(__dirname, 'php_mother_layout.php')], {
+    input: JSON.stringify([root, '', 'folder', tree, null]), encoding: 'utf8',
+  })).html;
+}
+
+test('the default folder separates the parent disclosure from ordinary Works', () => {
+  const [link] = run(ensure);
+  const item = { ...link, isParentLink: true, pageLink: link.linkUrl };
+  const empty = renderFolder([item]);
+  expect(empty).toContain('<details class="folder-parent-link" open>');
+  expect(empty).toContain('href="' + parent + '" target="_blank" rel="noopener noreferrer"');
+  expect(empty).toContain('<code>' + id + '</code>');
+  expect(empty).toContain('0 entries');
+  expect(empty).not.toContain('folder-view-card');
+
+  const file = { name: 'note.txt', path: 'note.txt', type: 'file' };
+  const mixed = renderFolder([file, item]);
+  expect(mixed).toContain('<details class="folder-parent-link">');
+  expect(mixed).toContain('1 entry');
+  expect(mixed).toContain('note.txt');
+  expect(mixed.split('href="' + parent + '"')).toHaveLength(2);
+  expect(mixed).not.toContain('folder-view-card--parentlink');
+  expect(renderFolder([file])).not.toContain('folder-parent-link');
+});
+
 test('a fresh starter has one persistent, removable parent and no implicit trust', () => {
   const tree = run(ensure);
   expect(tree).toEqual([expect.objectContaining({
