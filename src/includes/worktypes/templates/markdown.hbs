@@ -1,0 +1,8 @@
+<div class="poff-markdown">
+    {{#if markdownLimited}}
+        <p role="status">Markdown preview limit reached. Showing source. <a href="{{srcUrl}}">Open original</a></p>
+        <pre>{{textContent}}</pre>
+    {{else}}
+        {{{markdownHtml}}}
+    {{/if}}
+</div>

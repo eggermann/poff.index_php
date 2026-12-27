@@ -352,9 +352,13 @@ function cmsBuildFileViewerContext(
     $textContent = '';
     $textPreviewTruncated = false;
     if (in_array($type, ['text', 'htaccess'], true) && is_file($fullPath)) {
-        $showInlineTextPreview = MediaType::shouldUseInlineTextPreview(basename($fullPath), $mimeType);
+        $markdown = ($work['template'] ?? '') === 'markdown';
+        $showInlineTextPreview = $markdown || MediaType::shouldUseInlineTextPreview(basename($fullPath), $mimeType);
         if ($showInlineTextPreview) {
             $maxPreviewBytes = class_exists('PoffConfig') ? PoffConfig::MAX_LAYOUT_TEXT_FILE_BYTES : 2097152;
+            if ($markdown) {
+                $maxPreviewBytes = PoffMarkdown::MAX_BYTES;
+            }
             $contents = cmsReadFilePrefix($fullPath, $maxPreviewBytes);
             if (is_string($contents)) {
                 $textPreviewTruncated = strlen($contents) > $maxPreviewBytes;
@@ -500,6 +504,10 @@ function cmsResolveConverterPreviewState(string $relativePath, string $fullPath,
     $selected['quality'] = $quality;
     $selected['saveMode'] = $saveMode;
     $sourceTextContent = cmsReadConverterPreviewSourceText($relativePath, $fullPath, $mime);
+    if (PoffMarkdown::matches($relativePath) && $sourceTextContent === '' && @filesize($fullPath) !== 0) {
+        // Never present an unreadable or over-limit document as an empty draft.
+        return [];
+    }
 
     return [
         'work' => [
@@ -559,7 +567,7 @@ function cmsReadConverterPreviewSourceText(string $relativePath, string $fullPat
 
     $fileName = basename($relativePath);
     $extension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
-    $textExtensions = ['txt', 'md', 'csv', 'json', 'log', 'ini', 'yml', 'yaml', 'xml', 'html', 'htm', 'css', 'js', 'rtf', 'hbs', 'tpl', 'mustache', 'htaccess'];
+    $textExtensions = ['txt', 'md', 'markdown', 'csv', 'json', 'log', 'ini', 'yml', 'yaml', 'xml', 'html', 'htm', 'css', 'js', 'rtf', 'hbs', 'tpl', 'mustache', 'htaccess'];
     $textMimes = ['application/json', 'application/xml', 'application/javascript', 'application/x-javascript', 'application/rtf', 'text/rtf'];
     $isTextLike = str_starts_with($mime, 'text/')
         || in_array($mime, $textMimes, true)

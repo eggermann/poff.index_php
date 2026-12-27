@@ -73,3 +73,26 @@ test('a separate Node cannot inherit Mother or select its packages', () => {
   expect(page.choices).not.toContain('bubble-world/.layout');
   expect(page.html).not.toContain('mother-');
 });
+
+test('German guide is accessible from the README and keeps the same download and source', () => {
+  const markdown = fs.readFileSync(path.join(root, 'README.de.md'), 'utf8');
+  const snapshot = (file) => execFileSync('php', [
+    path.join(__dirname, 'php_render_viewer.php'), root, file, JSON.stringify({ mode: 'snapshot' }),
+  ], { encoding: 'utf8', cwd: root });
+  const english = snapshot('README.md');
+  expect(english).toContain('href="?view=1&amp;file=README.de.md"');
+  const html = snapshot('README.de.md');
+  expect(html).toContain('mother-press');
+  expect(html).toContain('<h1>PageOff mit einer Datei starten</h1>');
+  expect(html).toContain('<strong>Live preview</strong>');
+  expect(fs.existsSync(path.join(root, '.layout/README.de.html'))).toBe(false);
+  for (const url of [
+    'https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin',
+    'https://github.com/eggermann/poff.index_php/tree/dev',
+    'http://localhost:8888/mein-pageoff/',
+    'http://127.0.0.1:8080/',
+  ]) {
+    expect(html).toContain('href="' + url + '"');
+    expect(markdown).toContain('](' + url + ')');
+  }
+});

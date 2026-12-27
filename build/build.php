@@ -113,21 +113,19 @@ unset($__embeddedLightnCandySources, $__lightnCandySource);
 PHP
     );
 
-    // Get the first file header comment only
-  
-    
-
-
-    // Add function definition without its doc comment
-    $functionsContent = $readSourceFile('/includes/functions.php');
-    if (preg_match('/function\s+extractLinkFileUrl.*?^}/ms', $functionsContent, $matches)) {
-        $appendPhpBlock($buildContent, $matches[0]);
-    }
+    // Link extraction and inline text previews both use cmsReadFilePrefix().
+    $appendSourceParts($buildContent, ['/includes/functions.php'], $stripPhp);
 
     // Add MediaType helper
     $appendSourceParts($buildContent, ['/includes/MediaType.php'], static function (string $content): string {
         return str_replace(['<?php', '?>'], '', $content);
     });
+
+    $appendPhpBlock($buildContent, "/* Parsedown\n" . $readSourceFile('/includes/third-party/parsedown/LICENSE.txt') . "*/");
+    $appendSourceParts($buildContent, [
+        '/includes/third-party/parsedown/Parsedown.php',
+        '/includes/Markdown.php',
+    ], $stripPhp);
 
     // Shared Converter guards precede both source-derived class and edit dispatch.
     $appendSourceParts($buildContent, [

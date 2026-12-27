@@ -113,3 +113,29 @@
 .poff-text-editor-converter[data-editor-ready="true"] .poff-text-editor-converter__editor {
   display: block;
 }
+
+.poff-text-editor-converter__panel,
+.poff-text-editor-converter__split {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.poff-text-editor-converter[data-markdown] .poff-text-editor-converter__split {
+  display: grid;
+  gap: 1rem;
+}
+
+.poff-text-editor-converter [data-markdown-body] {
+  box-sizing: border-box;
+  height: 22rem;
+  overflow: auto;
+  padding: 1rem 1.25rem;
+  color: #242c39;
+  background: #faf9f5;
+}
+
+@media (min-width: 850px) {
+  .poff-text-editor-converter[data-markdown] .poff-text-editor-converter__split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

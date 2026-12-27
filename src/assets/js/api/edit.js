@@ -75,6 +75,20 @@ function withEditorAuthHeaders(headers = {}) {
     };
 }
 
+export function previewMarkdown(path, content, signal) {
+    const url = new URL(window.location.href);
+    url.search = '?edit=markdown-preview';
+    url.hash = '';
+    return fetch(url, {
+        method: 'POST',
+        headers: withEditorAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'same-origin',
+        redirect: 'error',
+        body: JSON.stringify({ path, content }),
+        signal,
+    });
+}
+
 function appendFormValue(formBody, key, value) {
     if (value === undefined || value === null) {
         return;

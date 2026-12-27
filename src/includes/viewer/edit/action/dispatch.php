@@ -18,6 +18,10 @@ function cmsEditRequirePost(string $actionLabel): void
 function cmsHandleEditAction(): void
 {
     $action = $_GET['edit'] ?? '';
+    if ($action === 'markdown-preview') {
+        cmsHandleMarkdownPreviewAction(realpath(getcwd() ?: '.') ?: '.');
+        return;
+    }
     if (!in_array($action, ['auth', 'config', 'save', 'prompt', 'upload', 'delete', 'move', 'reset', 'models'], true)) {
         return;
     }
@@ -66,4 +70,37 @@ function cmsHandleEditAction(): void
             cmsHandleEditPromptAction($ctx);
             return;
     }
+}
+
+// Read-only. Bypass edit context preparation, which can persist Work identities.
+function cmsHandleMarkdownPreviewAction(string $root, ?string $raw = null): void
+{
+    cmsEditRequirePost('Markdown preview');
+    if (!cmsRequestOriginIsAllowed()) {
+        cmsJsonResponse(['allowed' => false, 'error' => 'Cross-origin request denied.'], 403);
+    }
+    cmsRequireEditorAccess($root);
+    $max = 2 * PoffMarkdown::MAX_BYTES + 4096;
+    $raw ??= (string) file_get_contents('php://input', false, null, 0, $max + 1);
+    $data = cmsDecodeEditJsonBody($raw, $max);
+    if (!empty($data['__poffRequestTooLarge']) || !empty($data['__poffRequestTooComplex'])) {
+        cmsJsonResponse(['error' => 'Preview request too large.'], 413);
+    }
+    $path = $data['path'] ?? null;
+    $content = $data['content'] ?? null;
+    if (!is_string($content) || !is_string($path) || str_contains($path, "\0") || !PoffMarkdown::matches($path)) {
+        cmsJsonResponse(['error' => 'Expected a Markdown file and text.'], 400);
+    }
+    $target = cmsResolvePhysicalTarget($root, $path);
+    if (($target['type'] ?? '') !== 'file' || !PoffMarkdown::matches($target['file'])
+        || !cmsEditModeAllowedForDirectory($target['dir'], $root)) {
+        cmsJsonResponse(['allowed' => false, 'error' => 'Preview unavailable.'], 403);
+    }
+    try {
+        $html = PoffMarkdown::render($content, $path);
+    } catch (LengthException $e) {
+        cmsJsonResponse(['error' => $e->getMessage()], 413);
+    }
+    header('Cache-Control: no-store');
+    cmsJsonResponse(['html' => $html]);
 }

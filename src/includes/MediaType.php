@@ -9,7 +9,7 @@ class MediaType
     private const VIDEO_EXTS = ['mp4','mov','webm','avi','mkv','m4v','mts'];
     private const AUDIO_EXTS = ['mp3','wav','ogg','m4a','flac','aac'];
     private const LINK_EXTS  = ['webloc','url','desktop'];
-    private const TEXT_EXTS  = ['txt','md','csv','json','log','ini','yml','yaml','xml','html','htm','css','js','rtf','hbs','tpl','mustache'];
+    private const TEXT_EXTS  = ['txt','md','markdown','csv','json','log','ini','yml','yaml','xml','html','htm','css','js','rtf','hbs','tpl','mustache'];
     private const INLINE_TEXT_PREVIEW_EXTS = ['rtf','hbs','tpl','mustache'];
 
     private const MIME_BY_EXT = [
@@ -39,6 +39,7 @@ class MediaType
         'pdf' => 'application/pdf',
         'txt' => 'text/plain',
         'md' => 'text/markdown',
+        'markdown' => 'text/markdown',
         'csv' => 'text/csv',
         'json' => 'application/json',
         'log' => 'text/plain',

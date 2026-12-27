@@ -1,8 +1,14 @@
 # Poff File Browser
 
+[Deutsch · Mit index.php starten](src/mother/README.de.md)
+
 [Download the built index.php](https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin) (Mother test login required) · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/dev) · [Quick start](src/mother/README.md)
 
 A single-file PHP file browser built from modular source files in `src/`.
+
+Markdown Works (`.md`, `.markdown`) render inside the current layout. In the locally installed **Convert Text Editor** Work, keep **source** selected to edit Markdown with a live preview. Drafts go to the current Node for rendering and are only saved on explicit conversion. The preview uses bundled Parsedown 1.8.0 in safe mode, escapes raw HTML and loads only relative raster images. Large or complex documents (over 256 KiB or the renderer’s complexity limits) fall back to a source preview in the viewer. Explicit templates take precedence.
+
+Existing editor Works keep their local layouts. To enable live preview there, review and sync `template.hbs`, `work.hbs`, `script.js` and `style.css` from the [text editor template](src/includes/worktypes/templates/converter/convert-text-editor/) into that Work’s `.layout/` after updating the Node. Preserve any local customizations.
 It includes a viewer for common file types, per-folder/per-file config, and MCP
 routes for automation helpers like create and workprompt.
 

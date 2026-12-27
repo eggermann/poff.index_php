@@ -94,6 +94,21 @@ trait WorktypeContextTrait
             }
         }
 
+        // Only the renderer may populate the unescaped Markdown slot.
+        $context['markdownHtml'] = '';
+        if (($work['template'] ?? $kind) === 'markdown') {
+            $context['markdownLimited'] = !empty($ctx['textPreviewTruncated']);
+            if (!$context['markdownLimited']) {
+                try {
+                    $context['markdownHtml'] = PoffMarkdown::render(
+                        (string) ($ctx['textContent'] ?? ''), (string) ($ctx['path'] ?? '')
+                    );
+                } catch (LengthException) {
+                    $context['markdownLimited'] = true;
+                }
+            }
+        }
+
         $context = self::hydrateRenderCollections($context);
         if ($kind === 'folder') {
             // The default folder shows parent links separately. Keep the full

@@ -1,4 +1,4 @@
-import { retireEditorAuthUrl } from './api/edit.js';
+import { previewMarkdown, retireEditorAuthUrl } from './api/edit.js';
 import { createEditController } from './edit/controller.js';
 import { initNavigation } from './nav/navigation.js';
 import {
@@ -10,6 +10,7 @@ import {
 } from './app/helpers.js';
 
 retireEditorAuthUrl();
+window.poffPreviewMarkdown = previewMarkdown;
 redirectLegacyMcpHash();
 
 const elements = createAppElements();

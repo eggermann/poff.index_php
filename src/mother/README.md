@@ -1,5 +1,7 @@
 # PageOff Mother · 1.0 preview
 
+[Deutsch · Mit index.php starten](README.de.md)
+
 **[Download index.php](https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin)** · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/dev)
 
 The test download requires the Mother test login. Save `index.php` in an

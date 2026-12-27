@@ -60,8 +60,8 @@
 .mother-press .press-art, .mother-press .press-art use { display: none; }
 .mother-press [data-name="bubble-world"] use[href="#press-bubbles"],
 .mother-press [data-name="file-system"] use[href="#press-files"],
-.mother-press [data-name="README.md"] use[href="#press-book"] { display: inline; }
-.mother-press .press-art:is([data-name="bubble-world"], [data-name="file-system"], [data-name="README.md"]) {
+.mother-press :is([data-name="README.md"], [data-name="README.de.md"]) use[href="#press-book"] { display: inline; }
+.mother-press .press-art:is([data-name="bubble-world"], [data-name="file-system"], [data-name="README.md"], [data-name="README.de.md"]) {
     display: block;
     width: 100%;
     margin-bottom: 1.2rem;
