@@ -95,6 +95,12 @@ test('local editor layout provides Markdown path and draft only to authenticated
   const { definition } = JSON.parse(execFileSync('php', [
     path.join(__dirname, 'php_converter_routes.php'), 'ensure-visible', root, JSON.stringify({ name: 'convert-text-editor' }),
   ], { cwd: root, encoding: 'utf8' }));
+  const landing = view('converters/convert-text-editor', {});
+  expect(landing).toContain('class="poff-text-editor-intro"');
+  expect(landing).toContain('<h1>Convert Text Editor</h1>');
+  expect(landing).toContain('Choose a file');
+  expect(landing).not.toContain('data-poff-text-editor-fallback');
+  expect(landing).not.toContain('<main class="poff-default-layout__main">');
   const opts = { query: {
     converter_preview: '1', converter_id: definition.id, converter_format: 'source',
     converter_has_identity: '1', converter_node_id: definition.workIdentity.nodeId,

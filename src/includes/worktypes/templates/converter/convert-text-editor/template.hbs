@@ -1,3 +1,7 @@
+{{#if isFolder}}
+    {{> works}}
+{{else}}
+{{#if source.path}}
 <section
     class="poff-text-editor-converter"
     data-poff-text-editor-converter
@@ -8,3 +12,13 @@
 >
     {{> work}}
 </section>
+{{else}}
+<section class="poff-text-editor-intro">
+    <p>PageOff · Converter</p>
+    <h1>{{converter.label}}</h1>
+    <p>Open a text or Markdown file to start editing. Unlock <strong>Edit mode</strong> and choose <strong>{{converter.label}}</strong> as the converter for that file.</p>
+    <p>For a live preview, open a <code>.md</code> or <code>.markdown</code> file and keep the output format set to <strong>source</strong>.</p>
+    <a href="?edit=true#/">Choose a file →</a>
+</section>
+{{/if}}
+{{/if}}

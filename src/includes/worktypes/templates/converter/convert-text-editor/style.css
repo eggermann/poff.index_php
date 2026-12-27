@@ -139,3 +139,28 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.poff-text-editor-intro {
+  box-sizing: border-box;
+  max-width: 44rem;
+  margin: clamp(1rem, 6vw, 5rem) auto;
+  padding: clamp(1.25rem, 5vw, 3rem);
+  border-radius: 1rem;
+  color: #eaf2ff;
+  background: #101d36;
+  font: 1rem/1.6 system-ui, sans-serif;
+}
+
+.poff-text-editor-intro p { margin: 0 0 1rem; }
+.poff-text-editor-intro p:first-child { color: #9cc3ff; font-weight: 600; }
+.poff-text-editor-intro h1 { margin: 0 0 1rem; font: 700 2rem/1.2 system-ui, sans-serif; }
+.poff-text-editor-intro a {
+  display: inline-block;
+  margin-top: .5rem;
+  padding: .65rem 1rem;
+  border-radius: .5rem;
+  background: #b6d4ff;
+  color: #101d36;
+  font-weight: 600;
+}
+.poff-text-editor-intro a:hover { text-decoration: underline; }
