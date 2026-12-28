@@ -30,3 +30,110 @@
   table { display: block; overflow: auto; border-collapse: collapse; }
   th, td { padding: .35em .7em; border: 1px solid; }
 }
+
+.md-play {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  scroll-margin-block-start: 1rem;
+  --md-ink: #202935;
+  --md-accent: #24565b;
+
+  [hidden] { display: none !important; }
+
+  &__bar, &__tabs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .35rem;
+  }
+
+  &__bar {
+    justify-content: space-between;
+    gap: .85rem;
+    margin: 0 auto 1.25rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  }
+
+  &__tabs {
+    background: #e2e6e2;
+    border-radius: .65rem;
+    padding: .25rem;
+  }
+
+  &__bar button {
+    cursor: pointer;
+    border: 0;
+    border-radius: .45rem;
+    padding: .7rem 1rem;
+    font: 600 .9rem/1.25 system-ui, sans-serif;
+    background: transparent;
+    color: var(--md-ink);
+  }
+
+  &__bar button[aria-pressed="true"], &__bar [data-download] {
+    color: white;
+    background: var(--md-accent);
+  }
+  &__bar button:hover { text-decoration: underline; text-underline-offset: .2em; }
+  &__bar button:focus-visible { outline: 3px solid #da8521; outline-offset: 2px; }
+
+  &__note, [data-message] { margin: .85rem 0; font: .95rem/1.5 system-ui, sans-serif; }
+  &__split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    color: var(--md-ink);
+
+    > :is(label, section) {
+      display: block;
+      overflow: hidden;
+      border: 1px solid #b2bebd;
+      border-radius: .75rem;
+      background: #fffefa;
+    }
+    > :is(label, section) > span {
+      display: block;
+      padding: .75rem 1.1rem;
+      background: #e2e9e6;
+      color: #20474a;
+      font: 650 .9rem/1.4 system-ui, sans-serif;
+    }
+    textarea, [data-rendered] {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      max-width: none;
+      height: clamp(21rem, 54vh, 44rem);
+      margin: 0;
+      padding: 1.1rem;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    textarea {
+      resize: none;
+      border: 0;
+      border-radius: 0;
+      color: #eff6ff;
+      background: #172638;
+      font: 1rem/1.55 ui-monospace, monospace;
+      tab-size: 4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    textarea:focus-visible, [data-rendered]:focus-visible {
+      outline: 3px solid #da8521;
+      outline-offset: -3px;
+    }
+    [data-rendered] { font-size: 1rem; }
+    [data-rendered] :is(h1,h2) { font-size: 1.6em; line-height: 1.2; }
+  }
+
+  &__reference { text-decoration: underline dotted; text-underline-offset: .2em; }
+
+  @container (max-width: 44rem) {
+    &__split { grid-template-columns: minmax(0, 1fr); }
+    &__split :is(textarea, [data-rendered]) { height: clamp(13rem, 32vh, 23rem); }
+  }
+}

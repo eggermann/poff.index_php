@@ -45,6 +45,11 @@ function renderViewerShell(array $payload): void
     $html .= "    <div class=\"viewer block min-h-screen w-full overflow-x-hidden overflow-y-auto bg-slate-950\" data-viewer-type=\"{$safeType}\">\n";
     $html .= $bodyContent . "\n";
     $html .= "    </div>\n";
+    if (str_contains($bodyContent, 'data-markdown-playground')) {
+        $playground = $GLOBALS['__embeddedMarkdownPlayground']
+            ?? file_get_contents(__DIR__ . '/../../../assets/js/markdown-playground.js');
+        $html .= '<script>' . str_ireplace('</script', '<\/script', $playground) . "</script>\n";
+    }
     if ($layoutJsHref !== '') {
         $safeJsHref = htmlspecialchars($layoutJsHref, ENT_QUOTES, 'UTF-8');
         $html .= "    <script src=\"{$safeJsHref}\" defer></script>\n";

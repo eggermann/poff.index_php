@@ -804,6 +804,16 @@ test('edit controller persists typed Converter capability fields on Work metadat
   expect(work.converter.id).toBe('converter/convert-source-text');
 });
 
+test('Markdown starts in single-file mode even when multiple documents match', () => {
+  const { renderConverterSection } = loadConverterSectionHelpers();
+  const html = renderConverterSection({
+    conversionScope: { mimeType: 'text/markdown', sameTypeCount: 2 },
+  });
+  expect(html).toContain('id="edit-converter-all-of-type" type="checkbox">');
+  expect(html).toMatch(/id="editConvertWork"[^>]*>Convert<\/button>/);
+  expect(html).toContain('Convert all 2 <strong>text/markdown</strong>');
+});
+
 test('file converter does not assume a remote provider and offers same-type bulk conversion', () => {
   const { renderConverterSection } = loadConverterSectionHelpers();
   const html = renderConverterSection({

@@ -96,6 +96,7 @@ trait WorktypeContextTrait
 
         // Only the renderer may populate the unescaped Markdown slot.
         $context['markdownHtml'] = '';
+        $context['markdownSource'] = '';
         if (($work['template'] ?? $kind) === 'markdown') {
             $context['markdownLimited'] = !empty($ctx['textPreviewTruncated']);
             if (!$context['markdownLimited']) {
@@ -103,6 +104,9 @@ trait WorktypeContextTrait
                     $context['markdownHtml'] = PoffMarkdown::render(
                         (string) ($ctx['textContent'] ?? ''), (string) ($ctx['path'] ?? '')
                     );
+                    // Preserve quotes, leading newlines and URLs through the navigation HTML rewriter.
+                    $context['markdownSource'] = base64_encode((string) ($ctx['textContent'] ?? ''));
+                    $context['markdownFile'] = basename($path);
                 } catch (LengthException) {
                     $context['markdownLimited'] = true;
                 }

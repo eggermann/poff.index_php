@@ -33,7 +33,11 @@ php -S 127.0.0.1:8080
 
 Lege eine Datei `Hallo.md` neben `index.php` an. Schreibe `# Hallo` in die erste Zeile und darunter nach einer Leerzeile `Das ist **mein** Text.` Öffne die Datei in PageOff. Die Überschrift und der Fettdruck erscheinen im Layout des Ordners.
 
-Zum Bearbeiten meldest du dich im Editor an und wählst **Convert Text Editor**. Lass das Ausgabeformat auf **source**. Während du schreibst, zeigt **Live preview** die Änderungen an. Die Vorschau schickt den Entwurf an deinen eigenen Node. Erst beim Speichern wird die Datei geändert. Als Quelle genügt die Markdown-Datei.
+**Ohne Editorpasswort** kannst du über **Ausprobieren** eine Kopie im Browser bearbeiten. Daneben siehst du die Vorschau. **Lesen** zeigt wieder das Original. Dein Entwurf bleibt beim Umschalten erhalten, geht aber beim Verlassen der Seite verloren. Sichere ihn vorher mit **Kopie herunterladen**. In dieser Vorschau sind Links und Bilder inaktiv. Die Darstellung kann bei komplexem Markdown abweichen.
+
+**Um das Original zu ändern**, melde dich unter **Editor tools → Enable edit mode** an. Öffne die Datei und wähle unter **Convert file → Converter node** die Option **Local converters**. Wähle **Convert Text Editor**. Für **Live preview** sendet der Editor den Entwurf zur Darstellung an deinen Node.
+
+Prüfe vor dem Speichern, dass **Convert all** ausgeschaltet ist. Wähle unter **Output and visibility** das Format **same as source** und den Modus **replace-source-file**. Mit **Convert** ersetzt du das Original.
 
 ## Was bedeutet „Mother“?
 

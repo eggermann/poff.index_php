@@ -257,6 +257,12 @@ PHP
         is_file($viewerShellCssAsset) ? trim((string) file_get_contents($viewerShellCssAsset)) : ''
     );
 
+    $appendExportAssignment(
+        $buildContent,
+        '$__embeddedMarkdownPlayground',
+        file_get_contents($sourceDir . '/assets/js/markdown-playground.js')
+    );
+
     // Add edit-mode helpers, root detection, prompt/template sanitizers, and PoffConfig model so the built output stays single-file.
     $editModeHelpers = $stripPhp($stripRequires($readSourceFile('/includes/edit-mode.php')));
     $projectRootHelpers = $stripPhp($readSourceFile('/includes/project-root.php'));

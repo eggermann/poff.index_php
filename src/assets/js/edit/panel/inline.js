@@ -402,13 +402,24 @@ export function renderEditPanel({
             defaults.saveMode || 'new-hidden-work'
         );
     };
+    const bulkCheckbox = editPanel.querySelector('#edit-converter-all-of-type');
     const syncConvertButtonState = () => {
         const converterSelect = form?.elements?.converter_id;
         if (!(convertButton instanceof HTMLButtonElement) || !(converterSelect instanceof HTMLSelectElement)) {
             return;
         }
+        if (bulkCheckbox) {
+            bulkCheckbox.disabled = form.elements.converter_save_mode?.value === 'temporary-preview-only';
+            if (bulkCheckbox.disabled) bulkCheckbox.checked = false;
+            convertButton.textContent = bulkCheckbox.checked
+                ? `Convert all ${Number(config.conversionScope.sameTypeCount)}`
+                : 'Convert';
+        }
         convertButton.disabled = String(converterSelect.value || '').trim() === '' || converterSelect.selectedOptions?.[0]?.disabled === true;
     };
+
+    bulkCheckbox?.addEventListener('change', syncConvertButtonState);
+    form?.elements?.converter_save_mode?.addEventListener('change', syncConvertButtonState);
 
     if (titleInput && typeof onTitleInput === 'function') {
         titleInput.addEventListener('input', () => {
@@ -652,7 +663,7 @@ export function renderEditPanel({
                 statusEl,
                 form,
                 converter: readMediaConfigFromForm(form, config?.work || {}).converter || null,
-                convertAllOfType: editPanel.querySelector('#edit-converter-all-of-type')?.checked === true,
+                convertAllOfType: bulkCheckbox?.checked === true,
                 visibilityMode: editPanel.querySelector('#edit-converter-hide-originals')?.checked === false ? 'both' : 'converted-only',
                 hideThumbnails: editPanel.querySelector('#edit-converter-hide-thumbnails')?.checked !== false,
                 mimeType: String(config?.conversionScope?.mimeType || config?.mimeType || '').trim(),

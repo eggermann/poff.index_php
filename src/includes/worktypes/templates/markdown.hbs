@@ -1,8 +1,32 @@
+{{#if markdownLimited}}
 <div class="poff-markdown">
-    {{#if markdownLimited}}
-        <p role="status">Markdown preview limit reached. Showing source. <a href="{{srcUrl}}">Open original</a></p>
-        <pre>{{textContent}}</pre>
-    {{else}}
-        {{{markdownHtml}}}
-    {{/if}}
+    <p role="status">Markdown preview limit reached. Showing source. <a href="{{srcUrl}}">Open original</a></p>
+    <pre>{{textContent}}</pre>
 </div>
+{{else}}
+<section class="md-play" data-markdown-playground data-file="{{markdownFile}}">
+    <div class="md-play__bar" data-controls hidden lang="de">
+        <div class="md-play__tabs" role="group" aria-label="Ansicht">
+            <button type="button" data-read aria-pressed="true">Lesen</button>
+            <button type="button" data-try aria-pressed="false">Ausprobieren</button>
+        </div>
+        <button type="button" data-download hidden>Kopie herunterladen ↓</button>
+    </div>
+    <div class="poff-markdown" data-original>{{{markdownHtml}}}</div>
+    <div data-draft hidden lang="de">
+        <p class="md-play__note">Dein Entwurf bleibt in diesem Tab. Lade eine Kopie herunter, bevor du die Seite verlässt.</p>
+        <div class="md-play__split">
+            <label>
+                <span>Markdown</span>
+                <textarea spellcheck="false" autocomplete="off" autocorrect="off" data-source="{{markdownSource}}"></textarea>
+            </label>
+            <section aria-label="Live-Vorschau">
+                <span>Live-Vorschau</span>
+                <div class="poff-markdown" data-rendered tabindex="0"></div>
+            </section>
+        </div>
+        <p class="md-play__note">Links und Bilder bleiben in der Vorschau inaktiv.</p>
+        <p role="status" data-message></p>
+    </div>
+</section>
+{{/if}}

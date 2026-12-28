@@ -351,6 +351,8 @@ export function renderConverterSection(config = {}) {
     const selectedQuality = String(converter.quality || defaults.quality || 'default');
     const selectedFormat = String(converter.format || defaults.format || '');
     const selectedSaveMode = String(converter.saveMode || defaults.saveMode || 'new-hidden-work');
+    const bulkDefault = sameTypeCount > 1 && scopeMimeType !== 'text/markdown'
+        && selectedSaveMode !== 'temporary-preview-only';
     const convertDisabled = !selectedDefinition || selectedDefinition.enabled === false;
     const unsupportedMessage = catalog && catalog.webReadable === false
         ? '<div class="edit-status">This file is not directly web-readable. Choose a converter to create a poff-standard work.</div>'
@@ -397,11 +399,11 @@ export function renderConverterSection(config = {}) {
                         ${options}
                     </select>
                 </div>
-                <button class="btn" type="button" id="editConvertWork"${convertDisabled ? ' disabled' : ''}>${sameTypeCount > 1 ? `Convert all ${sameTypeCount}` : 'Convert'}</button>
+                <button class="btn" type="button" id="editConvertWork"${convertDisabled ? ' disabled' : ''}>${bulkDefault ? `Convert all ${sameTypeCount}` : 'Convert'}</button>
             </div>
             ${sameTypeCount > 1 ? `
             <label class="edit-inline-toggle" for="edit-converter-all-of-type">
-                <input id="edit-converter-all-of-type" type="checkbox" checked>
+                <input id="edit-converter-all-of-type" type="checkbox"${bulkDefault ? ' checked' : ''}>
                 Convert all ${sameTypeCount} <strong>${escapeHtml(scopeMimeType)}</strong> files in this folder
             </label>
             ` : ''}

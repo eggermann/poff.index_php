@@ -156,3 +156,70 @@ test('typing cancels old previews and leaves the Markdown save payload intact', 
   expect(body.innerHTML).toBe('<h1>Neu</h1>');
   expect(window.poffConverterPayloadProvider().editor.content).toBe('# Neu');
 });
+
+test('guest playground receives literal source safely, without enabling the editor', () => {
+  const original = '\n# Grüße\n\n</textarea><script>oops()</script>\n\n[Link](doc.md) & "{{title}}"';
+  fs.writeFileSync(path.join(root, 'guest.md'), original);
+  const page = view('guest.md', {});
+  const encoded = page.match(/data-source="([^"]+)"/)[1].replaceAll('&#x3D;', '=');
+  expect(Buffer.from(encoded, 'base64').toString()).toBe(original);
+  expect(page).toContain('Ausprobieren');
+  expect(page).not.toContain('<script>oops()');
+  expect(page).not.toContain('data-poff-text-editor-converter');
+  expect(preview('test', 'guest.md', false).status).toBe(403);
+  expect(view('docs/test.md', {})).toContain('data-markdown-playground');
+  expect(view('guest.md', {})).toContain('document.currentScript');
+});
+
+test('browser-only draft renders text nodes and downloads locally without sending data', async () => {
+  const links = [];
+  class Element {
+    constructor(tag) {
+      this.localName = tag;
+      this.dataset = {};
+      this.nodes = [];
+    }
+    append(...nodes) { this.nodes.push(...nodes); }
+    replaceChildren(...nodes) { this.nodes = nodes; }
+    addEventListener(event, listener) { this[event] = listener; }
+    setAttribute() {}
+    removeAttribute() {}
+    focus() {}
+    scrollIntoView() {}
+    click() { links.push(this); }
+    get tags() { return [this.localName, ...this.nodes.flatMap(n => n.tags || [])]; }
+  }
+  const parts = {};
+  const root = new Element('section');
+  const find = selector => parts[selector] ||= new Element(selector);
+  root.querySelector = find;
+  root.dataset.file = 'README.de.md';
+  find('[data-draft]').querySelector = find;
+  const input = find('textarea');
+  input.dataset.source = Buffer.from(source).toString('base64');
+  let blob;
+  const script = fs.readFileSync(path.join(__dirname, '../src/assets/js/markdown-playground.js'), 'utf8');
+  vm.runInNewContext(script, {
+    document: {
+      currentScript: { parentNode: { querySelector: () => root } },
+      createElement: tag => new Element(tag), createDocumentFragment: () => new Element('fragment'),
+    },
+    Blob, TextDecoder, atob, clearTimeout() {}, setTimeout: fn => fn(),
+    URL: { createObjectURL(value) { blob = value; return 'blob:local'; }, revokeObjectURL() {} },
+  });
+  find('[data-try]').click();
+  expect(input.value).toBe(source);
+  const draft = '# Hallo\n\n**Test** <script>alert(1)</script>\n\n![x](https://example.org/x.jpg)\n\n[A](javascript:alert(1))';
+  input.value = draft;
+  input.input();
+  const tags = find('[data-rendered]').tags;
+  expect(tags).toEqual(expect.arrayContaining(['h1', 'strong', 'span']));
+  for (const tag of ['img', 'a', 'script', 'iframe']) expect(tags).not.toContain(tag);
+  find('[data-read]').click();
+  expect(find('[data-original]').hidden).toBe(false);
+  find('[data-try]').click();
+  expect(input.value).toBe(draft);
+  find('[data-download]').click();
+  expect(links[0].download).toBe('README.de-Kopie.md');
+  expect(await blob.text()).toBe(draft);
+});
