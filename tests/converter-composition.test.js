@@ -12,7 +12,15 @@ function probe(mode) {
 }
 
 test('modular Converter facade preserves public signatures, constants and legacy selection', () => {
-  expect(probe('source')).toEqual(expected);
+  // The create-converter adapter rechecks access under the Node lock and
+  // calls the lock-held variant with the same arguments as the original.
+  expect(probe('source')).toEqual({
+    ...expected,
+    methods: {
+      ...expected.methods,
+      ensureVisibleConverterFolderLocked: expected.methods.ensureVisibleConverterFolder,
+    },
+  });
 });
 
 test('Builder-style declaration composition preserves the source facade contract', () => {
@@ -36,4 +44,17 @@ test('Builder embeds each explicitly required Converter trait once, before its f
 
 test('Builder transform removes PHP delimiters/imports while preserving literal PHP tags used by trust validation', () => {
   expect(probe('literal-tags')).toEqual({ values: ['<?php', '?>'], requireRemains: false });
+});
+
+test('single-file Converter installation receives only the reviewed starter UI files', () => {
+  const { missing, packages, customUsesDefault } = probe('starter');
+  expect(missing).toBeNull();
+  expect(customUsesDefault).toBe(true);
+  expect(Object.keys(packages)).toEqual(['default', 'convert-pageoff-remote-image', 'convert-pageoff-remote-text', 'convert-text-editor']);
+  for (const [name, files] of Object.entries(packages)) {
+    expect(Object.keys(files)).toEqual(['template.hbs', 'work.hbs', 'external.hbs', 'style.css', 'script.js']);
+    for (const [file, contents] of Object.entries(files)) {
+      expect(contents).toBe(fs.readFileSync(path.join(root, 'src/includes/worktypes/templates/converter', name, file), 'utf8'));
+    }
+  }
 });

@@ -1,25 +1,22 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/FilesystemPathPolicy.php';
+
 /**
  * Applies data rules for importing remote Works and updating followed feeds.
  * This class owns data rules only; the Node API adapter owns transport and persistence.
  */
 final class PoffRemoteFeedImport
 {
+    public static function isReservedWorkName(string $name): bool
+    {
+        return PoffFilesystemPathPolicy::isReservedWorkName($name);
+    }
+
     public static function isUnsafePublicServerFilename(string $name): bool
     {
-        $basename = strtolower(basename(str_replace('\\', '/', trim($name))));
-        if (in_array($basename, ['.htaccess', '.user.ini', 'php.ini'], true)) {
-            return true;
-        }
-
-        if (preg_match('/(?:^|\\.)(?:php[0-9]*|phtml|pht|phar|phps|inc|cgi|pl|fcgi|fpl)(?:\\.|$)/i', $basename) === 1) {
-            return true;
-        }
-
-        $activeContentExtensions = ['html', 'htm', 'xhtml', 'shtml', 'svg', 'svgz', 'mht', 'mhtml', 'xml', 'xsl', 'xslt'];
-        return in_array(strtolower(pathinfo($basename, PATHINFO_EXTENSION)), $activeContentExtensions, true);
+        return PoffFilesystemPathPolicy::isUnsafePublicServerFilename($name);
     }
 
     public static function sourceId(string $url, array $payload): string
@@ -131,6 +128,9 @@ final class PoffRemoteFeedImport
         $preferred = trim($preferred, ". \t\n\r\0\x0B-");
         if ($preferred === '') {
             $extension = trim((string) ($item['extension'] ?? ''), ". \t\n\r\0\x0B");
+            if (!preg_match('/^[a-z0-9._-]+$/iD', $extension)) {
+                $extension = '';
+            }
             $preferred = 'remote-file-' . ($index + 1) . ($extension !== '' ? '.' . $extension : '');
         }
 

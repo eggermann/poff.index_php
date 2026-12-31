@@ -56,6 +56,15 @@ final class PoffRemoteReferenceMoveRecovery
         if ($sourceParent === null || $destinationParent === null) {
             return false;
         }
+        // A local Work may have occupied either side while this move was interrupted.
+        foreach (['source' => $sourceParent, 'destination' => $destinationParent] as $side => $parent) {
+            $relative = $journal[$side . 'Entry']['path'];
+            if (PoffFilesystemPathPolicy::hasSymlinkComponent($parent, $relative)
+                || PoffFilesystemPathPolicy::crossesNodeBoundary($parent, $relative)
+                || file_exists($parent . DIRECTORY_SEPARATOR . $relative)) {
+                return false;
+            }
+        }
         $sourceConfig = PoffConfig::readStoredConfigFile(PoffConfig::configPath($sourceParent));
         $destinationConfig = $journal['sourceParent'] === $journal['destinationParent']
             ? $sourceConfig
@@ -247,6 +256,9 @@ final class PoffRemoteReferenceMoveRecovery
             && is_string($destinationName) && self::validSegment($destinationName)
             && is_string($sourcePath) && self::validRelativePath($sourcePath)
             && is_string($destinationPath) && $destinationPath === $destinationName
+            && PoffFilesystemPathPolicy::allowsWorkMove(
+                $journal['sourceParent'] . '/' . $sourcePath, $journal['destinationParent'], $destinationName, 'remote-reference'
+            )
             && self::isRemoteReference($journal['sourceEntry'])
             && self::isRemoteReference($journal['destinationEntry'])
             && self::sameRemoteIdentity($journal['sourceEntry'], $journal['destinationEntry']);
@@ -301,14 +313,9 @@ final class PoffRemoteReferenceMoveRecovery
     private static function resolveParent(string $root, string $relative): ?string
     {
         $path = $relative === '' ? $root : $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
-        $cursor = $root;
-        if ($relative !== '') {
-            foreach (explode('/', $relative) as $segment) {
-                $cursor .= DIRECTORY_SEPARATOR . $segment;
-                if (is_link($cursor)) {
-                    return null;
-                }
-            }
+        if (PoffFilesystemPathPolicy::hasSymlinkComponent($root, $relative)
+            || PoffFilesystemPathPolicy::crossesNodeBoundary($root, $relative)) {
+            return null;
         }
         $resolved = realpath($path);
         return is_string($resolved) && is_dir($resolved)
@@ -329,7 +336,8 @@ final class PoffRemoteReferenceMoveRecovery
                 return null;
             }
         }
-        if (is_link($directory) || !is_dir($directory) || !is_readable($directory) || !is_executable($directory)
+        if (is_link($directory) || !is_dir($directory) || PoffFilesystemPathPolicy::hasNodeBoundaryMarker($directory)
+            || !is_readable($directory) || !is_executable($directory)
             || ($create && !is_writable($directory))) {
             return null;
         }

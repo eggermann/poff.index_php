@@ -10,4 +10,9 @@ require_once __DIR__ . '/../src/includes/viewer/utils.php';
 
 $rootDir = $argv[1] ?? '';
 $slug = $argv[2] ?? '';
-echo json_encode(cmsResolveSlugRouteInTree($rootDir, '', $slug), JSON_UNESCAPED_SLASHES);
+try {
+    $result = cmsResolveSlugRouteInTree($rootDir, '', $slug, 0, ($argv[3] ?? '') === 'editor');
+} catch (LengthException) {
+    $result = ['limit' => true];
+}
+echo json_encode($result, JSON_UNESCAPED_SLASHES);

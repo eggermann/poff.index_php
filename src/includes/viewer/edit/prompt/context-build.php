@@ -13,11 +13,12 @@ function cmsBuildPromptContext(
     string $layoutPreset = '',
     array $editorDraft = [],
     array $parentPrompt = [],
-    array $folderViewData = []
+    array $folderViewData = [],
+    ?string $nodeRoot = null
 ): array {
     $state = cmsPromptBuildCurrentState($relativePath, $subjectType, $config, $isLayoutTarget, $layoutPreset);
     if ($subjectType === 'folder' && $folderViewData === []) {
-        $fallbackFullPath = rtrim(getcwd() ?: '.', DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $state['normalizedPath']);
+        $fallbackFullPath = rtrim($nodeRoot ?? (getcwd() ?: '.'), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $state['normalizedPath']);
         $configPath = class_exists('PoffConfig') ? PoffConfig::configPath($fallbackFullPath) : '';
         $configBytes = $configPath !== '' && is_file($configPath)
             ? (int) (@filesize($configPath) ?: 0)

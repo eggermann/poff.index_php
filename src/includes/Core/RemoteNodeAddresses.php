@@ -33,10 +33,19 @@ final class PoffRemoteNodeAddresses
         }
     }
 
+    public static function confirmedNodeUrl(array $addresses, array $reference): string
+    {
+        if (($reference['externalNode'] ?? false) !== true || !empty($reference['remoteWorkId'])
+            || !empty($reference['externalWork'])) {
+            return '';
+        }
+        $nodeId = PoffNodeIdentity::normalizeId($reference['remoteNodeId'] ?? null);
+        return $nodeId === '' ? '' : self::normalizeUrl($addresses[$nodeId] ?? '');
+    }
+
     public static function parentLinkUrl(array $addresses, array $reference): string
     {
-        $nodeId = PoffNodeIdentity::normalizeId($reference['remoteNodeId'] ?? null);
-        $confirmed = $nodeId === '' ? '' : self::normalizeUrl($addresses[$nodeId] ?? '');
+        $confirmed = self::confirmedNodeUrl($addresses, $reference);
         return $confirmed !== '' ? $confirmed : self::normalizeUrl($reference['linkUrl'] ?? null);
     }
 
@@ -56,7 +65,25 @@ final class PoffRemoteNodeAddresses
         ], '', '&', PHP_QUERY_RFC3986);
     }
 
-    public static function remember(string $rootDir, string $nodeId, string $url): void
+    /** Empty means this peer has no address. Do not treat read failures as first contact. */
+    public static function addressForUpdate(string $rootDir, string $nodeId): string
+    {
+        return self::storedAddress(self::read($rootDir), $nodeId);
+    }
+
+    private static function storedAddress(array $addresses, string $nodeId): string
+    {
+        if (!array_key_exists($nodeId, $addresses)) {
+            return '';
+        }
+        $current = $addresses[$nodeId];
+        if (!is_string($current) || self::normalizeUrl($current) !== $current || $current === '') {
+            throw new RuntimeException('Invalid stored node address.');
+        }
+        return $current;
+    }
+
+    public static function remember(string $rootDir, string $nodeId, string $url, ?string $expectedAddress = null): void
     {
         $nodeId = PoffNodeIdentity::normalizeId($nodeId);
         $url = self::normalizeUrl($url);
@@ -78,6 +105,11 @@ final class PoffRemoteNodeAddresses
             if (($addresses[$nodeId] ?? null) === $url) {
                 return;
             }
+            // Another confirmation of this same URL is already a success above.
+            // A different value for this peer means our probe is stale.
+            if ($expectedAddress !== null && self::storedAddress($addresses, $nodeId) !== $expectedAddress) {
+                throw new RuntimeException('The node address changed during verification. Check the current address and retry.');
+            }
             $addresses[$nodeId] = $url;
             if (count($addresses) > self::MAX_ADDRESSES) {
                 throw new RuntimeException('Node address list exceeds the safe entry limit.');
@@ -87,6 +119,10 @@ final class PoffRemoteNodeAddresses
                 throw new RuntimeException('Unable to create node address file.');
             }
             try {
+                // tempnam can silently choose the system temporary directory.
+                if (realpath(dirname($temporary)) !== $resolvedRoot) {
+                    throw new RuntimeException('Unable to save node addresses.');
+                }
                 $json = json_encode($addresses, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
                 if (strlen($json) > self::MAX_FILE_BYTES) {
                     throw new RuntimeException('Node address list exceeds the safe read limit.');

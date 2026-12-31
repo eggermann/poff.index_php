@@ -40,11 +40,26 @@ if ($mode === 'cleanup-stage-probe') {
     file_put_contents($nestedFile, 'preserve unsupported nested stage');
     mcpRemoteRemoveTemporaryDirectory($nestedStage);
 
+    $source = $rootDir . '/from';
+    $destination = $rootDir . '/to';
+    mkdir($source . '/.layout', 0700, true);
+    mkdir($destination, 0700);
+    file_put_contents($source . '/note.txt', 'body');
+    file_put_contents($source . '/.layout/style.css', 'body {}');
+    $copied = mcpRemoteCopyImportDirectory($source, $destination)
+        && file_get_contents($destination . '/note.txt') === 'body'
+        && file_get_contents($destination . '/.layout/style.css') === 'body {}';
+    file_put_contents($source . '/.layout/poff.node.json', 'independent');
+    $blocked = $rootDir . '/blocked';
+    mkdir($blocked, 0700);
+
     echo json_encode([
         'wideStageKept' => is_dir($wideStage),
         'wideEntryCount' => iterator_count(new FilesystemIterator($wideStage, FilesystemIterator::SKIP_DOTS)),
         'nestedStageKept' => is_dir($nestedStage),
         'nestedFileKept' => is_file($nestedFile),
+        'fallbackCopy' => $copied,
+        'markedCopyRefused' => !mcpRemoteCopyImportDirectory($source, $blocked) && mcpRemoteImportDirectoryIsEmpty($blocked),
     ]);
     exit(0);
 }
@@ -92,6 +107,12 @@ if ($mode === 'reconnect-fetch-probe') {
     exit(0);
 }
 
+if (PHP_SAPI === 'cli' && in_array($mode, ['reconnect', 'reference-status'], true)
+    && ($argv[5] ?? '') === '--editor-stdin') {
+    putenv('POFF_TEST_AUTH_BYPASS=0');
+    $_SERVER['HTTP_X_POFF_EDITOR_AUTH'] = trim(stream_get_contents(STDIN));
+}
+
 if ($mode === 'reconnect') {
     if (($payload['authenticated'] ?? true) === false) {
         putenv('POFF_TEST_AUTH_BYPASS=0');
@@ -111,7 +132,7 @@ if ($mode === 'reference-status') {
     $mockResponse = is_array($payload['mockResponse'] ?? null) ? $payload['mockResponse'] : [];
     $result = handleRemoteReferenceStatus(
         $rootDir,
-        ['path' => (string) ($payload['path'] ?? '')],
+        $payload,
         (string) ($payload['method'] ?? 'POST'),
         static function (string $url) use (&$requests, $mockResponse): array {
             $requests[] = $url;
@@ -290,6 +311,7 @@ if ($mode === 'import') {
     }
 
     $result = handleImportRemote([
+        ...array_intersect_key($payload, ['destinationWorkId' => true]),
         'rootDir' => $rootDir,
         'path' => $path,
         'url' => (string) ($payload['url'] ?? ''),
@@ -398,8 +420,9 @@ if ($mode === 'presentation') {
             'path' => $path,
             'url' => (string) ($payload['url'] ?? ''),
             'action' => (string) ($payload['action'] ?? 'inspect'),
-            'confirmReplace' => (bool) ($payload['confirmReplace'] ?? false),
-            'trustRemoteScript' => (bool) ($payload['trustRemoteScript'] ?? false),
+            'confirmReplace' => $payload['confirmReplace'] ?? false,
+            'trustRemoteScript' => $payload['trustRemoteScript'] ?? false,
+            ...array_intersect_key($payload, ['reviewRevision' => true]),
         ],
     ]);
     if (!empty($payload['captureRemotePolicy'])) {

@@ -2,6 +2,35 @@
 
 final class PoffConfigBuilder
 {
+    private const MAX_PROMPT_BYTES = 1048576;
+
+    public static function readSharedWorkPrompt(string $path): array
+    {
+        $json = !is_link($path) && is_file($path)
+            ? file_get_contents($path, false, null, 0, self::MAX_PROMPT_BYTES + 1)
+            : false;
+        if (!is_string($json) || strlen($json) > self::MAX_PROMPT_BYTES) {
+            throw new RuntimeException('Cannot read the shared Work prompt within 1 MiB.');
+        }
+
+        $prompt = json_decode($json, true, 32, JSON_THROW_ON_ERROR);
+        if (!is_string($prompt['lead'] ?? null) || trim($prompt['lead']) === '') {
+            throw new RuntimeException('Missing shared Work prompt lead.');
+        }
+        foreach (['lines', 'fileLines', 'folderLines', 'layoutLines'] as $key) {
+            $lines = $prompt[$key] ?? null;
+            if (!is_array($lines) || !$lines || !array_is_list($lines)) {
+                throw new RuntimeException('Missing shared Work prompt section ' . $key);
+            }
+            foreach ($lines as $line) {
+                if (!is_string($line) || trim($line) === '') {
+                    throw new RuntimeException('Invalid shared Work prompt line in ' . $key);
+                }
+            }
+        }
+        return $prompt;
+    }
+
     public static function buildClass(string $classContent, array $traitContents): string
     {
         $classContent = self::stripPhpAndRequires($classContent);

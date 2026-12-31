@@ -12,7 +12,7 @@ use React\Promise\PromiseInterface;
 const MCP_STREAMABLE_TOOL_RESULT_MAX_BYTES = 15728640;
 const MCP_STREAMABLE_REQUEST_MAX_BYTES = 33554432;
 // Keep a whole batch within known response bounds before any operation runs.
-// SSE currently has no aggregate response-byte cap, so it admits one request.
+// An SSE stream can only be closed after its byte limit is crossed. Admit one request.
 const MCP_STREAMABLE_JSON_BATCH_MAX_REQUESTS = 2;
 const MCP_STREAMABLE_SSE_BATCH_MAX_REQUESTS = 1;
 const MCP_STREAMABLE_SSE_MAX_RESPONSE_BYTES = 33554432;
@@ -26,8 +26,10 @@ function mcpStreamableAdmissionMiddleware(int $maximum = MCP_STREAMABLE_CONCURRE
     $active = 0;
     return static function (ServerRequestInterface $request, callable $next) use (&$active, $maximum) {
         if ($active >= $maximum) {
+            // Admission precedes body buffering. Do not reuse a connection with unread request bytes.
             return new Response(503, [
                 'Cache-Control' => 'no-store',
+                'Connection' => 'close',
                 'Retry-After' => '1',
             ], 'MCP request capacity is full.');
         }
@@ -76,7 +78,7 @@ function mcpStreamableBatchLimitMiddleware(?int $maximum = null): callable
 }
 
 /** Count top-level JSON array entries without decoding a duplicate request tree. */
-function mcpStreamableJsonBatchCount(string $body, int $stopAfter = MCP_STREAMABLE_BATCH_MAX_REQUESTS): ?int
+function mcpStreamableJsonBatchCount(string $body, int $stopAfter = MCP_STREAMABLE_JSON_BATCH_MAX_REQUESTS): ?int
 {
     $length = strlen($body);
     $index = strspn($body, " \t\r\n");

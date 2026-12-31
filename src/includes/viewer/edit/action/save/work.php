@@ -9,6 +9,9 @@ function cmsEditSaveApplyWorkFields(array &$config, array $data, string $targetD
             if ($key === 'type') {
                 continue;
             }
+            if ($key === 'capabilities') {
+                $value = PoffConfig::editedCapabilities($work, $value);
+            }
             if ($key === 'templateMap') {
                 $templateMapUpdate = $value;
                 continue;

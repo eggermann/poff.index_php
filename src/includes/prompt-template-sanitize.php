@@ -21,20 +21,18 @@ function cmsNormalizeLayoutPromptTemplate(string $template): string
     }
     $trimmed = cmsNormalizePromptViewerLinkConcatenation($trimmed);
 
-    $requiredPartials = str_contains($trimmed, '{{> works}}') && str_contains($trimmed, '{{> work}}');
+    // Worktype::ensureTemplateIncludesSectionPartial handles a single slot
+    // for both Files and Folders. Appending another main would render the
+    // same Works twice, including duplicate Host forms.
+    if (preg_match('/\{\{\s*>\s*works?\s*\}\}/', $trimmed) === 1) {
+        return $trimmed;
+    }
+
     $mainPattern = '/<main\b[^>]*class\s*=\s*["\'][^"\']*\bpoff-default-layout__main\b[^"\']*["\'][^>]*>.*?<\/main>/is';
     $mainBlock = cmsDefaultLayoutMainBlock();
 
     if (preg_match($mainPattern, $trimmed) === 1) {
-        if ($requiredPartials) {
-            return $trimmed;
-        }
-
         return preg_replace($mainPattern, $mainBlock, $trimmed, 1) ?? $trimmed;
-    }
-
-    if ($requiredPartials) {
-        return $trimmed;
     }
 
     foreach (['</footer>', '</div>'] as $closingTag) {

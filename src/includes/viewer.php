@@ -104,39 +104,7 @@ if (($_GET['ajax'] ?? '') === 'snapshot') {
 if (($_GET['ajax'] ?? '') === 'nav') {
     $baseDir = cmsProjectRootDir();
     $currentRelativePath = isset($_GET['path']) ? trim((string) $_GET['path'], '/\\') : '';
-    $navTarget = cmsResolveViewerNavDirectory($baseDir, $currentRelativePath);
-    if ($navTarget === null) {
-        http_response_code(404);
-        echo 'Path not found.';
-        return;
-    }
-    $currentRelativePath = $navTarget['relativePath'];
-    $currentAbsolutePath = $navTarget['dir'];
-    $currentScript = basename($_SERVER['SCRIPT_NAME']);
-    $outputBufferLevel = ob_get_level();
-    try {
-        $folderPoffConfig = class_exists('PoffConfig')
-            ? PoffConfig::read($currentAbsolutePath, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES)
-            : null;
-        $navMarkup = cmsRenderNavListMarkup([
-            'baseDir' => $baseDir,
-            'currentRelativePath' => $currentRelativePath,
-            'currentAbsolutePath' => $currentAbsolutePath,
-            'currentScript' => $currentScript,
-            'folderPoffConfig' => $folderPoffConfig,
-        ]);
-    } catch (LengthException) {
-        while (ob_get_level() > $outputBufferLevel) {
-            ob_end_clean();
-        }
-        http_response_code(413);
-        header('Content-Type: text/plain; charset=UTF-8');
-        echo 'Folder exceeds the safe tree limits.';
-        return;
-    }
-
-    header('Content-Type: text/html; charset=UTF-8');
-    echo '<ul id="navList" class="nav-list">' . $navMarkup . '</ul>';
+    cmsServeViewerNavigation($baseDir, $currentRelativePath);
     return;
 }
 

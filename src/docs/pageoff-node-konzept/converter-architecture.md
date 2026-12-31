@@ -1,10 +1,16 @@
 # Converter Architecture
 
-Current runtime evidence (30 November 2026): [compiled-runtime-verification.md](compiled-runtime-verification.md) records production/development candidate builds, 72 compiled HTTP checks each and the headed production browser journey. Earlier statements below about missing compiled/browser evidence describe the preceding checkpoint; production/Nginx/native decoder/OS-isolation gates remain.
+Current [runtime evidence](compiled-runtime-verification.md) separates frozen release candidates from later source and disposable browser checks. Earlier statements below describe their own checkpoints.
 
 Audit status: source tree on branch `dev`, checked 29 November 2026. This document records implemented behavior separately from remaining architecture work. Converter IDs, `poff-converter/1`, JSON Node API routes, filesystem packages and the single-file build remain compatibility contracts.
 
 ## Current source authority
+
+A fresh single-file Node can create a Converter Work without a separate template tree. `ConverterStarterAssets` specifies four starter packages and five UI files per package. The builder embeds only those HBS, CSS and JavaScript files for installation. Converter PHP, JSON declarations and credentials remain outside that payload. Each file is limited to 2 MiB. An existing local package takes precedence and must be complete. A missing package falls back to embedded files. A partially present package produces an editor error.
+
+This fallback runs on explicit installation. Browsing and discovery do not create a Converter or grant publishing rights. The text editor starts with network publication disabled. The existing engine, trust and Work identity contracts still apply.
+
+The ordinary PHP entry for installing a visible Converter Work is `Converter::ensureVisibleConverterFolder()`. It acquires the Node mutation lock. The `create-converter` adapter acquires that lock itself, rechecks editor access at the Node root, then calls `ensureVisibleConverterFolderLocked()` to avoid locking twice. The latter requires the caller to hold the lock. It is an internal PHP call, with no separate HTTP route. `tests/converter-composition.test.js` checks the original facade contract plus this exact additional signature and compares source with embedded declarations. Concurrent creation and persisted identity are exercised in `tests/mcp.create.test.js`.
 
 The Architecture Simplification pass is documented in [architecture-simplification.md](architecture-simplification.md), including current call graph, ten facade modules, identity-safe catalogs/editor/templates/results, shared grain operations and operator-reviewed idempotent migration. New installations of the three historical grains are ordinary unpublished local owner Works without hostname/direct-PHP dependencies. Existing explicit legacy configuration and guarded entrypoints remain compatibility boundaries; uninstalled remote templates show setup state. The source/Builder JSON switch now lives once in src/mcp/dispatcher.php; info/context differences remain. Explicit Work identity is never accepted by fixed-name direct endpoints; use signed root JSON execution. Historical checkpoints and budget notes below do not govern current AUTO behavior.
 

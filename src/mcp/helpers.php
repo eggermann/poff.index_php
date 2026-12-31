@@ -692,3 +692,49 @@ function mcpEditorAccessState(string $rootDir, ?string $path = null): array
             : 'Cross-origin request denied.',
     ];
 }
+
+/** Parent-first map of paths to directory flags, or null if the private stage is unsafe. */
+function mcpCopyStageEntries(string $directory, int $maxEntries, int $maxDepth): ?array
+{
+    if (is_link($directory) || !is_dir($directory) || PoffFilesystemPathPolicy::hasNodeBoundaryMarker($directory)) {
+        return null;
+    }
+
+    $paths = [];
+    try {
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST
+        );
+        foreach ($iterator as $entry) {
+            if (count($paths) >= $maxEntries || $iterator->getDepth() > $maxDepth || $entry->isLink()) {
+                return null;
+            }
+            $path = $entry->getPathname();
+            $isDirectory = $entry->isDir();
+            if ($isDirectory ? PoffFilesystemPathPolicy::hasNodeBoundaryMarker($path) : !$entry->isFile()) {
+                return null;
+            }
+            $paths[$path] = $isDirectory;
+        }
+    } catch (Throwable) {
+        return null;
+    }
+    return $paths;
+}
+
+/** Caller validates the private stage name and lock/lease. */
+function mcpRemoveCopyStageDirectory(string $directory, int $maxEntries, int $maxDepth): void
+{
+    $paths = mcpCopyStageEntries($directory, $maxEntries, $maxDepth);
+    if ($paths === null) {
+        return;
+    }
+    // Only mutate after a complete scan. Children must be removed before their parents.
+    foreach (array_reverse($paths, true) as $path => $isDirectory) {
+        if (!($isDirectory ? @rmdir($path) : @unlink($path))) {
+            return;
+        }
+    }
+    @rmdir($directory);
+}

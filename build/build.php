@@ -134,6 +134,12 @@ PHP
         '/includes/worktypes/templates/converter/text-operation.php',
         '/includes/worktypes/templates/converter/image-operation.php',
     ], $stripPhp);
+    $starterAssets = '/includes/Converter/StarterAssets.php';
+    require_once $sourceDir . $starterAssets;
+    $appendSourceParts($buildContent, [$starterAssets], $stripPhp);
+    $appendExportAssignment($buildContent, 'const POFF_CONVERTER_STARTERS',
+        ConverterStarterAssets::bundle($sourceDir . '/includes/worktypes/templates/converter'));
+
     // Add converter registry before edit-mode config references it.
     $appendSourceParts($buildContent, [
         '/includes/Converter/Discovery.php',
@@ -247,7 +253,7 @@ PHP
             $embeddedLayoutAssets[$layoutName] = $layoutAssets;
         }
     }
-    $appendExportAssignment($buildContent, '$__worktypeEmbedded', $embeddedWorktypes, "Worktype::setEmbedded(\$__worktypeEmbedded);");
+    $appendExportAssignment($buildContent, '$__worktypeEmbedded', $embeddedWorktypes, "Worktype::setEmbedded(\$__worktypeEmbedded, true);");
     $appendExportAssignment($buildContent, '$__worktypeTemplates', $embeddedTemplates, "Worktype::setEmbeddedTemplates(\$__worktypeTemplates);");
     $appendExportAssignment($buildContent, '$__worktypeLayoutAssets', $embeddedLayoutAssets, "Worktype::setEmbeddedLayoutAssets(\$__worktypeLayoutAssets);");
     $viewerShellCssAsset = __DIR__ . '/assets/app.css';
@@ -262,6 +268,17 @@ PHP
         '$__embeddedMarkdownPlayground',
         file_get_contents($sourceDir . '/assets/js/markdown-playground.js')
     );
+
+    $appendExportAssignment(
+        $buildContent,
+        '$__embeddedHostPanel',
+        file_get_contents($sourceDir . '/assets/js/host-panel.js')
+    );
+
+    // The editor and JSON API share this source with the JS prompt composer.
+    // Never look for project files above a deployed Node.
+    $appendExportAssignment($buildContent, 'const POFF_SHARED_WORK_PROMPT',
+        PoffConfigBuilder::readSharedWorkPrompt($sourceDir . '/assets/js/edit/prompt/shared-work-prompt.json'));
 
     // Add edit-mode helpers, root detection, prompt/template sanitizers, and PoffConfig model so the built output stays single-file.
     $editModeHelpers = $stripPhp($stripRequires($readSourceFile('/includes/edit-mode.php')));
@@ -314,6 +331,7 @@ PHP
     // Inline viewer helpers so the built output stays single-file (no require_once).
     $viewerSharedParts = [
         '/includes/node-access-policy.php',
+        '/includes/Core/PublicHostPolicy.php',
         '/includes/Core/RemoteNodeAddresses.php',
         '/includes/Core/EnvironmentFile.php',
         '/includes/Core/FilesystemPathPolicy.php',
@@ -328,6 +346,7 @@ PHP
         '/includes/viewer/render/entry.php',
         '/includes/viewer/render/file.php',
         '/includes/viewer/render/folder.php',
+        '/includes/viewer/cache.php',
         '/includes/viewer/render/data.php',
         '/includes/viewer/render/shell.php',
     ];
@@ -377,10 +396,12 @@ PHP
         '/includes/viewer/edit/action/prompt/local.php',
         '/includes/viewer/edit/action/prompt-action.php',
         '/includes/viewer/edit/action/models-action.php',
+        '/includes/Core/RemoteFeedImport.php',
+        '/includes/Core/Host.php',
+        '/includes/viewer/edit/action/host.php',
         '/includes/viewer/edit/action/dispatch.php',
     ];
     $appendSourceParts($buildContent, $viewerEditParts, $stripRequires);
-    $appendPhpBlock($buildContent, "cmsHandleEditAction();");
 
     $mcpParts = [
         '/mcp/helpers.php',
@@ -390,10 +411,10 @@ PHP
         '/mcp/routes/edit-config/apply.php',
         '/mcp/routes/edit-config.php',
         '/mcp/routes/prompt-template.php',
-        '/includes/Core/RemoteFeedImport.php',
         '/mcp/routes/remote-content.php',
         '/mcp/routes/reconnect-node.php',
         '/mcp/routes/remote-presentation.php',
+        '/mcp/routes/remote-reference-status.php',
         '/mcp/routes/converters.php',
         '/mcp/routes/convert.php',
         '/mcp/routes/converter-network.php',
@@ -418,9 +439,22 @@ if (defined('POFF_BASE_DIR') && is_string(POFF_BASE_DIR)) {
 }
 $resolvedBaseDir = $baseDirOverride !== '' ? realpath($baseDirOverride) : false;
 $baseDir = ($resolvedBaseDir !== false && is_dir($resolvedBaseDir)) ? $resolvedBaseDir : (realpath(__DIR__) ?: __DIR__);
+// Pin project helpers to this resolved root before any editor or viewer dispatch.
+if (!defined('POFF_RUNTIME_NODE_ROOT')) {
+    define('POFF_RUNTIME_NODE_ROOT', $baseDir);
+} elseif (POFF_RUNTIME_NODE_ROOT !== $baseDir) {
+    throw new RuntimeException('Conflicting PageOff runtime roots.');
+}
 $currentScript = basename($_SERVER['SCRIPT_NAME']);
+foreach (['path', 'file'] as $queryKey) {
+    if (isset($_GET[$queryKey]) && (!is_string($_GET[$queryKey]) || str_contains($_GET[$queryKey], "\0"))) {
+        http_response_code(400);
+        return;
+    }
+}
+cmsHandleEditAction($baseDir);
 $currentRelativePath = isset($_GET['path']) ? trim($_GET['path'], '/\\') : '';
-$currentAbsolutePath = $baseDir . ($currentRelativePath ? DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $currentRelativePath) : '');
+$currentAbsolutePath = $baseDir . ($currentRelativePath !== '' ? DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $currentRelativePath) : '');
 
 // Directory Traversal Protection
 if (
@@ -433,8 +467,8 @@ if (
 }
 
 // Viewer route for typed rendering
-if (isset($_GET['view']) && (isset($_GET['file']) || array_key_exists('path', $_GET))) {
-    renderViewer($baseDir, $_GET['file'] ?? $_GET['path']);
+if (isset($_GET['view']) && (isset($_GET['file']) || array_key_exists('path', $_GET) || isset($_GET['remoteMountPath']))) {
+    renderViewer($baseDir, $_GET['file'] ?? $_GET['path'] ?? '');
     return;
 }
 
@@ -491,37 +525,52 @@ if ((string) ($_GET['mcp'] ?? '') === '1') {
     }
 }
 
-if (isset($_GET['ajax']) && $_GET['ajax'] === 'nav') {
-    $folderPoffConfig = null;
-    if (is_dir($currentAbsolutePath)) {
-        $folderPoffConfig = class_exists('PoffConfig') ? PoffConfig::ensure($currentAbsolutePath) : null;
+$ajax = $_GET['ajax'] ?? '';
+if ($ajax === 'nav') {
+    cmsServeViewerNavigation($baseDir, $currentRelativePath);
+    return;
+}
+if ($ajax === 'node-identity') {
+    cmsHandleNodeIdentityRoute($baseDir);
+}
+if ($ajax === 'resolve' || $ajax === 'snapshot') {
+    try {
+        if ($ajax === 'snapshot') {
+            cmsHandleSnapshotRoute($baseDir);
+        } else {
+            cmsHandleResolveRoute($baseDir);
+        }
+    } catch (LengthException) {
+        cmsJsonResponse(['resolved' => false, 'error' => 'Folder exceeds the safe tree limits.'], 413);
     }
-    header('Content-Type: text/html; charset=UTF-8');
-    echo '<ul id="navList" class="nav-list">';
-    echo cmsRenderNavListMarkup([
-        'baseDir' => $baseDir,
-        'currentRelativePath' => $currentRelativePath,
-        'currentAbsolutePath' => $currentAbsolutePath,
-        'currentScript' => $currentScript,
-        'folderPoffConfig' => $folderPoffConfig,
-    ]);
-    echo '</ul>';
     return;
 }
 
-// Route mapper for hash-only slugs. Browser hashes are not sent on refresh,
-// so the client asks this endpoint to map #slug back to the filesystem item.
-if (($_GET['ajax'] ?? '') === 'node-identity') {
-    cmsHandleNodeIdentityRoute($baseDir);
+// The initial shell must enforce the same Node boundary as AJAX navigation.
+if (cmsIsHiddenSystemPath($currentRelativePath)
+    || cmsPathHasSymlinkComponent($baseDir, $currentRelativePath)
+    || PoffFilesystemPathPolicy::crossesNodeBoundary($baseDir, $currentRelativePath)) {
+    http_response_code(404);
+    echo 'Path not found.';
+    return;
 }
-if (isset($_GET['ajax']) && $_GET['ajax'] === 'resolve') {
-    cmsHandleResolveRoute($baseDir);
-}
-
-// Read folder config if it exists
 $folderPoffConfig = null;
 if (is_dir($currentAbsolutePath)) {
-    $folderPoffConfig = PoffConfig::ensure($currentAbsolutePath);
+    $navTarget = cmsResolveViewerNavDirectory($baseDir, $currentRelativePath);
+    if ($navTarget === null) {
+        http_response_code(404);
+        echo 'Path not found.';
+        return;
+    }
+    $currentAbsolutePath = $navTarget['dir'];
+    $currentRelativePath = $navTarget['relativePath'];
+    try {
+        $folderPoffConfig = PoffConfig::ensure($currentAbsolutePath);
+    } catch (LengthException) {
+        http_response_code(413);
+        echo 'Folder exceeds the safe tree limits.';
+        return;
+    }
 }
 
 PHP;

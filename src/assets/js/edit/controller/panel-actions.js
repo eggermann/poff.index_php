@@ -119,6 +119,7 @@ function buildRemoteExportRequest(sourceUrl) {
 
 export function createPanelActions({
     getSelection,
+    importDestination,
     getEditTargetPath,
     getContentTargetPath,
     getAddWorkTargetPath,
@@ -275,12 +276,17 @@ export function createPanelActions({
             if (!targetPath || offer?.compatible !== true || !sourceUrl) {
                 throw new Error('Compatible remote work presentation required.');
             }
+            if (offer?.local?.path !== targetPath || typeof offer.reviewRevision !== 'string'
+                || !/^[a-f0-9]{64}$/.test(offer.reviewRevision)) {
+                throw new Error('Check the presentation again for the selected Work.');
+            }
             const result = await requestMcpRoute('remote-work-presentation', {
                 path: targetPath,
                 url: sourceUrl,
                 action: 'copy',
+                reviewRevision: offer.reviewRevision,
                 confirmReplace: offer?.localPresentation?.hasPresentation === true,
-                trustRemoteScript,
+                trustRemoteScript: trustRemoteScript === true,
             });
             if (!result || result.ok === false || result.error) {
                 throw new Error(result?.error || 'Copying complete work presentation failed.');
@@ -667,17 +673,26 @@ export function createPanelActions({
             closeDialog,
         }) => {
             const selection = getSelection();
+            // The last folder in the sidebar need not be this file's parent.
+            if (!importDestination || selection?.path !== importDestination.selectionPath
+                || typeof importDestination.path !== 'string' || typeof importDestination.workId !== 'string') {
+                throw new Error('Import destination unavailable or changed. Reload the Work before importing.');
+            }
             const remoteRequest = buildRemoteExportRequest(sourceUrl);
             const data = await requestMcpRoute('import-remote', {
-                path: getAddWorkTargetPath(selection) || getContentTargetPath(selection),
+                path: importDestination.path,
+                ...(importDestination.workId ? { destinationWorkId: importDestination.workId } : {}),
                 url: remoteRequest.exportUrl,
                 mode: ['copy', 'mount', 'mount-node'].includes(takeoverMode) ? takeoverMode : 'follow',
                 mountPath: takeoverMode === 'mount' ? remoteRequest.mountPath : '',
                 destinationName,
                 createPlayer: takeoverMode === 'copy',
             });
-            if (!data || data.ok === false || data.error) {
+            if (!data || data.allowed === false || data.ok === false || data.error) {
                 throw new Error(data?.error || 'Failed to use the remote Poff work.');
+            }
+            if (getSelection()?.path !== importDestination.selectionPath) {
+                return;
             }
             closeDialog?.();
             const inlineStatus = document.getElementById('editInlineStatus');

@@ -1,7 +1,20 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
+
+test('recovery skips a lease being initialized but blocks an abandoned empty lease', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-upload-init-'));
+  try {
+    const result = execFileSync('php', [
+      path.join(__dirname, 'php_upload_atomic_writer.php'), root, '', 'initializing-lease',
+    ], { cwd: root, encoding: 'utf8' });
+    expect(JSON.parse(result)).toEqual({ active: true, abandoned: false });
+    expect(fs.readdirSync(root).sort()).toEqual(['.poff-upload-abcdef123456', '.poff-upload-abcdef123456.lease']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('concurrent uploads publish complete files and preserve existing permissions', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-upload-atomic-'));
@@ -34,8 +47,8 @@ test('concurrent uploads publish complete files and preserve existing permission
     expect(reads).toBeGreaterThan(0);
     for (const worker of workers) {
       expect(worker.done).toBe(true);
-      expect(worker.process.exitCode).toBe(0);
       expect(worker.stderr()).toBe('');
+      expect(worker.process.exitCode).toBe(0);
       expect(JSON.parse(worker.stdout())).toEqual({ ok: true });
     }
     expect(fs.statSync(path.join(target, 'public.txt')).mode & 0o777).toBe(0o640);

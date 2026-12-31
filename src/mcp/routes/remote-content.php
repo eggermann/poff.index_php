@@ -58,6 +58,8 @@ function mcpRemoteUpdateTargetFolderUnderLock(
             $snapshot,
             $update
         ): array {
+            // A download can outlive a credential or a Folder's ownership.
+            clearstatcache(true);
             $nodeRoot = realpath($rootDir);
             $currentDir = realpath($targetDir);
             $directoryState = is_string($currentDir) ? @stat($currentDir) : false;
@@ -70,6 +72,10 @@ function mcpRemoteUpdateTargetFolderUnderLock(
                 return ['error' => 'Import destination moved or changed before the remote update could be saved.'];
             }
 
+            $relative = $nodeRoot === $currentDir ? '' : PoffConfig::relativePathFromBase($currentDir, $nodeRoot);
+            if (!mcpEditorAccessState($rootDir, $relative)['allowed']) {
+                return mcpRemoteContentError('Import destination access is no longer allowed.', false);
+            }
             $expectedWorkId = trim((string) ($snapshot['workId'] ?? ''));
             if ($expectedWorkId !== '') {
                 try {
@@ -527,35 +533,7 @@ function mcpRemoteRemoveTemporaryDirectory(string $directory): void
         || preg_match('/^\.poff-import-[a-f0-9]{12}$/D', basename($directory)) !== 1) {
         return;
     }
-    $paths = [];
-    try {
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($iterator as $entry) {
-            if (count($paths) >= MCP_REMOTE_IMPORT_STAGE_MAX_ENTRIES
-                || $iterator->getDepth() > MCP_REMOTE_IMPORT_STAGE_MAX_DEPTH
-                || $entry->isLink()
-                || (!$entry->isFile() && !$entry->isDir())) {
-                return;
-            }
-            $paths[] = ['path' => $entry->getPathname(), 'directory' => $entry->isDir()];
-        }
-    } catch (Throwable) {
-        return;
-    }
-
-    foreach ($paths as $entry) {
-        if ($entry['directory']) {
-            if (!@rmdir($entry['path'])) {
-                return;
-            }
-        } elseif (!@unlink($entry['path'])) {
-            return;
-        }
-    }
-    @rmdir($directory);
+    mcpRemoveCopyStageDirectory($directory, MCP_REMOTE_IMPORT_STAGE_MAX_ENTRIES, MCP_REMOTE_IMPORT_STAGE_MAX_DEPTH);
 }
 
 function mcpRemoteImportLeasePath(string $stageDirectory): string
@@ -599,16 +577,52 @@ function mcpRemoteOpenImportLease(string $stageDirectory)
     return $lease;
 }
 
+function mcpRemoteImportLeaseIsCurrent(string $stage, mixed $lease): bool
+{
+    if (!is_resource($lease)) {
+        return false;
+    }
+    $path = mcpRemoteImportLeasePath($stage);
+    clearstatcache(true, $path);
+    $current = @lstat($path);
+    $held = fstat($lease);
+    return is_array($current) && is_array($held) && ($current['mode'] & 0170000) === 0100000
+        && $current['dev'] === $held['dev'] && $current['ino'] === $held['ino'];
+}
+
+function mcpRemoteImportStageMatches(string $stage, mixed $lease, bool $allowMissing = false): bool
+{
+    if (!mcpRemoteImportLeaseIsCurrent($stage, $lease) || !rewind($lease)) {
+        return false;
+    }
+    $contents = stream_get_contents($lease, 513);
+    $record = is_string($contents) && strlen($contents) <= 512 ? json_decode($contents, true) : null;
+    if (($record['schemaVersion'] ?? null) !== 1 || !is_int($record['stageDevice'] ?? null)
+        || !is_int($record['stageInode'] ?? null)) {
+        return false;
+    }
+    clearstatcache(true, $stage);
+    $stat = @lstat($stage);
+    if ($stat === false) {
+        return $allowMissing;
+    }
+    return ($stat['mode'] & 0170000) === 0040000 && $stat['dev'] === $record['stageDevice']
+        && $stat['ino'] === $record['stageInode'] && !PoffFilesystemPathPolicy::hasNodeBoundaryMarker($stage);
+}
+
 function mcpRemoteReleaseImportLease(string $stageDirectory, mixed $lease): void
 {
-    $leasePath = mcpRemoteImportLeasePath($stageDirectory);
-    if (!is_link($leasePath) && is_file($leasePath)) {
-        @unlink($leasePath);
+    if (!is_resource($lease)) {
+        return;
     }
-    if (is_resource($lease)) {
-        @flock($lease, LOCK_UN);
-        fclose($lease);
+    clearstatcache(true, $stageDirectory);
+    // Keep the recovery record when ownership is ambiguous or cleanup was refused.
+    if (!file_exists($stageDirectory) && !is_link($stageDirectory)
+        && mcpRemoteImportLeaseIsCurrent($stageDirectory, $lease)) {
+        @unlink(mcpRemoteImportLeasePath($stageDirectory));
     }
+    @flock($lease, LOCK_UN);
+    fclose($lease);
 }
 
 /** Caller holds the Node mutation lock; active downloads hold a separate lease while outside it. */
@@ -671,40 +685,15 @@ function mcpRemoteRecoverTemporaryImports(string $directory): bool
                 continue;
             }
 
-            rewind($leaseStream);
-            $leaseContents = stream_get_contents($leaseStream, 513);
-            $leaseRecord = is_string($leaseContents) ? json_decode($leaseContents, true) : null;
-            if (!is_array($leaseRecord)
-                || ($leaseRecord['schemaVersion'] ?? null) !== 1
-                || !is_int($leaseRecord['stageDevice'] ?? null)
-                || !is_int($leaseRecord['stageInode'] ?? null)) {
+            if (!mcpRemoteImportStageMatches($stageDirectory, $leaseStream, !$stageExists)) {
                 @flock($leaseStream, LOCK_UN);
                 fclose($leaseStream);
                 return false;
             }
-
             if ($stageExists) {
-                $stageStat = @lstat($stageDirectory);
-                if (!is_array($stageStat)
-                    || (($stageStat['mode'] ?? 0) & 0170000) !== 0040000
-                    || (int) ($stageStat['dev'] ?? -1) !== $leaseRecord['stageDevice']
-                    || (int) ($stageStat['ino'] ?? -1) !== $leaseRecord['stageInode']) {
-                    @flock($leaseStream, LOCK_UN);
-                    fclose($leaseStream);
-                    return false;
-                }
                 mcpRemoteRemoveTemporaryDirectory($stageDirectory);
-                if (file_exists($stageDirectory) || is_link($stageDirectory)) {
-                    @flock($leaseStream, LOCK_UN);
-                    fclose($leaseStream);
-                    return false;
-                }
             }
-            if (!is_link($leasePath) && is_file($leasePath)) {
-                @unlink($leasePath);
-            }
-            @flock($leaseStream, LOCK_UN);
-            fclose($leaseStream);
+            mcpRemoteReleaseImportLease($stageDirectory, $leaseStream);
             if (file_exists($leasePath) || is_link($leasePath)) {
                 return false;
             }
@@ -727,45 +716,28 @@ function mcpRemoteImportDirectoryIsEmpty(string $directory): bool
 
 function mcpRemoteCopyImportDirectory(string $source, string $destination): bool
 {
-    try {
-        foreach (new FilesystemIterator($source, FilesystemIterator::SKIP_DOTS) as $entry) {
-            $sourcePath = $entry->getPathname();
-            $destinationPath = $destination . DIRECTORY_SEPARATOR . $entry->getFilename();
-            if ($entry->isLink()) {
-                return false;
-            }
-            if ($entry->isDir()) {
-                if (!@mkdir($destinationPath, 0755)) {
-                    return false;
-                }
-                if (!mcpRemoteCopyImportDirectory($sourcePath, $destinationPath)) {
-                    return false;
-                }
-                continue;
-            }
-            if (!$entry->isFile()) {
-                return false;
-            }
-            $sourceBytes = @filesize($sourcePath);
-            if (!is_int($sourceBytes) || $sourceBytes < 0 || !@copy($sourcePath, $destinationPath)) {
-                return false;
-            }
-            clearstatcache(true, $sourcePath);
-            clearstatcache(true, $destinationPath);
-            $sourceBytesAfter = @filesize($sourcePath);
-            $destinationBytes = @filesize($destinationPath);
-            if (!is_int($sourceBytesAfter)
-                || !is_int($destinationBytes)
-                || $sourceBytesAfter !== $sourceBytes
-                || $destinationBytes !== $sourceBytes) {
-                @unlink($destinationPath);
-                return false;
-            }
-        }
-    } catch (Throwable) {
+    $entries = mcpCopyStageEntries($source, MCP_REMOTE_IMPORT_STAGE_MAX_ENTRIES, MCP_REMOTE_IMPORT_STAGE_MAX_DEPTH);
+    if ($entries === null) {
         return false;
     }
-
+    foreach ($entries as $sourcePath => $isDirectory) {
+        $destinationPath = $destination . substr($sourcePath, strlen($source));
+        if ($isDirectory) {
+            if (!@mkdir($destinationPath, 0755)) {
+                return false;
+            }
+            continue;
+        }
+        $size = @filesize($sourcePath);
+        if (!is_int($size) || $size < 0 || !@copy($sourcePath, $destinationPath)) {
+            return false;
+        }
+        clearstatcache(true, $sourcePath);
+        clearstatcache(true, $destinationPath);
+        if (@filesize($sourcePath) !== $size || @filesize($destinationPath) !== $size) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -868,42 +840,35 @@ function mcpRemoteCopyExport(
     if ($folderBase === '') {
         $folderBase = 'remote-work';
     }
-    $folderName = $folderBase;
-    $suffix = 2;
-    while (file_exists($targetDir . DIRECTORY_SEPARATOR . $folderName)
-        || is_link($targetDir . DIRECTORY_SEPARATOR . $folderName)) {
-        $folderName = $folderBase . '-' . $suffix;
-        $suffix++;
+    if (PoffRemoteFeedImport::isReservedWorkName($folderBase)) {
+        return mcpRemoteContentError('Reserved import destination name.');
     }
-
-    $temporaryDir = '';
-    $temporaryLease = null;
-    try {
-        $stageState = PoffConfig::withNodeMutationLock($resolvedRoot, static function () use ($resolvedRoot, $targetDir): ?array {
-            $resolvedTargetDir = realpath($targetDir);
-            $rootPrefix = rtrim($resolvedRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-            if (!is_string($resolvedTargetDir)
-                || ($resolvedTargetDir !== $resolvedRoot && !str_starts_with($resolvedTargetDir, $rootPrefix))
-                || !mcpRemoteRecoverTemporaryImports($resolvedRoot)
+    $folderName = $folderBase;
+    $stageState = mcpRemoteUpdateTargetFolderUnderLock(
+        $resolvedRoot,
+        $targetDir,
+        $targetFolderSnapshot,
+        static function (string $resolvedTargetDir) use ($resolvedRoot): array {
+            if (!mcpRemoteRecoverTemporaryImports($resolvedRoot)
                 || ($resolvedTargetDir !== $resolvedRoot && !mcpRemoteRecoverTemporaryImports($resolvedTargetDir))) {
-                return null;
+                return [];
             }
-
             $temporaryDirectory = $resolvedRoot . DIRECTORY_SEPARATOR . '.poff-import-' . bin2hex(random_bytes(6));
             if (!@mkdir($temporaryDirectory, 0700, false)) {
-                return null;
+                return [];
             }
             $lease = mcpRemoteOpenImportLease($temporaryDirectory);
             if (!is_resource($lease)) {
                 @rmdir($temporaryDirectory);
-                return null;
+                return [];
             }
             return ['directory' => $temporaryDirectory, 'lease' => $lease];
-        });
-    } catch (Throwable) {
-        $stageState = null;
+        }
+    );
+    if (isset($stageState['error'])) {
+        return mcpRemoteContentError($stageState['error'], $stageState['allowed'] ?? true);
     }
-    if (!is_array($stageState) || !is_string($stageState['directory'] ?? null) || !is_resource($stageState['lease'] ?? null)) {
+    if (!is_string($stageState['directory'] ?? null) || !is_resource($stageState['lease'] ?? null)) {
         return mcpRemoteContentError('Failed to prepare a recoverable temporary import folder.');
     }
     $temporaryDir = $stageState['directory'];
@@ -946,7 +911,10 @@ function mcpRemoteCopyExport(
             }
 
             $name = mcpRemoteUniqueCopyName($name, $usedNames);
-            if (!mcpRemoteWriteCompleteFile($temporaryDir . DIRECTORY_SEPARATOR . $name, $body)) {
+            $output = $temporaryDir . DIRECTORY_SEPARATOR . $name;
+            if (!mcpRemoteImportStageMatches($temporaryDir, $temporaryLease)
+                || file_exists($output) || is_link($output)
+                || !mcpRemoteWriteCompleteFile($output, $body)) {
                 throw new RuntimeException('Failed to store a copied remote asset.');
             }
             if (is_callable($stageHook)) {
@@ -962,6 +930,9 @@ function mcpRemoteCopyExport(
             ];
         }
 
+        if (!mcpRemoteImportStageMatches($temporaryDir, $temporaryLease)) {
+            throw new RuntimeException('Import stage ownership changed.');
+        }
         $hasVideos = count(array_filter($tree, static fn(array $item): bool => preg_match('/\.(?:mp4|webm|mov|m4v)$/i', (string) $item['name']) === 1)) > 0;
         $workLayout = [
             'mode' => 'poff-layout',
@@ -1013,16 +984,15 @@ function mcpRemoteCopyExport(
                 'copiedAt' => date('c'),
             ],
         ];
-        $writeError = mcpWriteJsonFile($temporaryDir . DIRECTORY_SEPARATOR . 'poff.config.json', $config);
-        if ($writeError !== null) {
-            throw new RuntimeException($writeError);
-        }
-
         $finalize = mcpRemoteUpdateTargetFolderUnderLock(
             $resolvedRoot,
             $targetDir,
             $targetFolderSnapshot,
             static function (string $lockedTargetDir) use (&$folderName, $folderBase, $temporaryDir, &$temporaryLease, &$config, $stageHook): array {
+                if (!mcpRemoteImportStageMatches($temporaryDir, $temporaryLease)
+                    || mcpCopyStageEntries($temporaryDir, MCP_REMOTE_IMPORT_STAGE_MAX_ENTRIES, MCP_REMOTE_IMPORT_STAGE_MAX_DEPTH) === null) {
+                    return ['error' => 'Import stage ownership or contents changed.'];
+                }
                 $suffix = 2;
                 while (file_exists($lockedTargetDir . DIRECTORY_SEPARATOR . $folderName)
                     || is_link($lockedTargetDir . DIRECTORY_SEPARATOR . $folderName)) {
@@ -1061,8 +1031,6 @@ function mcpRemoteCopyExport(
                     || !@rename($localStage, $finalPath)) {
                     mcpRemoteRemoveTemporaryDirectory($localStage);
                     mcpRemoteReleaseImportLease($localStage, $localLease);
-                    mcpRemoteReleaseImportLease($temporaryDir, $temporaryLease);
-                    $temporaryLease = null;
                     return ['error' => 'Failed to finish the local copy.'];
                 }
                 @chmod($finalPath, 0755);
@@ -1103,11 +1071,13 @@ function mcpRemoteCopyExport(
         ];
     } catch (Throwable $error) {
         if ($temporaryDir !== '') {
-            mcpRemoteRemoveTemporaryDirectory($temporaryDir);
+            if (mcpRemoteImportStageMatches($temporaryDir, $temporaryLease)) {
+                mcpRemoteRemoveTemporaryDirectory($temporaryDir);
+            }
             mcpRemoteReleaseImportLease($temporaryDir, $temporaryLease);
             $temporaryLease = null;
         }
-        return mcpRemoteContentError($error->getMessage());
+        return mcpRemoteContentError($error->getMessage(), $finalize['allowed'] ?? true);
     }
 }
 
@@ -1372,6 +1342,15 @@ function handleImportRemote(array $opts): array
             'route' => 'import-remote',
         ], mcpRemoteContentError('Could not verify the import destination folder.'));
     }
+    // A reviewed destination may have been replaced before this request began.
+    // Older callers omit the precondition. All callers still recheck under lock.
+    if (array_key_exists('destinationWorkId', $opts)
+        && (!is_string($opts['destinationWorkId']) || trim($opts['destinationWorkId']) === ''
+            || $opts['destinationWorkId'] !== $targetFolderSnapshot['workId'])) {
+        return array_merge([
+            'route' => 'import-remote',
+        ], mcpRemoteContentError('Import destination moved or changed since review.'));
+    }
 
     $scheme = strtolower((string) (parse_url($url, PHP_URL_SCHEME) ?? ''));
     $host = strtolower((string) (parse_url($url, PHP_URL_HOST) ?? ''));
@@ -1483,7 +1462,7 @@ function handleImportRemote(array $opts): array
             }
         );
         if (($update['error'] ?? null) !== null) {
-            return array_merge(['route' => 'import-remote'], mcpRemoteContentError((string) $update['error']));
+            return array_merge(['route' => 'import-remote'], mcpRemoteContentError((string) $update['error'], $update['allowed'] ?? true));
         }
         return [
             'route' => 'import-remote',
@@ -1555,7 +1534,7 @@ function handleImportRemote(array $opts): array
             }
         );
         if (($update['error'] ?? null) !== null) {
-            return array_merge(['route' => 'import-remote'], mcpRemoteContentError((string) $update['error']));
+            return array_merge(['route' => 'import-remote'], mcpRemoteContentError((string) $update['error'], $update['allowed'] ?? true));
         }
 
         $config = is_array($update['config'] ?? null) ? $update['config'] : [];
@@ -1630,7 +1609,7 @@ function handleImportRemote(array $opts): array
     if (($update['error'] ?? null) !== null) {
         return array_merge([
             'route' => 'import-remote',
-        ], mcpRemoteContentError((string) $update['error']));
+        ], mcpRemoteContentError((string) $update['error'], $update['allowed'] ?? true));
     }
     $config = is_array($update['config'] ?? null) ? $update['config'] : [];
 

@@ -116,6 +116,10 @@ trait WorktypeLayoutTrait
 
     public static function sharedLayoutChoices(string $section): array
     {
+        if (self::$embeddedOnly) {
+            // Node-local choices are collected separately by PoffConfig.
+            return [];
+        }
         $choices = [];
         $layoutBase = __DIR__ . '/../worktypes/templates/layout';
         foreach ((glob($layoutBase . '/*/template.hbs') ?: []) as $path) {
@@ -146,6 +150,9 @@ trait WorktypeLayoutTrait
             return $cache[$cacheKey];
         }
 
+        if (self::$embeddedOnly) {
+            return null;
+        }
         $directory = self::sharedLayoutDirectory($section, $name);
         if ($directory === null) {
             $cache[$cacheKey] = null;
@@ -233,6 +240,19 @@ trait WorktypeLayoutTrait
             return $cache[$cacheKey];
         }
 
+        // In the single file, __DIR__/../worktypes would belong to the parent.
+        // The wrapper already lives in the embedded template map alongside the
+        // Worktype partials. CSS and JS have their own asset map.
+        if (self::$embeddedOnly) {
+            $layoutName = self::canonicalLayoutName($name);
+            if (!in_array($layoutName, [self::defaultLayoutName(), self::filesystemLayoutName()], true)) {
+                return null;
+            }
+            $content = $file === 'template.hbs'
+                ? (self::$embeddedTemplates[$layoutName] ?? null)
+                : (self::$embeddedLayoutAssets[$layoutName][$file] ?? null);
+            return $cache[$cacheKey] = is_string($content) && trim($content) !== '' ? $content : null;
+        }
         $path = self::layoutBundleAssetPath($name, $file);
         if ($path === null || !is_file($path)) {
             $layoutName = self::canonicalLayoutName($name);
@@ -253,6 +273,9 @@ trait WorktypeLayoutTrait
 
     private static function templateEntries(string $extension, ?string $name = null): array
     {
+        if (self::$embeddedOnly) {
+            return [];
+        }
         $base = __DIR__ . '/../worktypes/templates';
         $normalizedExtension = ltrim($extension, '.');
         $entries = [];

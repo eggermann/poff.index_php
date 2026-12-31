@@ -97,16 +97,55 @@ module.exports = {
 }
 
 describe('sidebar selection scroll', () => {
+  test('Reconnect explains its Node scope and preserves the open Work and unsaved editor', async () => {
+    const create = loadSidebarController();
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const button = {
+      dataset: { nodeId },
+      closest(selector) { return selector === '[data-nav-action="reconnect-node"]' ? this : null; },
+    };
+    const navList = { addEventListener(type, handler) { if (type === 'click') this.handler = handler; } };
+    const navigateToPath = jest.fn();
+    let selection = { path: 'archive/Exhibit.webp', previewIsFile: true };
+    create({ navList, navigateToPath, getCurrentSelection: () => selection }).bindNavClick();
+    const click = () => navList.handler({ target: button, preventDefault() {}, stopPropagation() {} });
+    const url = 'https://relocated.example/';
+    create.__windowMock.prompt.mockReturnValue(' ' + url + ' ');
+    create.__requestMcpRouteMock.mockResolvedValue({ ok: true });
+    await click();
+    const message = create.__windowMock.prompt.mock.calls[0][0];
+    expect(message).toContain(nodeId);
+    expect(message).toContain('all local references');
+    expect(create.__requestMcpRouteMock).toHaveBeenCalledWith('reconnect-node', { nodeId, url });
+    expect(navigateToPath).toHaveBeenCalledWith(selection.path, {
+      isFile: true, forceRefresh: true, updateHash: false, skipEditInit: true,
+    });
+    expect(button.disabled).toBe(false);
+
+    let finish;
+    create.__requestMcpRouteMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const pending = click();
+    expect(button.disabled).toBe(true);
+    selection = { path: 'other/story.md', previewIsFile: true };
+    finish({ ok: true });
+    await pending;
+    expect(navigateToPath).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(false);
+  });
+
   test('checks remote reference status only after explicit navigation action', async () => {
     const createSidebarController = loadSidebarController();
     const requestMcpRouteMock = createSidebarController.__requestMcpRouteMock;
     requestMcpRouteMock.mockResolvedValue({ ok: true, status: 'available', label: 'Available' });
+    const reference = { nodeId: 'poff_node_0123456789abcdef0123456789abcdef', workId: 'poff_album' };
+    const link = createNavLink({ 'data-reference-node': reference.nodeId, 'data-reference-work': reference.workId });
     const label = { textContent: 'Check' };
     const attributes = {};
     const action = {
       dataset: { navPath: 'remote-album' },
       disabled: false,
       closest(selector) {
+        if (selector === 'li') return { querySelector: () => link };
         return selector === '[data-nav-action="check-reference"]' ? this : null;
       },
       querySelector: jest.fn(() => label),
@@ -117,13 +156,16 @@ describe('sidebar selection scroll', () => {
 
     controller.bindNavClick();
     await navList.handler({ target: action, preventDefault: jest.fn(), stopPropagation: jest.fn() });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(requestMcpRouteMock).toHaveBeenCalledWith('remote-reference-status', { path: 'remote-album' });
+    expect(requestMcpRouteMock).toHaveBeenCalledWith('remote-reference-status', { path: 'remote-album', reference });
     expect(label.textContent).toBe('Available');
     expect(action.dataset.status).toBe('available');
     expect(attributes.title).toContain('Available');
+    expect(action.disabled).toBe(false);
+    requestMcpRouteMock.mockResolvedValueOnce({ ok: false, staleTarget: true, error: 'Reload before checking.' });
+    await navList.handler({ target: action, preventDefault() {}, stopPropagation() {} });
+    expect(action.dataset.status).toBe('unknown');
+    expect(attributes['aria-label']).toBe('Reload before checking.');
+    expect(label.textContent).toBe('Changed');
     expect(action.disabled).toBe(false);
   });
 
@@ -436,7 +478,11 @@ describe('sidebar selection scroll', () => {
     windowMock.prompt.mockReturnValueOnce('collection').mockReturnValueOnce('Pinned album');
     requestEditConfigMock.mockResolvedValue({ allowed: true, moved: [{ to: 'collection/Pinned album' }] });
 
-    const targetLink = createNavLink({ 'data-path': 'Shared Node/galleries/2024' });
+    const targetLink = createNavLink({
+      'data-path': 'Shared Node/galleries/2024',
+      'data-reference-node': 'poff_node_' + 'c'.repeat(32),
+      'data-reference-work': 'poff_gallery',
+    });
     targetLink.querySelector = () => ({ textContent: 'Shared Gallery' });
     const row = { querySelector: () => targetLink };
     const moveButton = {
@@ -462,6 +508,7 @@ describe('sidebar selection scroll', () => {
       path: 'Shared Node/galleries/2024',
       destination: 'collection',
       name: 'Pinned album',
+      reference: { nodeId: 'poff_node_' + 'c'.repeat(32), workId: 'poff_gallery' },
     });
   });
 

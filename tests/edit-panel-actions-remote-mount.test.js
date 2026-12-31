@@ -15,7 +15,7 @@ function loadPanelActions(overrides = {}) {
     requestEditAuth() {},
     requestEditReset: overrides.requestEditReset || (async () => ({})),
     requestEditUpload() {},
-    requestMcpRoute() {},
+    requestMcpRoute: overrides.requestMcpRoute || (() => {}),
     buildConverterSaveAs() {},
     resolveConverterPayloadProvider() {},
     readMediaConfigFromElements() {},
@@ -28,6 +28,57 @@ function loadPanelActions(overrides = {}) {
   vm.runInContext(`${source}\nmodule.exports = { buildRemoteExportRequest, createPanelActions, formatUploadOutcome };`, context);
   return module.exports;
 }
+
+test.each([
+  ['gallery', 'gallery', 'follow'],
+  ['gallery/photo.jpg', 'gallery', 'mount'],
+  ['gallery/photo.jpg/.layout', 'gallery', 'copy'],
+  ['gallery/.layout', 'gallery', 'mount-node'],
+  ['photo.jpg', '', 'mount'],
+  ['', '', 'mount-node'],
+])('Add Work uses the reviewed destination for %s (%s, %s)', async (selectionPath, folder, mode) => {
+  const requestMcpRoute = jest.fn(async () => ({ allowed: true, saved: true }));
+  const { createPanelActions } = loadPanelActions({ requestMcpRoute });
+  let active = selectionPath;
+  const actions = createPanelActions({
+    importDestination: { selectionPath, path: folder, workId: 'folder-id' },
+    getSelection: () => ({ path: active }),
+    getEditConfig: () => ({ id: 'unrelated-subject' }),
+    getFolderConfig: () => ({ id: 'previous-folder' }),
+    getContentTargetPath: () => 'previous-folder',
+    getAddWorkTargetPath: () => 'previous-folder',
+    refreshCurrentEditState: async () => {},
+  });
+  const input = { sourceUrl: 'https://publisher.example/?view=1&file=cover.jpg', takeoverMode: mode };
+  await actions.onImportRemote(input);
+  expect(requestMcpRoute).toHaveBeenCalledWith('import-remote', expect.objectContaining({
+    mode, path: folder, destinationWorkId: 'folder-id',
+  }));
+  active = 'other';
+  await expect(actions.onImportRemote(input)).rejects.toThrow(/destination/i);
+  expect(requestMcpRoute).toHaveBeenCalledTimes(1);
+});
+
+test('Add Work keeps a fresh parent path and ignores a late copy response after navigation', async () => {
+  let active = 'fresh/note.txt';
+  const requestMcpRoute = jest.fn(async () => {
+    active = 'other';
+    return { allowed: true, saved: true, destinationPath: 'fresh/copy' };
+  });
+  const refresh = jest.fn();
+  const window = { location: { hash: '#/other' }, dispatchEvent: jest.fn() };
+  const { createPanelActions } = loadPanelActions({ requestMcpRoute, window });
+  const actions = createPanelActions({
+    getSelection: () => ({ path: active }),
+    importDestination: { selectionPath: active, path: 'fresh', workId: '' },
+    refreshCurrentEditState: refresh,
+  });
+  await actions.onImportRemote({ sourceUrl: 'https://publisher.example/', takeoverMode: 'copy' });
+  expect(requestMcpRoute.mock.calls[0][1].path).toBe('fresh');
+  expect(requestMcpRoute.mock.calls[0][1]).not.toHaveProperty('destinationWorkId');
+  expect(refresh).not.toHaveBeenCalled();
+  expect(window.location.hash).toBe('#/other');
+});
 
 test('remote Folder Work URLs select the same path as the export root', () => {
   const { buildRemoteExportRequest } = loadPanelActions();

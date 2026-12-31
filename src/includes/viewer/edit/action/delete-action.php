@@ -12,7 +12,8 @@ function cmsHandleEditDeleteAction(array $ctx): void
         $operation = PoffConfig::withNodeMutationLock(
             (string) $ctx['rootDir'],
             static function () use ($ctx, $snapshotContext, $unmountOnly, $isPhysicalTarget): array {
-                if (!$unmountOnly && $isPhysicalTarget && !cmsEditSaveTargetMatchesSnapshot($snapshotContext)) {
+                if (($unmountOnly && !cmsEditReferenceMatchesSnapshot($ctx))
+                    || (!$unmountOnly && $isPhysicalTarget && !cmsEditSaveTargetMatchesSnapshot($snapshotContext))) {
                     return ['staleTarget' => true];
                 }
 

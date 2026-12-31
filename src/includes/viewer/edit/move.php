@@ -22,14 +22,7 @@ function cmsMovePathIsInsideRoot(string $rootDir, string $path): bool
 
 function cmsMovePathHasSymlink(string $rootDir, string $relativePath): bool
 {
-    $cursor = rtrim($rootDir, DIRECTORY_SEPARATOR);
-    foreach (array_filter(explode('/', str_replace('\\', '/', trim($relativePath, "/\\")))) as $part) {
-        $cursor .= DIRECTORY_SEPARATOR . $part;
-        if (is_link($cursor)) {
-            return true;
-        }
-    }
-    return false;
+    return PoffFilesystemPathPolicy::hasSymlinkComponent($rootDir, $relativePath);
 }
 
 function cmsMoveWriteConfig(string $path, array $config): bool
@@ -123,12 +116,19 @@ function cmsMoveApplyTreeMetadata(string $destinationParent, string $newName, st
     return ($update['error'] ?? null) === null;
 }
 
-function cmsMoveTarget(string $rootDir, string $relativePath, string $destinationDirectory, string $newName = ''): array
-{
+function cmsMoveTarget(
+    string $rootDir,
+    string $relativePath,
+    string $destinationDirectory,
+    string $newName = '',
+    ?callable $stillCurrent = null
+): array {
     try {
         return PoffConfig::withNodeMutationLock(
             $rootDir,
-            static fn(): array => cmsMoveTargetUnlocked($rootDir, $relativePath, $destinationDirectory, $newName)
+            static fn(): array => $stillCurrent !== null && !$stillCurrent()
+                ? ['staleTarget' => true, 'errors' => ['Work changed before Move. Reload before continuing.']]
+                : cmsMoveTargetUnlocked($rootDir, $relativePath, $destinationDirectory, $newName)
         );
     } catch (RuntimeException $error) {
         $message = $error->getMessage();
@@ -158,9 +158,17 @@ function cmsMoveTargetUnlocked(string $rootDir, string $relativePath, string $de
     }
 
     $source = cmsResolvePhysicalTarget($root, $sourceRelative);
+    if (!PoffFilesystemPathPolicy::allowsWorkMove(
+        $sourceRelative, $destinationDirectory, $newName, $source['type'] ?? 'remote-reference'
+    )) {
+        return ['errors' => ['Move path or name is reserved or unsafe.']];
+    }
     $destination = cmsResolvePhysicalTarget($root, trim($destinationDirectory, "/\\"));
     if (!is_array($destination) || ($destination['type'] ?? '') !== 'folder') {
         return ['errors' => ['Move source or destination folder is invalid.']];
+    }
+    if (!cmsEditModeAllowedForDirectory($destination['dir'], $root)) {
+        return ['errors' => ['Edit mode is disabled in the destination folder.']];
     }
     if (!is_array($source)) {
         return cmsMoveRemoteTreeReference($root, $sourceRelative, (string) $destination['dir'], $newName);
@@ -186,6 +194,17 @@ function cmsMoveTargetUnlocked(string $rootDir, string $relativePath, string $de
         return ['errors' => ['A folder containing an independently owned Node cannot be moved.']];
     }
     $sourceName = basename($sourcePath);
+    if ($type === 'file') {
+        $layout = PoffConfig::fileLayoutDir($sourceParent, $sourceName);
+        if (is_link(dirname($layout)) || is_link($layout) || is_link($destinationParentReal . DIRECTORY_SEPARATOR . '.works')) {
+            return ['errors' => ['Move does not follow symbolic links in Work metadata.']];
+        }
+        if (PoffFilesystemPathPolicy::crossesNodeBoundary($root, cmsMoveRelativePath($root, $layout))
+            || PoffFilesystemPathPolicy::hasNodeBoundaryMarker($destinationParentReal . DIRECTORY_SEPARATOR . '.works')
+            || (is_dir($layout) && PoffFilesystemPathPolicy::containsNodeBoundaryBelow($layout))) {
+            return ['errors' => ['Move cannot carry or enter an independent Node in Work metadata.']];
+        }
+    }
     $sourceParentConfigBefore = PoffConfig::ensure($sourceParent);
     $destinationParentConfigBefore = $sourceParent === (string) ($destination['dir'] ?? '')
         ? $sourceParentConfigBefore
@@ -198,8 +217,11 @@ function cmsMoveTargetUnlocked(string $rootDir, string $relativePath, string $de
         }
     }
     $newName = trim($newName) === '' ? $sourceName : trim($newName);
-    if ($newName === '' || $newName === '.' || $newName === '..' || str_contains($newName, '/') || str_contains($newName, '\\') || str_contains($newName, "\0")) {
-        return ['errors' => ['Move name must be a single path segment.']];
+    foreach ($destinationParentConfigBefore['tree'] ?? [] as $entry) {
+        if (is_array($entry) && (($entry['name'] ?? '') === $newName
+            || cmsNormalizeRelativeViewerPath((string) ($entry['path'] ?? '')) === $newName)) {
+            return ['errors' => ['Move destination already exists.']];
+        }
     }
 
     $destinationPath = rtrim((string) ($destination['dir'] ?? ''), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $newName;
@@ -263,7 +285,7 @@ function cmsMoveTargetUnlocked(string $rootDir, string $relativePath, string $de
             $finalWorkConfig['slug'] = PoffConfig::slugify($newName);
         }
     } else {
-        $newDefaults = PoffConfig::defaultFileConfig((string) $destination['dir'], $newName);
+        $newDefaults = PoffConfig::defaultFileConfig($sourceParent, $sourceName, $newName);
         $finalWorkConfig['name'] = $newName;
         if ((string) ($finalWorkConfig['slug'] ?? '') === PoffConfig::slugify($sourceName)) {
             $finalWorkConfig['slug'] = PoffConfig::slugify($newName);
@@ -491,8 +513,8 @@ function cmsMoveRemoteTreeReference(string $rootDir, string $relativePath, strin
     }
 
     $destinationTree = is_array($destinationParentConfig['tree'] ?? null) ? $destinationParentConfig['tree'] : [];
-    $destinationRelativePath = trim(cmsMoveRelativePath($rootDir, $destinationDir) . '/' . $newName, '/');
-    if (cmsResolvePhysicalTarget($rootDir, $destinationRelativePath) !== null) {
+    $physicalDestination = $destinationDir . DIRECTORY_SEPARATOR . $newName;
+    if (file_exists($physicalDestination) || is_link($physicalDestination)) {
         return ['errors' => ['Move destination already exists.']];
     }
     foreach ($destinationTree as $entry) {

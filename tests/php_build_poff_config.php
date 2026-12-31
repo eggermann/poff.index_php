@@ -10,6 +10,18 @@ if ($sourceDir === false) {
     throw new RuntimeException('Unable to resolve source directory.');
 }
 
+if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === '--shared-prompt') {
+    try {
+        $embedded = PoffConfigBuilder::readSharedWorkPrompt($argv[2]);
+        require_once $sourceDir . '/includes/PoffConfig.php';
+        echo json_encode(['embedded' => $embedded, 'source' => cmsPromptSharedWorkPromptData()], JSON_THROW_ON_ERROR);
+    } catch (JsonException | RuntimeException $error) {
+        fwrite(STDERR, $error->getMessage());
+        exit(1);
+    }
+    exit;
+}
+
 $classContent = ComponentReader::readComponentFile($sourceDir . '/includes/PoffConfig.php');
 $traitContents = [
     ComponentReader::readComponentFile($sourceDir . '/includes/PoffConfig/layout-helpers.php'),

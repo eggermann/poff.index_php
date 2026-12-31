@@ -2,6 +2,11 @@
 
 function cmsProjectRootDir(?string $hint = null): string
 {
+    // Only development source and CLI tools discover a checkout by walking upward.
+    if (defined('POFF_RUNTIME_NODE_ROOT')) {
+        return POFF_RUNTIME_NODE_ROOT;
+    }
+
     $candidates = [];
     foreach ([$hint, getcwd() ?: null, __DIR__] as $candidate) {
         if (!is_string($candidate) || trim($candidate) === '') {

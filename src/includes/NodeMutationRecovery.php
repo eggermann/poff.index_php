@@ -105,6 +105,10 @@ final class PoffNodeMutationRecovery
             if (($destinationExists && !$destinationMatches) || $sourceMatches === $destinationMatches) {
                 return false;
             }
+            $current = $sourceMatches ? $source : $destination;
+            if (is_dir($current) && PoffFilesystemPathPolicy::containsNodeBoundaryBelow($current)) {
+                return false;
+            }
             if ($sourceMatches) {
                 $recoveryMoves[] = [$source, $destination];
             }
@@ -199,6 +203,11 @@ final class PoffNodeMutationRecovery
         }
         $sourceWorkPath = self::joinRelative($journal['sourceParent'], $journal['sourceName']);
         $destinationWorkPath = self::joinRelative($journal['destinationParent'], $journal['destinationName']);
+        if (!PoffFilesystemPathPolicy::allowsWorkMove(
+            $sourceWorkPath, $journal['destinationParent'], $journal['destinationName'], $journal['type']
+        )) {
+            return false;
+        }
         $expectedConfigPath = $journal['type'] === 'folder'
             ? $destinationWorkPath . '/poff.config.json'
             : self::joinRelative($journal['destinationParent'], '.works/' . $journal['destinationName'] . '.config.json');
@@ -289,15 +298,11 @@ final class PoffNodeMutationRecovery
         if (!self::validRelativePath($relative)) {
             return null;
         }
-        $path = $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
-        $cursor = $root;
-        foreach (explode('/', $relative) as $segment) {
-            $cursor .= DIRECTORY_SEPARATOR . $segment;
-            if (is_link($cursor)) {
-                return null;
-            }
+        if (PoffFilesystemPathPolicy::hasSymlinkComponent($root, $relative)
+            || PoffFilesystemPathPolicy::crossesNodeBoundary($root, $relative)) {
+            return null;
         }
-        return $path;
+        return $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
     }
 
     private static function reconcileParentTree(
@@ -362,7 +367,7 @@ final class PoffNodeMutationRecovery
                 return null;
             }
         }
-        if (is_link($directory) || !is_dir($directory)) {
+        if (is_link($directory) || !is_dir($directory) || PoffFilesystemPathPolicy::hasNodeBoundaryMarker($directory)) {
             return null;
         }
         if (!is_readable($directory) || !is_executable($directory)

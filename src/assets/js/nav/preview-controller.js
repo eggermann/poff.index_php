@@ -1,3 +1,4 @@
+import { bindHostPanel } from '../host-panel.js';
 import { getSelectionFromPath, inferFilePath } from '../core/selection.js';
 import {
     normalizeCmsRelativePath,
@@ -530,6 +531,10 @@ export function createPreviewController({
                     : '<div class="viewer-error">Preview unavailable.</div>'
             );
             previewContainer.innerHTML = `${previewStyles}${fallbackMarkup}`;
+            if (!isExternalPreviewUrl(responseUrl)) {
+                const panel = previewContainer.querySelector?.('[data-host-panel]');
+                if (panel) bindHostPanel(panel);
+            }
             executePreviewScripts(previewContainer, previewScripts);
             syncPreviewDisabledState(previewDisabled);
             bindPreviewNavigation();

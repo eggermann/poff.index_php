@@ -36,10 +36,19 @@ try {
     $current = PoffConfig::readStoredConfigFile($configPath);
     $dryRun = ['workId' => $current['id'], 'capability' => $candidate];
     $dryRunUnchanged = file_get_contents($configPath) === $before;
-    $apply = static function (array $config) use ($candidate): array {
-        $config['work']['capabilities']['converter'] = $candidate;
-        return ['config' => $config, 'error' => null];
+    $prior = $current['work']['capabilities']['converter'] ?? null;
+    $change = static function (?array $expected, array $replacement) use ($dryRun): Closure {
+        return static function (array $resolved, ?array $stored) use ($dryRun, $expected, $replacement): array {
+            if (($stored['id'] ?? null) !== $dryRun['workId']
+                || ($stored['work']['capabilities']['converter'] ?? null) !== $expected) {
+                return ['config' => $resolved, 'error' => 'Review required'];
+            }
+            // Work on the locked stored fields. Resolved templates belong to the viewer.
+            $stored['work']['capabilities']['converter'] = $replacement;
+            return ['config' => $stored, 'error' => null];
+        };
     };
+    $apply = $change($prior, $candidate);
     $first = PoffConfig::updateFolderConfig($folder, $apply);
     $after = file_get_contents($configPath);
     $stored = PoffConfig::readStoredConfigFile($configPath);
@@ -47,6 +56,29 @@ try {
         ? ['config' => $stored, 'error' => null]
         : PoffConfig::updateFolderConfig($folder, $apply);
     $definition = Converter::definitionFromFolder($root, 'tools/old-text');
+    $sameBytes = file_get_contents($configPath) === $after;
+    // The legacy descriptor advertises publish=true. Explicitly keep publication off on return.
+    $rollbackFields = ['network' => ['publish' => false]];
+    $rollback = $change($candidate, $rollbackFields);
+    $edited = $candidate;
+    $edited['name'] = 'Another operator edit';
+    PoffConfig::updateFolderConfig($folder, $change($candidate, $edited));
+    $changed = file_get_contents($configPath);
+    $staleApply = PoffConfig::updateFolderConfig($folder, $apply);
+    $staleRollback = PoffConfig::updateFolderConfig($folder, $rollback);
+    $conflictsPreserved = $changed !== $after && file_get_contents($configPath) === $changed
+        && $staleApply['error'] === 'Review required' && $staleRollback['error'] === 'Review required';
+
+    // After explicit review, repeat the migration and make an unrelated edit before rollback.
+    PoffConfig::updateFolderConfig($folder, $change($edited, $candidate));
+    PoffConfig::updateFolderConfig($folder, static function (array $resolved, array $stored): array {
+        $stored['title'] = 'New title';
+        return ['config' => $stored];
+    });
+    $expected = PoffConfig::readStoredConfigFile($configPath);
+    $expected['work']['capabilities']['converter'] = $rollbackFields;
+    $restored = PoffConfig::updateFolderConfig($folder, $rollback);
+    $legacy = Converter::definitionFromFolder($root, 'tools/old-text');
     echo json_encode([
         'dryRunNoWrites' => $dryRunUnchanged,
         'errors' => [$first['error'], $second['error']],
@@ -54,7 +86,12 @@ try {
         'legacyId' => $definition['id'],
         'engine' => $definition['engine'],
         'published' => $definition['network']['publish'],
-        'idempotentBytes' => file_get_contents($configPath) === $after,
+        'idempotentBytes' => $sameBytes,
+        'staleChangesRejected' => $conflictsPreserved,
+        'rollbackPreservesLaterEdits' => $restored['error'] === null && $expected['title'] === 'New title'
+            && $expected['id'] === $dryRun['workId'] && PoffConfig::readStoredConfigFile($configPath) === $expected,
+        'restoredEngine' => $legacy['engine'],
+        'restoredPublished' => $legacy['network']['publish'],
         'customRetained' => $second['config']['custom'] === ['keep' => true],
         'titleRetained' => $second['config']['title'] === 'Existing title',
         'layoutRetained' => file_get_contents($folder . '/.layout/style.css') === '/* retain existing layout */',

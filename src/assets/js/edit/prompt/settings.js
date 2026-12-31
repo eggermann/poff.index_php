@@ -86,9 +86,8 @@ export function bindPromptSettings({
                 options.push({ value, label: value });
             }
         }
-        modelSelectEl.innerHTML = options
-            .map(({ value, label }) => `<option value="${value}">${label}</option>`)
-            .join('');
+        // Model IDs and provider error messages are text, including quotes and markup.
+        modelSelectEl.replaceChildren(...options.map(({ value, label }) => new Option(label, value)));
         syncModelField(resolvedValue || currentValue);
     };
 
@@ -101,7 +100,7 @@ export function bindPromptSettings({
         const requestId = ++promptModelsRequestId;
         const currentValue = modelEl ? modelEl.value.trim() : '';
         const provider = providerEl?.value || 'local';
-        const apiKeyValue = apiKeyEl ? apiKeyEl.value.trim() : '';
+        const apiKeyValue = provider !== 'local' && apiKeyEl ? apiKeyEl.value.trim() : '';
         if (provider === 'openai' && apiKeyValue === '') {
             setPromptModelOptions(provider, openAiFallbackModels, currentValue, 'OpenAI models');
             persistSettings();
@@ -117,11 +116,11 @@ export function bindPromptSettings({
             : provider === 'gemini'
                 ? 'Loading Gemini models...'
                 : 'Loading local models...';
-        modelSelectEl.innerHTML = `<option value="${currentValue || ''}">${waitingLabel}</option>`;
+        modelSelectEl.replaceChildren(new Option(waitingLabel, currentValue));
         modelSelectEl.value = currentValue || '';
         const result = await requestPromptModels({
             provider,
-            endpoint: endpointEl ? endpointEl.value.trim() : '',
+            endpoint: provider === 'local' && endpointEl ? endpointEl.value.trim() : '',
             apiKey: apiKeyValue,
         });
         if (requestId !== promptModelsRequestId) {
@@ -242,7 +241,11 @@ export function bindPromptSettings({
     };
 
     if (providerEl) {
-        providerEl.addEventListener('change', () => updateProviderUi({ resetModel: false }));
+        providerEl.addEventListener('change', () => {
+            if (apiKeyEl) apiKeyEl.value = loadPromptSettings(providerEl.value).apiKey;
+            syncModelField(getDefaultModelForProvider(providerEl.value));
+            updateProviderUi();
+        });
     }
     if (modelEl) {
         modelEl.addEventListener('input', persistSettings);
@@ -262,8 +265,8 @@ export function bindPromptSettings({
         });
     }
     if (apiKeyEl) {
-        apiKeyEl.addEventListener('input', () => {
-            persistSettings();
+        apiKeyEl.addEventListener('input', persistSettings);
+        apiKeyEl.addEventListener('change', () => {
             if (providerEl?.value === 'openai' || providerEl?.value === 'gemini') {
                 void refreshPromptModelOptions();
             }
@@ -294,7 +297,7 @@ export function bindPromptSettings({
                 systemPrompt: currentDefaultSystemPrompt(),
             };
             applySettingsToUi(nextSettings);
-            savePromptSettings(nextSettings);
+            savePromptSettings(nextSettings, { reset: true });
             if (typeof onRenderContext === 'function') {
                 onRenderContext();
             }

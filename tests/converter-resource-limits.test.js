@@ -60,3 +60,25 @@ test('ImageMagick CLI receives the bounded sequence limit', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Opt in with a matching PHP CLI and extension. Never change the installed php.ini or server.
+const nativePhp = process.env.POFF_TEST_IMAGICK_PHP;
+(nativePhp ? test : test.skip)('native Imagick restores resource limits on success and failure', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-native-imagick-'));
+  try {
+    const extension = process.env.POFF_TEST_IMAGICK_EXTENSION || 'imagick';
+    const result = spawnSync(nativePhp, ['-n', '-d', 'extension=' + extension, path.join(__dirname, 'php_native_imagick.php')], {
+      cwd: root, timeout: 10000, encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, MAGICK_TEMPORARY_PATH: root },
+    });
+    if (result.status !== 0) throw new Error(result.stderr || result.stdout || String(result.error));
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual({
+      converted: true, restored: true, missingRejected: true, restoredOnFailure: true,
+      stricterCeiling: true, convertedAgain: true, restrictedRestored: true, temporaryRegistryUnchanged: true,
+    });
+    expect(fs.readdirSync(root)).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

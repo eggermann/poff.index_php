@@ -44,7 +44,11 @@ export function buildTemplateHistorySnapshot({
     nextWork = null,
     isLayoutTarget = false,
 } = {}) {
-    const template = trimHistoryText(templateText, isLayoutTarget ? 1000 : 800);
+    // Code is restored in the editor. Collapsing whitespace can turn a line
+    // comment into a comment covering the rest of a script.
+    const original = String(templateText ?? '').trim();
+    const limit = isLayoutTarget ? 1000 : 800;
+    const template = original.length <= limit ? original : original.slice(0, limit - 3) + '...';
     if (!template) {
         return null;
     }
@@ -52,15 +56,15 @@ export function buildTemplateHistorySnapshot({
     const snapshot = {
         targetType: isLayoutTarget ? 'layout' : 'partial',
         template,
-        templateLength: String(templateText || '').trim().length,
+        templateLength: original.length,
     };
 
     if (typeof nextCss === 'string' && nextCss.trim() !== '') {
-        snapshot.css = trimHistoryText(nextCss, 400);
+        if (nextCss.length <= 400) snapshot.css = nextCss;
         snapshot.cssLength = nextCss.length;
     }
     if (typeof nextJs === 'string' && nextJs.trim() !== '') {
-        snapshot.js = trimHistoryText(nextJs, 320);
+        if (nextJs.length <= 320) snapshot.js = nextJs;
         snapshot.jsLength = nextJs.length;
     }
     if (typeof nextTitle === 'string' && nextTitle.trim() !== '') {

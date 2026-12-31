@@ -43,6 +43,26 @@ if ($action === 'detect') {
     exit(0);
 }
 
+if ($action === 'embedded-only') {
+    // Source packages exist one level up from the traits. Single-file lookups
+    // must ignore them even if they define the same kind or layout.
+    Worktype::setEmbedded([$kind => ['type' => $kind, 'label' => 'Embedded demo']], true);
+    Worktype::setEmbeddedTemplates([$kind => 'Embedded file', 'poff-layout' => 'Embedded wrapper']);
+    Worktype::setEmbeddedLayoutAssets(['poff-layout' => ['style.css' => '.embedded{}']]);
+    echo json_encode([
+        'kinds' => Worktype::availableKinds(),
+        'label' => Worktype::definition($kind)['label'],
+        'template' => Worktype::template($kind),
+        'templates' => Worktype::templates(),
+        'wrapper' => Worktype::layoutBundleAsset(Worktype::defaultLayoutName(), 'template.hbs'),
+        'css' => Worktype::layoutBundleAsset('poff', 'style.css'),
+        'js' => Worktype::layoutBundleAsset('poff', 'script.js'),
+        'shared' => Worktype::sharedLayoutChoices('work'),
+        'package' => Worktype::sharedLayoutPackage('work', 'default'),
+    ], JSON_THROW_ON_ERROR);
+    exit(0);
+}
+
 if ($action === 'bundle-metadata') {
     $bundle = include __DIR__ . '/../src/includes/worktypes/worktypes.php';
     echo json_encode($bundle['metadata'] ?? [], JSON_UNESCAPED_SLASHES);

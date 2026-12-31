@@ -237,6 +237,37 @@ test('pending external links stay hidden from visitors and show review state for
   }
 });
 
+test('only editor mount rows describe the address used for Check', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-nav-source-'));
+  const node = 'poff_node_' + 'b'.repeat(32);
+  const render = authenticated => {
+    const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav.php'), root, '', 'edit'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, POFF_TEST_AUTH_BYPASS: authenticated ? '1' : '0' },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    return result.stdout;
+  };
+  try {
+    fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ tree: [{
+      name: 'Article.md', type: 'file', path: 'Article.md', externalWork: true, visible: true,
+      remoteNodeId: node, remoteWorkId: 'poff_story', pageLink: 'https://submitted.example/',
+    }] }));
+    expect(render(true)).toContain('File · No confirmed address');
+    fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [node]: 'https://confirmed.example/n/' }));
+    const editor = render(true);
+    expect(editor).toContain('File · confirmed.example');
+    expect(editor).toContain('data-nav-action="check-reference"');
+    expect(editor).toContain('data-nav-action="reconnect-node"');
+    const controls = /nav-reference-source|data-nav-action="(?:check-reference|reconnect-node)"/;
+    expect(render(false)).not.toMatch(controls);
+    fs.writeFileSync(path.join(root, 'Article.md'), 'Local replacement');
+    expect(render(true)).not.toMatch(controls);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('approved submissions and live external works expose external identity in sidebar markup', () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-nav-external-'));
   try {

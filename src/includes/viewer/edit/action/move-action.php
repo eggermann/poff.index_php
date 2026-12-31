@@ -8,10 +8,20 @@ function cmsHandleEditMoveAction(array $ctx): void
         (string) $ctx['rootDir'],
         (string) $ctx['path'],
         (string) ($ctx['data']['destination'] ?? ''),
-        (string) ($ctx['data']['name'] ?? '')
+        (string) ($ctx['data']['name'] ?? ''),
+        static function () use ($ctx): bool {
+            if ($ctx['targetType'] === 'remote-reference') {
+                return cmsEditReferenceMatchesSnapshot($ctx);
+            }
+            $current = cmsResolvePhysicalTarget($ctx['rootDir'], $ctx['path']);
+            return isset($ctx['subjectTargetIdentity'])
+                && cmsEditActionContextTargetIdentity($current) === $ctx['subjectTargetIdentity']
+                && cmsEditModeAllowedForDirectory($ctx['targetDir'], $ctx['rootDir']);
+        }
     );
     if (($result['errors'] ?? []) !== []) {
-        cmsJsonResponse(['allowed' => true, 'error' => $result['errors'][0] ?? 'Move failed.'], 400);
+        $status = !empty($result['staleTarget']) ? 409 : 400;
+        cmsJsonResponse(['allowed' => true, 'error' => $result['errors'][0] ?? 'Move failed.'], $status);
     }
 
     $returnPath = trim((string) ($ctx['data']['return'] ?? $_GET['return'] ?? ''), "/\\");

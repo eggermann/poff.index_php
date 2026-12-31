@@ -381,7 +381,8 @@ trait PoffConfigLayoutHelpers
         $candidate = $base;
         foreach ($parts as $part) {
             $candidate .= DIRECTORY_SEPARATOR . $part;
-            if (is_link($candidate) || !is_dir($candidate)) {
+            if (is_link($candidate) || !is_dir($candidate)
+                || (defined('POFF_RUNTIME_NODE_ROOT') && PoffFilesystemPathPolicy::hasNodeBoundaryMarker($candidate))) {
                 return null;
             }
         }

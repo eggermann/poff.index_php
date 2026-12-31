@@ -5,6 +5,23 @@ trait WorktypeContextTrait
     use WorktypeDefinitionsTrait;
     use WorktypeStateTrait;
 
+    private static function hasDefaultProfile(array $layout): bool
+    {
+        if (!empty($layout['files']['poff.profile.jpg'])) {
+            return true;
+        }
+        // A standalone Node may have only a root profile, without layout metadata.
+        if (($layout['baseHref'] ?? '') !== '.layout') {
+            return false;
+        }
+        $root = defined('POFF_RUNTIME_NODE_ROOT') ? POFF_RUNTIME_NODE_ROOT : __DIR__;
+        if (!defined('POFF_RUNTIME_NODE_ROOT') && defined('POFF_BASE_DIR') && is_string(POFF_BASE_DIR) && trim(POFF_BASE_DIR) !== '') {
+            $root = realpath(trim(POFF_BASE_DIR));
+        }
+        return is_string($root) && !is_link($root . '/.layout')
+            && !is_link($root . '/.layout/poff.profile.jpg') && is_file($root . '/.layout/poff.profile.jpg');
+    }
+
     private static function buildRenderContext(string $kind, array $ctx, array $work, array $layout): array
     {
         $path = (string) ($ctx['path'] ?? '');
@@ -46,9 +63,7 @@ trait WorktypeContextTrait
             'srcUrl' => (string) ($ctx['srcUrl'] ?? ($ctx['assetUrl'] ?? $rawHref)),
             'sourceUrl' => (string) ($ctx['sourceUrl'] ?? ($ctx['srcUrl'] ?? ($ctx['assetUrl'] ?? $rawHref))),
             'layout' => $layout,
-            'hideDefaultProfile' => defined('POFF_STARTER_ROOT')
-                && !is_file(POFF_STARTER_ROOT . '/.layout/poff.profile.jpg')
-                && empty($layout['files']['poff.profile.jpg']),
+            'hideDefaultProfile' => !self::hasDefaultProfile($layout),
             'work' => $work,
             'isFolder' => $kind === 'folder',
             'isImage' => $kind === 'image',
@@ -119,6 +134,7 @@ trait WorktypeContextTrait
             // tree and items available to inherited and custom layouts.
             $items = is_array($context['items'] ?? null) ? $context['items'] : [];
             $parents = array_filter($items, static fn($item) => !empty($item['isParentLink']));
+            $context['host'] = $ctx['host'] ?? [];
             $context['parentLinks'] = array_values($parents);
             $context['folderEntries'] = $parents ? array_values(array_diff_key($items, $parents)) : $items;
             $context['folderEntryCount'] = count($context['folderEntries']);

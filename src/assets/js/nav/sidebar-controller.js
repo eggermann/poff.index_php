@@ -224,6 +224,13 @@ export function createSidebarController({
         }
     }
 
+    function referenceIdentity(link) {
+        const nodeId = link.getAttribute('data-reference-node');
+        return nodeId === null ? {} : {
+            reference: { nodeId, workId: link.getAttribute('data-reference-work') || '' },
+        };
+    }
+
     async function deleteNavEntry(link, actionButton = null) {
         if (!link) {
             return;
@@ -243,6 +250,7 @@ export function createSidebarController({
         const response = await requestEditDelete({
             path: targetPath,
             unmountOnly,
+            ...referenceIdentity(link),
         });
         if (!response || response.error) {
             window.alert(response?.error || 'Delete failed.');
@@ -295,6 +303,7 @@ export function createSidebarController({
 
         const response = await requestEditConfig('move', {
             path: sourcePath,
+            ...referenceIdentity(link),
             destination: destination.trim(),
             name: name.trim(),
         });
@@ -338,52 +347,61 @@ export function createSidebarController({
                 return;
             }
             const label = checkReferenceAction.querySelector('.nav-row-action__label');
-            const previousLabel = label?.textContent || 'Check';
+            const link = checkReferenceAction.closest('li')?.querySelector('a[data-tree-item="1"]');
+            const identity = link ? referenceIdentity(link) : {};
+            function showStatus(status, text, description) {
+                if (label) label.textContent = text;
+                checkReferenceAction.dataset.status = status;
+                checkReferenceAction.setAttribute('title', description);
+                checkReferenceAction.setAttribute('aria-label', description);
+            }
             checkReferenceAction.disabled = true;
-            if (label) label.textContent = 'Checking…';
-            requestMcpRoute('remote-reference-status', { path })
+            showStatus('checking', 'Checking…', 'Checking source status');
+            return requestMcpRoute('remote-reference-status', { path, ...identity })
                 .then((response) => {
                     if (response?.ok && typeof response.label === 'string') {
-                        if (label) label.textContent = response.label;
-                        checkReferenceAction.dataset.status = String(response.status || 'unknown');
-                        checkReferenceAction.setAttribute('title', `Source status: ${response.label}. Select to check again.`);
-                        checkReferenceAction.setAttribute('aria-label', `Source status: ${response.label}. Select to check again.`);
+                        showStatus(String(response.status || 'unknown'), response.label,
+                            `Source status: ${response.label}. Select to check again.`);
                         return;
                     }
-                    if (label) label.textContent = 'Check failed';
-                    checkReferenceAction.setAttribute('title', response?.error || 'Could not check the source reference.');
+                    showStatus('unknown', response?.staleTarget ? 'Changed' : 'Check failed',
+                        response?.error || 'Could not check the source reference.');
                 })
-                .catch(() => {
-                    if (label) label.textContent = 'Check failed';
-                    checkReferenceAction.setAttribute('title', 'Could not check the source reference.');
-                })
-                .finally(() => {
-                    checkReferenceAction.disabled = false;
-                    if (!checkReferenceAction.dataset.status && label && label.textContent === 'Check failed') {
-                        label.textContent = previousLabel;
-                    }
-                });
-            return;
+                .catch(() => showStatus('unknown', 'Check failed', 'Could not check the source reference.'))
+                .finally(() => { checkReferenceAction.disabled = false; });
         }
         const reconnectAction = event.target.closest?.('[data-nav-action="reconnect-node"]');
         if (reconnectAction) {
             event.preventDefault();
             event.stopPropagation();
-            const url = window.prompt('New HTTPS address of the source PageOff node');
+            const nodeId = reconnectAction.dataset.nodeId;
+            const url = window.prompt(
+                'Enter the new HTTPS address for ' + nodeId
+                + '. This updates all local references to this Node. Verify the address with its owner first.'
+            );
             if (!url?.trim()) {
                 return;
             }
+            const requestId = navRequestId;
+            const selection = getCurrentSelection?.();
             reconnectAction.disabled = true;
-            requestMcpRoute('reconnect-node', { nodeId: reconnectAction.dataset.nodeId, url: url.trim() })
+            return requestMcpRoute('reconnect-node', { nodeId, url: url.trim() })
                 .then((response) => {
-                    if (response?.ok) {
-                        navigateToPath(currentFolderPath, { isFile: false, forceRefresh: true, updateHash: false });
-                    } else {
+                    if (!response?.ok) {
                         window.alert(response?.error || 'Could not update the node address.');
+                        return;
                     }
+                    if (requestId !== navRequestId || selection?.path !== getCurrentSelection?.()?.path) {
+                        return;
+                    }
+                    navigateToPath(selection?.path ?? currentFolderPath, {
+                        isFile: !!selection?.previewIsFile,
+                        forceRefresh: true,
+                        updateHash: false,
+                        skipEditInit: true,
+                    });
                 })
                 .finally(() => { reconnectAction.disabled = false; });
-            return;
         }
         const reviewAction = event.target.closest?.('[data-nav-action="review-external"]');
         if (reviewAction) {

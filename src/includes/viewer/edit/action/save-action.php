@@ -182,7 +182,6 @@ function cmsHandleEditSaveActionLocked(array $ctx): void
         && !PoffLayoutMutationRecovery::recover($ctx['rootDir'])) {
         $recoveryWarning = 'Work and layout were saved, but recovery journal cleanup failed.';
     }
-    cmsEditClearFolderViewerCachesForSave($ctx);
     $parentTreeSynced = cmsSyncParentTreeItemMeta($ctx['rootDir'], $ctx['subjectRelativePath'], $ctx['subjectType'], $config);
     $visibilitySynced = true;
     if ($ctx['subjectType'] === 'file' && (array_key_exists('treeVisible', $data) || array_key_exists('tree_visible', $data))) {
@@ -193,6 +192,7 @@ function cmsHandleEditSaveActionLocked(array $ctx): void
         $visibilitySynced = $visibilitySynced && PoffParentTreeSyncRecovery::recover($ctx['rootDir']);
     }
 
+    cmsEditClearFolderViewerCachesForSave($ctx);
     $responseConfig = PoffConfig::hydrateConfigLayout(
         $config,
         $ctx['targetDir'],

@@ -35,6 +35,7 @@ async function publishFile(ssh, { localFile, remoteFile, backupDir, expectedHash
         if (!path.posix.isAbsolute(home)) throw new Error('Invalid deploy account home.');
         backupDir = path.posix.join(home, '.poff-deploy-backups');
     }
+    if (!path.posix.isAbsolute(backupDir)) throw new Error('Backup directory must be absolute.');
     const folder = path.posix.dirname(remoteFile);
     const fileKey = crypto.createHash('sha256').update(remoteFile).digest('hex').slice(0, 20);
     const backupName = new RegExp('^' + fileKey + '-[0-9]+-[a-f0-9]{16}\\.bak$');
@@ -45,18 +46,35 @@ async function publishFile(ssh, { localFile, remoteFile, backupDir, expectedHash
     const candidate = path.posix.join(backupDir, stamp + '.candidate');
     const backup = path.posix.join(backupDir, stamp + '.bak');
     const q = shellEscape;
-    const releasePathCheck = releaseRoot
-        ? ['test "$(realpath -m ' + q(folder) + ')" = "$(realpath -m ' + q(releaseRoot) + ')"' + q(folder.slice(releaseRoot.length))]
-        : [];
+    // Validate each existing component before mkdir and again under the deploy lock.
+    // A release root may itself be an operator-managed link. Its children may not.
+    const releasePathCheck = [];
+    if (releaseRoot) {
+        const root = path.posix.normalize(releaseRoot).replace(/\/$/, '');
+        if (!path.posix.isAbsolute(root) || remoteFile !== path.posix.normalize(remoteFile)
+            || !remoteFile.startsWith(root + '/')) {
+            throw new Error('Release file must be inside the release root.');
+        }
+        let current = root;
+        for (const part of folder.slice(root.length).split('/').filter(Boolean)) {
+            current = path.posix.join(current, part);
+            releasePathCheck.push('test ! -L ' + q(current));
+        }
+    }
     await checkedCommand(ssh, [
         'umask 077',
         'test ! -L ' + q(backupDir),
         'mkdir -p ' + q(backupDir),
-        'chmod 700 ' + q(backupDir),
         ...releasePathCheck,
         'mkdir -p ' + q(folder),
-        'test "$(stat -c %d ' + q(backupDir) + ')" = "$(stat -c %d ' + q(folder) + ')"',
-        'case "$(realpath ' + q(backupDir) + ')/" in "$(realpath ' + q(releaseRoot || folder) + ')/"*) exit 1 ;; esac',
+        'private=$(realpath ' + q(backupDir) + ')',
+        'public=$(realpath ' + q(releaseRoot || folder) + ')',
+        'test "$private" != / && test "$public" != /',
+        'case "$private/" in "$public/"*) exit 1 ;; esac',
+        'case "$public/" in "$private/"*) exit 1 ;; esac',
+        'device=$(stat -c %d "$private")',
+        'test "$device" = "$(stat -c %d ' + q(folder) + ')"',
+        'chmod 700 "$private"',
     ].join(' && '), 'Private staging requires a directory outside the destination on the same filesystem.');
     try {
         if (localFile) {
@@ -79,7 +97,7 @@ async function publishFile(ssh, { localFile, remoteFile, backupDir, expectedHash
         if (onlyIfMissing) checks.push('if test -e ' + q(remoteFile) + '; then exit 0; fi');
         checks.push(
             'if test -e ' + q(remoteFile) + '; then test -f ' + q(remoteFile)
-                + ' && chmod --reference=' + q(remoteFile) + ' ' + q(candidate)
+                + ' && mode=$(stat -c %a ' + q(remoteFile) + ') && chmod "$mode" ' + q(candidate)
                 + ' && cp -p ' + q(remoteFile) + ' ' + q(backup)
                 + ' && printf "%s" ' + q(backup)
                 + '; else chmod 644 ' + q(candidate) + '; fi',

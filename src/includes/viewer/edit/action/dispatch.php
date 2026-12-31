@@ -15,14 +15,20 @@ function cmsEditRequirePost(string $actionLabel): void
     }
 }
 
-function cmsHandleEditAction(): void
+function cmsHandleEditAction(?string $rootDir = null): void
 {
     $action = $_GET['edit'] ?? '';
-    if ($action === 'markdown-preview') {
-        cmsHandleMarkdownPreviewAction(realpath(getcwd() ?: '.') ?: '.');
+    if (!in_array($action, ['host', 'markdown-preview', 'auth', 'config', 'save', 'prompt', 'upload', 'delete', 'move', 'reset', 'models'], true)) {
         return;
     }
-    if (!in_array($action, ['auth', 'config', 'save', 'prompt', 'upload', 'delete', 'move', 'reset', 'models'], true)) {
+
+    $rootDir = cmsEditActionRoot($rootDir);
+    if ($action === 'host') {
+        cmsHandleHostAction($rootDir);
+        return;
+    }
+    if ($action === 'markdown-preview') {
+        cmsHandleMarkdownPreviewAction($rootDir);
         return;
     }
 
@@ -40,7 +46,7 @@ function cmsHandleEditAction(): void
         }
     }
 
-    $ctx = cmsBuildEditActionContext();
+    $ctx = cmsBuildEditActionContext($rootDir);
     switch ((string) ($ctx['action'] ?? '')) {
         case 'auth':
             cmsHandleEditAuthAction($ctx);

@@ -292,7 +292,10 @@ function mcpRemotePresentationAtomicWrite(string $rootDir, string $path, string 
 
 function mcpRemotePresentationReadLocalFile(string $rootDir, string $path, int $maxBytes): ?string
 {
-    if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path) || !is_file($path)) {
+    if (mcpRemotePresentationPathHasSymlinkComponent($rootDir, $path)) {
+        return null;
+    }
+    if (!is_file($path)) {
         return file_exists($path) ? null : '';
     }
     $stream = @fopen($path, 'rb');
@@ -336,6 +339,40 @@ function mcpRemotePresentationRemoveBackup(string $rootDir, string $backupDir, a
     }
 }
 
+/** Read the same bounded files for inspection, replacement and rollback. */
+function mcpRemotePresentationReadLayout(string $rootDir, string $layoutDir): ?array
+{
+    $before = [];
+    foreach (['work.hbs', 'style.css', 'script.js', 'template.hbs'] as $fileName) {
+        $path = $layoutDir . DIRECTORY_SEPARATOR . $fileName;
+        $maxBytes = str_ends_with($fileName, '.hbs')
+            ? MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES
+            : MCP_REMOTE_PRESENTATION_MAX_ASSET_BYTES;
+        $content = mcpRemotePresentationReadLocalFile($rootDir, $path, $maxBytes);
+        if ($content === null) {
+            return null;
+        }
+        $before[$path] = ['exists' => is_file($path), 'content' => $content];
+    }
+    return $before;
+}
+
+/** Optimistic concurrency check only. This grants no authority to copy or execute code. */
+function mcpRemotePresentationRevision(
+    string $rootDir,
+    array $target,
+    array $before,
+    array $remote,
+    array $presentation
+): ?string {
+    $configPath = PoffConfig::fileConfigPath(dirname($target['path']), basename($target['path']));
+    $config = mcpRemotePresentationReadLocalFile($rootDir, $configPath, PoffConfig::MAX_FOLDER_CONFIG_BYTES);
+    if ($config === null) {
+        return null;
+    }
+    return hash('sha256', serialize([$target, hash('sha256', $config), $before, $remote, $presentation]));
+}
+
 function mcpRemotePresentationApply(
     string $rootDir,
     string $targetDir,
@@ -343,7 +380,9 @@ function mcpRemotePresentationApply(
     array $presentation,
     array $remote,
     bool $confirmReplace,
-    bool $trustRemoteScript
+    bool $trustRemoteScript,
+    array $targetSnapshot,
+    ?string $reviewRevision
 ): array {
     $localState = mcpRemotePresentationLocalState($rootDir, $targetDir, $targetFile);
     if ($localState['hasPresentation'] && !$confirmReplace) {
@@ -362,30 +401,18 @@ function mcpRemotePresentationApply(
         'style.css' => (string) $presentation['styleCss'],
         'script.js' => (string) $presentation['scriptJs'],
     ];
-    $before = [];
-    foreach (array_keys($managed) as $fileName) {
-        $path = $layoutDir . DIRECTORY_SEPARATOR . $fileName;
-        $maxBytes = $fileName === 'work.hbs'
-            ? MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES
-            : MCP_REMOTE_PRESENTATION_MAX_ASSET_BYTES;
-        $content = mcpRemotePresentationReadLocalFile($rootDir, $path, $maxBytes);
-        if ($content === null) {
-            return mcpRemotePresentationError('Existing local presentation file exceeds its safe read limit or is invalid.');
+    $before = mcpRemotePresentationReadLayout($rootDir, $layoutDir);
+    if ($before === null) {
+        return mcpRemotePresentationError('Existing local presentation file exceeds its safe read limit or is invalid.');
+    }
+    if ($reviewRevision !== null) {
+        $current = mcpRemotePresentationRevision($rootDir, $targetSnapshot, $before, $remote, $presentation);
+        if ($current === null || !hash_equals($current, $reviewRevision)) {
+            return mcpRemotePresentationError('Presentation or local Work changed. Check the presentation again.', [
+                'requiresInspection' => true,
+            ]);
         }
-        $before[$path] = [
-            'exists' => is_file($path),
-            'content' => $content,
-        ];
     }
-    $wrapperPath = $layoutDir . DIRECTORY_SEPARATOR . 'template.hbs';
-    $wrapperContent = mcpRemotePresentationReadLocalFile($rootDir, $wrapperPath, MCP_REMOTE_PRESENTATION_MAX_HBS_BYTES);
-    if ($wrapperContent === null) {
-        return mcpRemotePresentationError('Existing local presentation wrapper exceeds its safe read limit or is invalid.');
-    }
-    $before[$wrapperPath] = [
-        'exists' => is_file($wrapperPath),
-        'content' => $wrapperContent,
-    ];
 
     $workId = PoffConfig::storedWorkId($targetDir, $targetFile);
     if ($workId === '') {
@@ -465,6 +492,7 @@ function mcpRemotePresentationApply(
         return mcpRemotePresentationError('Could not safely prepare presentation recovery before save.');
     }
 
+    $wrapperPath = $layoutDir . DIRECTORY_SEPARATOR . 'template.hbs';
     if (!is_file($wrapperPath)) {
         $defaultWrapper = Worktype::layoutBundleAsset(Worktype::defaultLayoutName(), 'template.hbs');
         if (!is_string($defaultWrapper) || trim($defaultWrapper) === '' || !mcpRemotePresentationAtomicWrite($rootDir, $wrapperPath, $defaultWrapper)) {
@@ -586,10 +614,8 @@ function handleRemoteWorkPresentation(array $opts): array
     if (!is_string($localFile) || !is_file($localFile)) {
         return mcpRemotePresentationError('Local presentation target must be a file work.');
     }
-    $targetSnapshot = $action === 'copy'
-        ? mcpFileMutationTargetSnapshot($rootDir, $path)
-        : null;
-    if ($action === 'copy' && !is_array($targetSnapshot)) {
+    $targetSnapshot = mcpFileMutationTargetSnapshot($rootDir, $path);
+    if (!is_array($targetSnapshot)) {
         return mcpRemotePresentationError('Local presentation target changed or could not be verified.');
     }
 
@@ -658,7 +684,15 @@ function handleRemoteWorkPresentation(array $opts): array
                 'safetyIssues' => $safetyIssues,
             ]);
         }
-        $trustRemoteScript = (bool) ($input['trustRemoteScript'] ?? false);
+        // Existing direct API copies may omit the revision. Never downgrade an
+        // invalid precondition to that legacy mode.
+        if (array_key_exists('reviewRevision', $input)
+            && (!is_string($input['reviewRevision']) || !preg_match('/^[a-f0-9]{64}$/D', $input['reviewRevision']))) {
+            return mcpRemotePresentationError('Invalid presentation revision. Check the presentation again.', [
+                'requiresInspection' => true,
+            ]);
+        }
+        $trustRemoteScript = ($input['trustRemoteScript'] ?? false) === true;
         if ($scriptRequiresTrust && !$trustRemoteScript) {
             return mcpRemotePresentationError('Explicit approval is required before copying executable remote JavaScript.', [
                 'requiresScriptTrust' => true,
@@ -690,17 +724,26 @@ function handleRemoteWorkPresentation(array $opts): array
                     $targetFile,
                     $presentation,
                     $remote,
-                    (bool) ($input['confirmReplace'] ?? false),
-                    $trustRemoteScript
+                    ($input['confirmReplace'] ?? false) === true,
+                    $trustRemoteScript,
+                    $targetSnapshot,
+                    $input['reviewRevision'] ?? null
                 );
             });
         } catch (Throwable) {
             return mcpRemotePresentationError('Could not lock the local presentation target.');
         }
     }
+    $before = mcpRemotePresentationReadLayout($rootDir, PoffConfig::fileLayoutDir($targetDir, $targetFile));
+    $revision = $before === null ? null
+        : mcpRemotePresentationRevision($rootDir, $targetSnapshot, $before, $remote, $presentation);
+    if ($revision === null || !mcpFileMutationTargetMatchesSnapshot($rootDir, $path, $targetSnapshot)) {
+        return mcpRemotePresentationError('The local presentation could not be verified. Check it again.');
+    }
     return [
         'ok' => true,
         'route' => 'remote-work-presentation',
+        'reviewRevision' => $revision,
         'compatible' => $compatible,
         'matches' => $compatibility['matches'],
         'safetyIssues' => $safetyIssues,

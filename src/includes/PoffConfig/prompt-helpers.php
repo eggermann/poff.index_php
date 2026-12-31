@@ -201,15 +201,12 @@ if (!function_exists('cmsPromptSharedWorkPromptData')) {
             return $data;
         }
 
-        $path = cmsPromptSharedWorkPromptPath();
-        if (!is_file($path)) {
-            return $data = [
-                'lead' => '',
-                'lines' => [],
-            ];
+        if (defined('POFF_SHARED_WORK_PROMPT')) {
+            $decoded = POFF_SHARED_WORK_PROMPT;
+        } else {
+            $raw = PoffConfig::readBoundedRegularFileContents(cmsPromptSharedWorkPromptPath(), 1048576);
+            $decoded = is_string($raw) ? json_decode($raw, true, 32) : null;
         }
-
-        $decoded = json_decode((string) file_get_contents($path), true);
         if (!is_array($decoded)) {
             return $data = [
                 'lead' => '',

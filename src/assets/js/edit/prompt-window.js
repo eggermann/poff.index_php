@@ -108,6 +108,7 @@ export function renderPromptWindow(settings = {}, options = {}) {
                 </div>
                 <details class="prompt-system">
                     <summary class="prompt-system-summary">Connection</summary>
+                    <p class="small-note">Settings are saved for this Node in this browser. Re-enter keys saved before Node-specific settings.</p>
                     <div class="edit-grid prompt-grid">
                         <div>
                             <label class="edit-label" for="prompt-provider">Provider</label>
@@ -125,7 +126,7 @@ export function renderPromptWindow(settings = {}, options = {}) {
                             <input class="form-input" id="prompt-model" type="text" value="${escapeHtml(settings.model || '')}" placeholder="optional">
                         </div>
                         <div id="prompt-api-key-row">
-                            <label class="edit-label" for="prompt-api-key">API key (stored in localStorage)</label>
+                            <label class="edit-label" for="prompt-api-key">API key (saved in this browser for this Node and provider)</label>
                             <input class="form-input" id="prompt-api-key" type="password" value="${escapeHtml(settings.apiKey || '')}">
                         </div>
                     </div>

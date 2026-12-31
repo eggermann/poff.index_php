@@ -91,6 +91,59 @@ test('confirmed addresses supersede the download URL, without rewriting the sour
   expect(run('cmsConfiguredTreeDirectLinkTarget(PoffConfig::ensure($root)["tree"][0])')).toBe(parent);
 });
 
+function renderRoot(helper, ...args) {
+  return execFileSync('php', [path.join(__dirname, helper), root, '', ...args], { encoding: 'utf8', cwd: root });
+}
+
+test('a mounted Node and parent link reconnect together but unmount independently', () => {
+  const [link] = run(ensure);
+  const config = path.join(root, 'poff.config.json');
+  const stored = JSON.parse(fs.readFileSync(config, 'utf8'));
+  const mount = {
+    name: 'Origin', path: 'Origin', type: 'folder', externalNode: true,
+    remoteNodeId: id, pageLink: parent,
+  };
+  stored.tree.push(mount);
+  fs.writeFileSync(config, JSON.stringify(stored));
+  expect(renderRoot('php_render_nav.php').split('data-external-folder-url="' + parent + '"')).toHaveLength(3);
+  expect(renderRoot('php_render_viewer.php').split('href="' + parent + '"')).toHaveLength(3);
+
+  const before = fs.readFileSync(config, 'utf8');
+  const confirmed = 'https://new.example.org/studio/';
+  run('PoffRemoteNodeAddresses::remember($root, $argv[3], $argv[2])', confirmed);
+  const nav = renderRoot('php_render_nav.php', 'edit');
+  const viewer = renderRoot('php_render_viewer.php');
+  expect(nav.split('data-external-folder-url="' + confirmed + '"')).toHaveLength(3);
+  expect(viewer.split('href="' + confirmed + '"')).toHaveLength(3);
+  expect(nav).not.toContain(parent);
+  expect(viewer).not.toContain(parent);
+  expect(nav.split('data-nav-unmount="1"')).toHaveLength(3);
+  expect(fs.readFileSync(config, 'utf8')).toBe(before);
+
+  expect(run('cmsDeleteTarget($root, "Origin", true)')).toMatchObject({ unmounted: true, errors: [] });
+  expect(run(ensure)).toEqual([link]);
+  expect(run('PoffRemoteNodeAddresses::load($root)')).toEqual({ [id]: confirmed });
+});
+
+test.each(['file', 'folder'])('a mounted %s keeps its Work viewer and unmount cannot delete a replacement', type => {
+  const config = path.join(root, 'poff.config.json');
+  fs.writeFileSync(config, JSON.stringify({ tree: [{
+    name: 'Remote', path: 'Remote', type, externalWork: true,
+    remoteNodeId: id, remoteWorkId: 'poff_1111111111111111', pageLink: parent,
+  }] }));
+  run('PoffRemoteNodeAddresses::remember($root, $argv[3], $argv[2])', 'https://new.example.org/');
+  const nav = renderRoot('php_render_nav.php', 'edit');
+  expect(nav).toContain('data-nav-unmount="1"');
+  expect(nav).not.toContain('data-external-folder-url=');
+  const field = type === 'file' ? 'file' : 'path';
+  expect(renderRoot('php_render_viewer.php')).toContain('?view&#x3D;1&amp;' + field + '&#x3D;Remote');
+
+  const local = path.join(root, 'Remote');
+  fs.writeFileSync(local, 'local replacement');
+  expect(run('cmsDeleteTarget($root, "Remote", true)').deleted).toEqual([]);
+  expect(fs.readFileSync(local, 'utf8')).toBe('local replacement');
+});
+
 test('existing configurations, ordinary builds and nested folders are left alone', () => {
   fs.mkdirSync(path.join(root, 'nested'));
   expect(run('PoffConfig::ensure($root . "/nested")["tree"]')).toEqual([]);
@@ -119,4 +172,15 @@ test.each([
   [parent + '?token=private', id], [parent + '#private', id],
 ])('rejects invalid or private starter metadata %s', (url, nodeId) => {
   expect(run(ensure, url, nodeId)).toBe('invalid');
+});
+
+test('a default folder shows an inline mark until a local profile exists', () => {
+  const bare = renderFolder([]);
+  expect(bare).toContain('<svg class="poff-default-layout__profile"');
+  expect(bare).not.toContain('poff.profile.jpg');
+  fs.mkdirSync(path.join(root, '.layout'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.layout/poff.profile.jpg'), 'local');
+  const local = renderFolder([]);
+  expect(local).toContain('src=".layout/poff.profile.jpg"');
+  expect(local).not.toContain('<svg class="poff-default-layout__profile"');
 });

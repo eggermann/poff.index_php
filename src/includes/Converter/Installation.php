@@ -34,7 +34,7 @@ trait ConverterInstallation
             return self::error('Converter destination contains an unsafe path.');
         }
 
-        foreach (['template.hbs', 'work.hbs', 'external.hbs', 'style.css', 'script.js'] as $file) {
+        foreach (ConverterStarterAssets::FILES as $file) {
             if (array_key_exists($file, $grainFiles)
                 && !self::writeNewConverterFile($layoutDir . DIRECTORY_SEPARATOR . $file, (string) $grainFiles[$file])) {
                 return self::error('Failed to safely install converter starter files.');
@@ -375,14 +375,19 @@ trait ConverterInstallation
 
     private static function defaultGrainFiles(string $name = ''): ?array
     {
-        $template = in_array($name, ['convert-pageoff-remote-image', 'convert-pageoff-remote-text', 'convert-text-editor'], true) ? $name : 'default';
+        $template = in_array($name, ConverterStarterAssets::NAMES, true) ? $name : 'default';
         $grainDir = self::SOURCE_DIRECTORY . '/worktypes/templates/converter/' . $template;
-        if (!is_dir($grainDir)) {
+        // Never patch a partial local package with files from a different release.
+        if (!is_dir($grainDir) && !file_exists($grainDir) && !is_link($grainDir)
+            && defined('POFF_CONVERTER_STARTERS')) {
+            return POFF_CONVERTER_STARTERS[$template] ?? null;
+        }
+        if (!is_dir($grainDir) || is_link($grainDir)) {
             return null;
         }
 
         $files = [];
-        foreach (['template.hbs', 'work.hbs', 'external.hbs', 'style.css', 'script.js'] as $file) {
+        foreach (ConverterStarterAssets::FILES as $file) {
             $path = $grainDir . DIRECTORY_SEPARATOR . $file;
             if (!is_file($path)) {
                 return null;

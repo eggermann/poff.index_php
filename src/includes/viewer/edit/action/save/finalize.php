@@ -1,58 +1,36 @@
 <?php
 
-function cmsEditFolderViewerCacheDirectory(): string
-{
-    $rootHash = function_exists('cmsProjectRootDir')
-        ? sha1(cmsProjectRootDir())
-        : sha1((string) getcwd());
-
-    return rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'poff-folder-viewer-cache' . DIRECTORY_SEPARATOR . $rootHash;
-}
-
-function cmsEditFolderViewerCachePath(string $fullPath, string $relativePath): string
-{
-    return cmsEditFolderViewerCacheDirectory() . DIRECTORY_SEPARATOR . sha1($fullPath . '|' . $relativePath) . '.json';
-}
-
-function cmsEditClearFolderViewerCache(string $fullPath, string $relativePath): void
-{
-    $cachePath = cmsEditFolderViewerCachePath($fullPath, $relativePath);
-    if (is_file($cachePath)) {
-        @unlink($cachePath);
-    }
-}
+require_once __DIR__ . '/../../../cache.php';
 
 function cmsEditClearFolderViewerCachesForSave(array $ctx): void
 {
-    $targetDir = rtrim((string) ($ctx['targetDir'] ?? ''), DIRECTORY_SEPARATOR);
-    $subjectRelativePath = trim(str_replace('\\', '/', (string) ($ctx['subjectRelativePath'] ?? '')), '/');
-    $subjectType = (string) ($ctx['subjectType'] ?? '');
-    $targetFile = (string) ($ctx['targetFile'] ?? '');
-
-    if ($targetDir === '') {
+    $full = rtrim((string) ($ctx['targetDir'] ?? ''), DIRECTORY_SEPARATOR);
+    $relative = trim(str_replace('\\', '/', (string) ($ctx['subjectRelativePath'] ?? '')), '/');
+    $root = rtrim((string) ($ctx['rootDir'] ?? ''), DIRECTORY_SEPARATOR);
+    if ($full === '' || $root === '' || ($full !== $root && !str_starts_with($full, $root . DIRECTORY_SEPARATOR))) {
         return;
     }
-
-    $subjectFullPath = $subjectType === 'file'
-        ? ($targetDir . DIRECTORY_SEPARATOR . trim($targetFile, "/\\"))
-        : $targetDir;
-    cmsEditClearFolderViewerCache($subjectFullPath, $subjectRelativePath);
-
-    if ($subjectRelativePath === '') {
-        return;
+    if (($ctx['subjectType'] ?? '') === 'file') {
+        $full .= DIRECTORY_SEPARATOR . trim((string) ($ctx['targetFile'] ?? ''), "/\\");
     }
 
-    $parentRelativePath = dirname($subjectRelativePath);
-    if ($parentRelativePath === '.' || $parentRelativePath === DIRECTORY_SEPARATOR) {
-        $parentRelativePath = '';
-    }
-
-    $parentFullPath = $subjectType === 'file'
-        ? $targetDir
-        : dirname($targetDir);
-    $parentFullPath = rtrim($parentFullPath, DIRECTORY_SEPARATOR);
-    if ($parentFullPath !== '' && is_dir($parentFullPath)) {
-        cmsEditClearFolderViewerCache($parentFullPath, $parentRelativePath);
+    // Ancestors cache recursive trees. Same-second writes can share an mtime.
+    while (true) {
+        $path = cmsFolderViewerCachePath($full, $relative, false);
+        if ($path === '') {
+            return;
+        }
+        if (!is_link($path) && is_file($path)) {
+            @unlink($path);
+        }
+        if ($full === $root || $relative === '') {
+            break;
+        }
+        $full = dirname($full);
+        $relative = dirname($relative);
+        if ($relative === '.') {
+            $relative = '';
+        }
     }
 }
 

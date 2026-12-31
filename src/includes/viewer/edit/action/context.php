@@ -11,8 +11,14 @@ function cmsEditActionContextTargetIdentity(?array $target): ?array
         return null;
     }
     if (($target['type'] ?? '') === 'remote-reference') {
-        $parent = realpath((string) ($target['dir'] ?? ''));
-        return is_string($parent) ? ['type' => 'remote-reference', 'parent' => $parent] : null;
+        $parent = PoffFilesystemPathPolicy::captureIdentity($target['dir'], 'folder');
+        return $parent === null ? null : [
+            'type' => 'remote-reference',
+            'parent' => $parent,
+            'nodeId' => $target['nodeId'],
+            'workId' => $target['workId'],
+            'referencePath' => $target['referencePath'],
+        ];
     }
     $path = (string) ($target['path'] ?? $target['dir'] ?? '');
     $identity = PoffFilesystemPathPolicy::captureIdentity($path);
@@ -27,10 +33,46 @@ function cmsEditActionContextTargetIdentity(?array $target): ?array
     ];
 }
 
-function cmsBuildEditActionContext(): array
+function cmsEditReferenceTarget(string $root, string $path): ?array
+{
+    $reference = cmsResolveConfiguredRemoteTreeReference($root, $path);
+    if (empty($reference['directEdge'])) {
+        return null;
+    }
+    return [
+        'type' => 'remote-reference',
+        'dir' => $reference['parent']['dir'],
+        'virtual' => true,
+        'nodeId' => $reference['remoteNodeId'],
+        'workId' => $reference['remoteWorkId'],
+        'referencePath' => $reference['referencePath'],
+    ];
+}
+
+/** Recheck a mounted edge after acquiring the Node mutation lock. */
+function cmsEditReferenceMatchesSnapshot(array $ctx): bool
+{
+    $current = cmsEditReferenceTarget($ctx['rootDir'], $ctx['path']);
+    return $current !== null && isset($ctx['subjectTargetIdentity'])
+        && cmsEditActionContextTargetIdentity($current) === $ctx['subjectTargetIdentity']
+        && cmsEditModeAllowedForDirectory($current['dir'], $ctx['rootDir']);
+}
+
+function cmsEditActionRoot(?string $rootDir): string
+{
+    // The single-file adapter passes its resolved Node. Legacy direct callers use their working directory.
+    $rootDir ??= getcwd() ?: '';
+    $root = $rootDir !== '' ? realpath($rootDir) : false;
+    if ($root === false || !is_dir($root)) {
+        cmsJsonResponse(['allowed' => false, 'error' => 'Node root unavailable.'], 503);
+    }
+    return $root;
+}
+
+function cmsBuildEditActionContext(?string $runtimeRootDir = null): array
 {
     $action = (string) ($_GET['edit'] ?? '');
-    $runtimeRootDir = realpath(getcwd() ?: '.') ?: '.';
+    $runtimeRootDir ??= cmsEditActionRoot(null);
     $data = cmsReadJsonBody();
     if ($data === []) {
         $data = $_POST;
@@ -45,17 +87,8 @@ function cmsBuildEditActionContext(): array
     if ($path === '' && isset($data['path'])) {
         $path = (string) $data['path'];
     }
-    $runtimeTarget = null;
-    if ($action === 'delete' && !empty($data['unmountOnly'])) {
-        $remoteReference = cmsResolveConfiguredRemoteTreeReference($runtimeRootDir, $path);
-        if (is_array($remoteReference)) {
-            $runtimeTarget = [
-                'type' => 'remote-reference',
-                'dir' => (string) ($remoteReference['parent']['dir'] ?? ''),
-                'virtual' => true,
-            ];
-        }
-    }
+    $isEdgeOperation = $action === 'move' || ($action === 'delete' && !empty($data['unmountOnly']));
+    $runtimeTarget = $isEdgeOperation ? cmsEditReferenceTarget($runtimeRootDir, $path) : null;
     if ($runtimeTarget === null) {
         $runtimeTarget = cmsResolveTarget($runtimeRootDir, $path);
     }
@@ -68,10 +101,14 @@ function cmsBuildEditActionContext(): array
     $publicExternalLinkSubmission = $isExternalLinkUpload;
     $externalSubmissionSettings = [];
     if ($publicExternalLinkSubmission && is_array($runtimeTarget) && ($runtimeTarget['type'] ?? '') === 'folder' && class_exists('PoffConfig')) {
-        $externalSubmissionSettings = cmsExternalSubmissionSettings(PoffConfig::read(
+        $submissionFolder = PoffConfig::read(
             (string) ($runtimeTarget['dir'] ?? $runtimeRootDir),
             PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES
-        ));
+        );
+        if (!$editorAuthenticated && isset($submissionFolder['work']['capabilities']['host'])) {
+            cmsJsonResponse(['allowed' => false, 'error' => 'Submit a direct reference through this Host.'], 403);
+        }
+        $externalSubmissionSettings = cmsExternalSubmissionSettings($submissionFolder);
         $publicExternalLinkSubmission = !empty($externalSubmissionSettings['enabled']) || $directExternalLinkSubmission;
         if ($directExternalLinkSubmission && empty($externalSubmissionSettings['enabled'])) {
             $externalSubmissionSettings = [
@@ -138,7 +175,15 @@ function cmsBuildEditActionContext(): array
     $targetDir = (string) $target['dir'];
     $targetFile = $target['file'] ?? null;
     $targetSnapshotIdentity = cmsEditActionContextTargetIdentity($target);
-    $subjectTargetIdentity = null;
+    $subjectTargetIdentity = $targetType === 'remote-reference' ? $targetSnapshotIdentity : null;
+    if ($isEdgeOperation && array_key_exists('reference', $data)) {
+        $expected = $data['reference'];
+        if ($targetType !== 'remote-reference' || !is_array($expected)
+            || ($expected['nodeId'] ?? null) !== $target['nodeId']
+            || ($expected['workId'] ?? null) !== $target['workId']) {
+            cmsJsonResponse(['allowed' => true, 'staleTarget' => true, 'error' => 'Mounted reference changed. Reload before continuing.'], 409);
+        }
+    }
     if (in_array($subjectType, ['file', 'folder'], true)) {
         $subjectTarget = cmsResolvePhysicalTarget($runtimeRootDir, $subjectRelativePath);
         $subjectTargetIdentity = cmsEditActionContextTargetIdentity($subjectTarget);
@@ -147,20 +192,40 @@ function cmsBuildEditActionContext(): array
         }
     }
 
-    if ($subjectType === 'file') {
+    if ($action === 'move') {
+        // The move handler validates both paths under the Node lock before preparing metadata.
+        $config = [];
+    } elseif ($subjectType === 'file') {
         try {
             $prepared = PoffConfig::withNodeMutationLock($runtimeRootDir, static function () use (
                 $runtimeRootDir,
                 $path,
                 $targetSnapshotIdentity,
                 $targetDir,
-                $targetFile
+                $targetFile,
+                $action
             ): array {
                 $currentTarget = cmsResolveTarget($runtimeRootDir, $path);
                 if ($targetSnapshotIdentity === null || cmsEditActionContextTargetIdentity($currentTarget) !== $targetSnapshotIdentity) {
                     return ['staleTarget' => true];
                 }
-                return ['config' => PoffConfig::ensureFileConfig($targetDir, (string) $targetFile)];
+                $prepared = ['config' => PoffConfig::ensureFileConfig($targetDir, (string) $targetFile)];
+                if ($action === 'config') {
+                    // A file imports into its physical parent. Do not create
+                    // parent metadata merely to display the editor.
+                    $parentPath = PoffConfig::configPath($targetDir);
+                    $parentId = '';
+                    if (file_exists($parentPath) || is_link($parentPath)) {
+                        try {
+                            $parent = PoffConfig::readStoredConfigFile($parentPath);
+                        } catch (LengthException) {
+                            $parent = null;
+                        }
+                        $parentId = is_array($parent) ? ($parent['id'] ?? '') : null;
+                    }
+                    $prepared['parentId'] = $parentId;
+                }
+                return $prepared;
             });
         } catch (RuntimeException) {
             cmsJsonResponse(['allowed' => true, 'error' => 'Could not safely load this File Work.'], 503);
@@ -194,7 +259,7 @@ function cmsBuildEditActionContext(): array
         $config = PoffConfig::read($targetDir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
     }
 
-    $folderViewData = $subjectType === 'folder'
+    $folderViewData = $subjectType === 'folder' && $action !== 'move'
         ? cmsPromptFolderViewData(
             $subjectRelativePath,
             $targetDir,
@@ -224,6 +289,7 @@ function cmsBuildEditActionContext(): array
         'targetFile' => $targetFile,
         'config' => $config,
         'folderViewData' => $folderViewData,
+        'importFolderId' => $subjectType === 'file' ? ($prepared['parentId'] ?? null) : ($config['id'] ?? null),
         'editorAuthenticated' => $editorAuthenticated,
         'publicExternalLinkSubmission' => $publicExternalLinkSubmission,
         'externalSubmissionSettings' => $externalSubmissionSettings,

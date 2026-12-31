@@ -57,32 +57,39 @@ export function createRouteResolver({ navList } = {}) {
             return;
         }
 
-        slugToPathAliases.set(normalizeHashAlias(slug), path);
+        // Dotted Folders and extensionless Files need the resolved type.
+        const key = normalizeHashAlias(slug);
+        const previous = slugToPathAliases.get(key);
+        const isFile = typeof detail.isFile === 'boolean' ? detail.isFile
+            : (previous?.path === path ? previous.isFile : undefined);
+        slugToPathAliases.set(key, routeResolution(path, isFile));
         pathToSlugAliases.set(normalizeHashAlias(path), slug);
     }
 
     function resolveHashPath(path = '') {
         const normalizedPath = normalizeHashPath(path);
-        const aliasPath = slugToPathAliases.get(normalizeHashAlias(normalizedPath));
-        if (aliasPath) {
-            return routeResolution(aliasPath);
+        const alias = slugToPathAliases.get(normalizeHashAlias(normalizedPath));
+        if (alias) {
+            return { ...alias };
         }
         if (!normalizedPath.includes('/')) {
             const link = findNavLinkByAttribute(navList, 'data-route-slug', normalizedPath)
                 || findNavLinkByAttribute(navList, 'data-slug', normalizedPath);
             const targetPath = navTargetPath(link);
             if (targetPath) {
+                const isFile = navTargetIsFile(link, targetPath);
                 rememberSlugPathAlias({
                     path: targetPath,
+                    isFile,
                     slug: link?.getAttribute('data-route-slug') || normalizedPath,
                 });
-                return routeResolution(targetPath, navTargetIsFile(link, targetPath));
+                return routeResolution(targetPath, isFile);
             }
 
             const configuredMatch = resolveConfiguredTreePath(configuredTree(), normalizedPath);
             if (configuredMatch) {
                 rememberSlugPathAlias({
-                    path: configuredMatch.path,
+                    ...configuredMatch,
                     slug: normalizedPath,
                 });
                 return configuredMatch;
@@ -101,6 +108,9 @@ export function createRouteResolver({ navList } = {}) {
             || normalizedPath.endsWith('/.layout')
             || inferFilePath(normalizedPath)
             || resolved.isFile
+            // The sidebar or Work tree can resolve a Folder to its own name.
+            // Slug lookup is only a fallback for an unknown selection.
+            || slugToPathAliases.has(normalizeHashAlias(normalizedPath))
             || resolved.path !== normalizedPath
         ) {
             return resolved;
@@ -126,11 +136,9 @@ export function createRouteResolver({ navList } = {}) {
             if (!data?.resolved || !data.path) {
                 return resolved;
             }
-            rememberSlugPathAlias({
-                path: data.path,
-                slug: data.slug || normalizedPath,
-            });
-            return routeResolution(data.path, typeof data.isFile === 'boolean' ? data.isFile : data.type !== 'folder');
+            const match = routeResolution(data.path, typeof data.isFile === 'boolean' ? data.isFile : data.type !== 'folder');
+            rememberSlugPathAlias({ ...match, slug: data.slug || normalizedPath });
+            return match;
         } catch (err) {
             return resolved;
         }
@@ -151,6 +159,7 @@ export function createRouteResolver({ navList } = {}) {
         if (slug && !slug.includes('/')) {
             rememberSlugPathAlias({
                 path: normalizedPath,
+                isFile: navTargetIsFile(link, normalizedPath),
                 slug,
             });
             return slug;

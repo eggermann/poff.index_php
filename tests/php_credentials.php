@@ -8,7 +8,7 @@ $mode = $argv[2];
 $store = dirname($root) . '/auth-state';
 putenv('POFF_AUTH_STATE_DIR=' . $store);
 putenv('POFF_TEST_AUTH_BYPASS=0');
-$now = 2000000000;
+$now = $mode === 'offline-restore' ? time() : 2000000000;
 $clock = static function () use (&$now): int { return $now; };
 $credentials = new PoffCredentials($root, $clock);
 $checks = [];
@@ -110,6 +110,34 @@ if ($mode === 'identity') {
     $check('oversized state denies', $credentials->validate($token, 'editor') === null);
     putenv('POFF_AUTH_STATE_DIR=' . $root . '/public-state');
     $check('Node public storage forbidden', $credentials->issue('mcp') === null && !file_exists($root . '/public-state'));
+} elseif ($mode === 'offline-restore') {
+    // Synthetic registry only. Keep all clients offline until the stale grants have been retired.
+    $mcp = $credentials->issue('mcp');
+    $host = $credentials->issue('host', ['moderate:' . str_repeat('a', 64)], ['gallery']);
+    $check('audiences issued', is_array($mcp) && is_array($host));
+    $check('session bound', $credentials->bindMcpSession($mcp['token'], 'pre-backup'));
+    $snapshot = file_get_contents($statePath);
+    $grants = ['editor' => $issued, 'mcp' => $mcp, 'host' => $host];
+    foreach ($grants as $audience => $grant) {
+        $check($audience . ' active at backup', $credentials->validate($grant['token'], $audience) !== null);
+        $check($audience . ' revoked later', $credentials->revoke($grant['credential']['id']));
+    }
+    $check('snapshot restored offline', file_put_contents($statePath, $snapshot) === strlen($snapshot));
+    $process = proc_open([PHP_BINARY, __DIR__ . '/../scripts/runtime/auth-credentials.php', $root, 'revoke-all'],
+        [1 => ['pipe', 'w']], $pipes);
+    $check('operator CLI started', is_resource($process));
+    $result = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    $check('operator CLI retired restored grants', proc_close($process) === 0 && trim($result) === 'true');
+    $reopened = new PoffCredentials($root);
+    $check('no credentials restored to service', $reopened->listing() === []);
+    foreach ($grants as $audience => $grant) {
+        $check($audience . ' still denied', $reopened->validate($grant['token'], $audience) === null);
+    }
+    $newMcp = $reopened->issue('mcp');
+    $check('new MCP grant issued', is_array($newMcp) && $reopened->validate($newMcp['token'], 'mcp') !== null);
+    $check('previous session not inherited', !$reopened->allowsMcpSession($newMcp['token'], 'pre-backup'));
+    $check('new session can bind', $reopened->bindMcpSession($newMcp['token'], 'new-session'));
 } elseif ($mode === 'interrupted-password') {
     $hash = password_hash('changed-before-state-publication', PASSWORD_DEFAULT);
     $changed = $credentials->changePassword(static function () use ($root, $hash, $statePath): bool {

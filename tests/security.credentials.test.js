@@ -13,7 +13,7 @@ function run(root, mode) {
   if (p.status !== 0 || p.stderr) throw new Error(p.stderr || p.stdout);
   return JSON.parse(p.stdout);
 }
-test.each(['identity', 'expiry', 'revoke', 'rotation', 'scope', 'storage', 'capacity', 'password', 'sessions', 'interrupted-password', 'login-race-v2', 'login-race-legacy'])('private credential registry: %s', mode => {
+test.each(['identity', 'expiry', 'revoke', 'rotation', 'scope', 'storage', 'offline-restore', 'capacity', 'password', 'sessions', 'interrupted-password', 'login-race-v2', 'login-race-legacy'])('private credential registry: %s', mode => {
   const { base, root } = fixture();
   try { expect(run(root, mode).checks.length).toBeGreaterThan(2); }
   finally { fs.rmSync(base, { recursive: true, force: true }); }

@@ -208,6 +208,9 @@ function cmsCreateLinkEntry(string $targetDir, string $label, string $linkUrl, a
         ): array {
             $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
 
+            if ($pendingApproval && isset($config['work']['capabilities']['host'])) {
+                return ['config' => $config, 'error' => 'Submit a direct reference through this Host.'];
+            }
             if ($pendingApproval) {
                 foreach ($tree as &$existingItem) {
                     if (

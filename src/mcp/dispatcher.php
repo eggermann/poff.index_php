@@ -64,6 +64,7 @@ function mcpDispatchJsonRoute(
         case 'import-remote':
             $remoteInput = mcpReadRequestData();
             return handleImportRemote([
+                ...array_intersect_key($remoteInput, ['destinationWorkId' => true]),
                 'rootDir' => $rootDir,
                 'path' => (string) ($remoteInput['path'] ?? mcpRoutePath()),
                 'url' => (string) ($remoteInput['url'] ?? (mcpQueryString('url', '') ?? '')),

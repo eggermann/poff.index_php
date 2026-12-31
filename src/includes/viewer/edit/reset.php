@@ -255,6 +255,9 @@ function cmsResetFolderTarget(string $rootDir, string $relativePath): array
 
                 $nextConfig = $config;
                 $nextConfig['work'] = $defaultWork;
+                if (isset($config['work']['capabilities']['host'])) {
+                    $nextConfig['work']['capabilities']['host'] = $config['work']['capabilities']['host'];
+                }
                 $nextConfig['updatedAt'] = date('c');
                 if ($hasLayout) {
                     $state = cmsResetFolderReadTransactionState($targetDir);

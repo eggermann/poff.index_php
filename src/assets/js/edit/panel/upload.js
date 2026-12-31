@@ -91,6 +91,7 @@ export function renderUploadSectionHtml({ isFileTarget, isEmptyFolder, externalO
                         <input class="form-input" id="edit-link-url" type="url" name="link_url" placeholder="https://other.example/?view=1&path=folder">
                     </div>
                     <div class="edit-poff-takeover" id="editPoffTakeoverWrap" hidden>
+                        <div class="small-note" id="editPoffDestinationFolder"></div>
                         <div class="edit-poff-social-note">
                             <strong>Add work from another Pageoff page</strong>
                             <span>Paste its public work or collection URL. It appears here as an <b>External work</b>, while source creator keeps files and layout. Use HTTPS when available: HTTP exports can be changed in transit. Imported Node IDs and Work details are unverified; HTTPS reconnect checks the Node ID only, not who owns the Work.</span>
@@ -147,6 +148,7 @@ export function bindUploadDialog({
     editPanel,
     statusEl,
     uploadLimits,
+    importDestination,
     externalOnly = false,
     onUploadFiles,
     onCreateBlankFile,
@@ -166,6 +168,12 @@ export function bindUploadDialog({
     const uploadFilesEl = editPanel.querySelector('#edit-upload-files');
     const uploadFilePickerNameEl = editPanel.querySelector('#editUploadFilePickerName');
     const uploadSummaryEl = editPanel.querySelector('#editUploadSummary');
+    const folderLabel = editPanel.querySelector('#editPoffDestinationFolder');
+    if (folderLabel) {
+        folderLabel.textContent = importDestination
+            ? `Destination folder · /${importDestination.path}`
+            : 'Destination unavailable. Reload the Work before importing.';
+    }
     const uploadFilesWrapEl = editPanel.querySelector('#editUploadFilesWrap');
     const blankFileWrapEl = editPanel.querySelector('#editBlankFileWrap');
     const blankFileNameEl = editPanel.querySelector('#edit-blank-file-name');
@@ -508,7 +516,11 @@ export function bindUploadDialog({
                     });
                 }
                 } catch (err) {
-                    setStatusMessage(statusEl, err.message || 'Upload failed.');
+                    const message = err.message || 'Upload failed.';
+                    setStatusMessage(statusEl, message);
+                    if (readUploadMode() === 'poff' && uploadSummaryEl) {
+                        uploadSummaryEl.textContent = message;
+                    }
                 } finally {
                     uploadSubmitButton.disabled = false;
                 }

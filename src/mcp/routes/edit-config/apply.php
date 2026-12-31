@@ -24,7 +24,7 @@ function mcpApplyEditConfigPayload(array $config, array $payload, string $target
             if ($key === 'type') {
                 continue;
             }
-            $work[$key] = $value;
+            $work[$key] = $key === 'capabilities' ? PoffConfig::editedCapabilities($work, $value) : $value;
         }
     }
     if ($payload['workType'] !== '') {

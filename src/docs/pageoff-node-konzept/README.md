@@ -12,16 +12,16 @@ Der Commit `4f42aef` und die frühere Node-Studie dokumentieren drei eigenständ
 | Inhalte austauschen | Verlinken, einbetten, Export lesen oder lokal kopieren. Die Node-Studie belegte lokale Links, Einbettung und explizite Kopien. Der HTTP-Import ins Dateisystem hat eigene Regeln und sperrt localhost. |
 | Dienste nutzen | `converter-offers` und `convert-offered` bilden das Protokoll `poff-converter/1`. Ein Editor kann einen kompatiblen Anbieter per URL auswählen. |
 | Einen Node anmelden | `register-node` sendet URL, Titel, Kategorien und Katalog-URLs mit `poff-node/1` an ein Verzeichnis. Im Code ist `pageoff.de/index.php` die Vorgabe. Die Gegenstelle nutzt den vorhandenen Link-Upload. |
-| Eingänge sichten | `externalSubmissions.enabled` öffnet bereits den Link-Eingang eines Ordners. Er kann zulässige Absenderhosts und die Zahl offener Einträge begrenzen. Poff-Einträge können als unsichtbar und `pending` landen. Der bestehende Editor kann sie über die Sichtbarkeit freigeben. |
-| Redaktion berechtigen | Der heutige Editorzugang hängt am Installationsroot und an `.poff-auth.php`. Ordner können den Edit-Modus per `.edit.not-allow` sperren. Die README-Beschreibung zu `.edit.allow` ist für den heutigen Quellcode überholt. |
+| Eingänge sichten | `CURATED` sammelt offene Verweise im geschützten Host-Eingang. `OPEN` veröffentlicht zulässige Einreichungen sofort. Gewöhnliche Ordner behalten den bisherigen Link-Eingang. |
+| Redaktion berechtigen | Der Node-Besitzer vergibt im Work Editor Kuratorenschlüssel für genau einen Host und kann sie dort widerrufen. [Rechte und Grenzen](permissions-model.md#optional-host-permissions) |
 
 [Export und Import](../../mcp/routes/remote-content.php) · [Converter und Node-Anmeldung](../../mcp/routes/converter-network.php) · [Eingang](../../includes/viewer/edit/upload/links.php) · [Freigabe](../../includes/viewer/edit/action/save/layout-tree.php) · [Auth](../../includes/auth.php) · [Edit-Sperre](../../includes/edit-mode.php)
 
 ## Architekturstand
 
-Der verbindliche Konzeptstand ist [PageOff – Oberste Architektur](architektur.md). Er trennt Dateisystem und Metadaten, Core, optionales Host-Modul und Frontend-Kit. Hosts werden über `host` in `poff.config.json` aktiviert. `index.php` bleibt zunächst alleiniger ausgelieferter Einstieg; `server.php` ist nicht festgelegt.
+Der verbindliche Konzeptstand ist [PageOff – Oberste Architektur](architektur.md). Er trennt Dateisystem und Metadaten, Core, optionales Host-Modul und Frontend-Kit. Hosts werden über `work.capabilities.host` in `poff.config.json` aktiviert. `index.php` bleibt zunächst alleiniger ausgelieferter Einstieg; `server.php` ist nicht festgelegt.
 
-Work-IDs, Node-IDs, eindeutige lokale Auflösung, ein authentifizierter Move-Pfad und ein Offline-Werkzeug zur Node-ID-Rotation von Klonen sind implementiert und getestet. Remote-Referenzen tragen Quell-Node- und Work-ID. Die JSON-Routen `?mcp=1&route=…` sind die bestehende Node API; nur das Streamable-MCP-Protokoll ist der optionale MCP-Adapter. Noch offen sind die saubere Transport/Core-Trennung, ein einheitliches Graph-Modell, eine verpflichtende Klon-Startprüfung sowie Host-Grenzen und hostbezogene Redaktionsrechte. Das optionale Host-Modul bleibt ausdrücklich Zukunftsarbeit.
+Work-IDs, Node-IDs, eindeutige lokale Auflösung, ein authentifizierter Move-Pfad und ein Offline-Werkzeug zur Node-ID-Rotation von Klonen sind implementiert und getestet. Remote-Referenzen tragen Quell-Node- und Work-ID. Die JSON-Routen `?mcp=1&route=…` sind die bestehende Node API; nur das Streamable-MCP-Protokoll ist der optionale MCP-Adapter. Noch offen sind die saubere Transport/Core-Trennung, ein einheitliches Graph-Modell, eine verpflichtende Klon-Startprüfung und die Prüfung der Host-Funktion im gebauten Laufzeitsystem.
 
 - [Umgebungen und Testordner](umgebungen-und-tests.md)
 - [Oberste Architektur](architektur.md)

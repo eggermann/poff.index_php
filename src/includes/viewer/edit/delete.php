@@ -546,10 +546,7 @@ function cmsDeleteRemoteTreeReferenceUnlocked(string $rootDir, string $relativeP
                     continue;
                 }
 
-                array_splice($tree, (int) $index, 1);
-                $config['tree'] = array_values($tree);
-                $config['treeHash'] = hash('sha256', json_encode($config['tree']));
-                $config['updatedAt'] = date('c');
+                PoffConfig::unmountTreeEntry($config, (int) $index);
                 return ['config' => $config, 'error' => null];
             }
 

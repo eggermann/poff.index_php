@@ -32,7 +32,8 @@ function cmsBuildEditPromptRequest(array $ctx): array
         $layoutPreset,
         $editorDraft,
         cmsPromptParentConfig($ctx['rootDir'], $ctx['subjectRelativePath'], $ctx['subjectType'], $ctx['targetDir']),
-        $folderViewData
+        $folderViewData,
+        $ctx['rootDir']
     );
     if ($promptIsLayoutTarget && is_array($promptConfig['work']['layout'] ?? null)) {
         $promptContext['current']['activeLayout'] = [
@@ -77,6 +78,7 @@ function cmsBuildEditPromptRequest(array $ctx): array
             'Do not use Tailwind utility classes, inline style attributes, or <style> tags. Use semantic HTML and stable readable class names.',
             'Do not return "css" or "js" for work prompts. Work prompts update only the inner HBS partial; layout prompts own wrapper CSS and JS.',
         ]);
+    $responseFormatInstruction .= "\n" . 'Host settings are managed separately by the Folder owner. Omit work.capabilities.host and never propose a custom field named capabilities.';
     $sharedWorkSystemPrompt = array_merge([
         'You are a Handlebars (HBS) template generator for this single-page CMS.',
         cmsPromptSharedWorkPromptLead(),

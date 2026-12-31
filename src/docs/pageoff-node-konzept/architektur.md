@@ -40,7 +40,7 @@ Zielrichtung: Core-Operationen bleiben ohne Netzwerk oder MCP verfügbar. Die No
 
 ### Optionales Host-Modul
 
-Das Host-Modul ist das Ziel für eine optionale Fähigkeit eines Nodes. Es soll bestimmte Ordner als Hosts aktivieren, direkte Graph-Verbindungen verwalten und offene oder kuratierte Einreichungen sowie Host-Ordnerrechte bereitstellen. Dieses Modul ist noch nicht implementiert. Die bestehenden `externalSubmissions`-Einstellungen und Link-Upload-Funktionen sind Vorläufer, aber kein vollständiges Host-Modell.
+Das optionale Host-Modul verwendet bestehende Folder Works, stabile IDs und direkte Einträge im lokalen `tree`. `PoffHost` trifft Entscheidungen unter der Node-Sperre, der Editor-Adapter verarbeitet HTTP und die Ordneransicht bietet Einreichung und Moderation an. Die bisherige Link-Einreichung bleibt für gewöhnliche Ordner erhalten.
 
 Ein Host kann einen ganzen Node oder einzelne Works verknüpfen. Die Originalressource bleibt beim Ursprungs-Node. Eine Verbindung erstellt weder automatisch eine Dateikopie noch erfordert sie Synchronisation. Der lokale Host-Eintrag liegt im eigenen Parentfolder. Mehrere Hosts können dieselbe externe Ressource in unterschiedlichen Parentfoldern führen.
 
@@ -113,20 +113,13 @@ Das Zurücksetzen einer Folder-Work-Konfiguration läuft ebenfalls unter dem Nod
 
 ## Hosting und Redaktion
 
-Hosting wird für einen Ordner ausdrücklich über eine `host`-Konfiguration in der vorhandenen `poff.config.json` aktiviert. Eine zusätzliche `.allowhost`-Datei ist nicht vorgesehen.
+Der Node-Besitzer aktiviert einen Ordner im Work Editor unter **Host · Connections and moderation**. `work.capabilities.host` in der vorhandenen `poff.config.json` bindet den Modus an Node-ID, Work-ID und Aktivierung. Der private Eingang `hostInbox` liegt außerhalb des öffentlichen `tree` in derselben geschützten Konfiguration. Es gibt keine zusätzliche Aktivierungsdatei.
 
-Jeder Host legt die Behandlung von Einreichungen fest:
+- **OPEN** veröffentlicht zulässige direkte Verweise sofort.
+- **CURATED** hält sie bis zur Freigabe zurück. Einreichende können ihren eigenen offenen Beitrag mit dem einmal angezeigten Beleg zurückziehen.
+- **OFF** beendet die Annahme und die bisherige Delegation. Offene Beiträge müssen vorher entschieden werden. Bestehende Verbindungen bleiben erhalten.
 
-- **Open:** zulässige Einreichungen werden unmittelbar aufgenommen.
-- **Curated:** Einreichungen bleiben bis zur redaktionellen Freigabe verborgen.
-
-Andere Nodes können sich selbst anmelden; Redaktionen können Nodes und Works direkt hinzufügen.
-
-- **Ordnerinhaber:** aktiviert Hosts und vergibt Rechte.
-- **Redaktion:** verwaltet Einreichungen und bearbeitet lokale Works im zugewiesenen Bereich.
-- **Einreichende:** bieten Ressourcen zur Aufnahme an, sofern der Eingang dies zulässt.
-
-Redaktionsrechte gelten in Unterordnern weiter, bis eine neue Host-Grenze mit eigenen Rechten beginnt. Das Aufnehmen eines fremden Works gewährt keine Bearbeitungsrechte am Original.
+Der Node-Besitzer kann selbst moderieren und pro Host einen eigenen Kuratorenschlüssel ausstellen oder widerrufen. Kuratoren dürfen sichten, freigeben, ablehnen und die vom Host aufgenommenen Verbindungen entfernen. Ihre Rechte gelten ausschließlich im zugewiesenen Ordner. Auch verschachtelte Hosts brauchen eigene Freigaben. Layout-Vererbung bleibt davon unabhängig. Der Ursprungs-Node behält seine Works. Die [Rechtematrix](permissions-model.md#optional-host-permissions) beschreibt Laufzeiten, Pfadbindung, Grenzwerte und Migration.
 
 ## `index.php` und Host-Modul
 
@@ -142,9 +135,9 @@ Nodes nehmen einander auf, ohne ihre Unabhängigkeit aufzugeben. Jeder Host best
 
 **Bereits vorhanden:** dateibasiertes CMS, Viewer, Editor, Worktypes, Layout-Vererbung, externe Links, Remote-Exporte, lokale Kopien, Node-Anmeldungen, Einreichungs- und Freigabefunktionen, stabile Node- und lokale Work-IDs, additive Remote-Referenzen, eindeutige Work-ID-Auflösung und ein authentifizierter Move-Pfad. Diese Funktionen liegen noch teilweise in gemischten Schichten.
 
-**Beschlossen, aber noch nicht vollständig implementiert:** transportfreie Node-API-Services, MCP als optionaler Adapter, einheitliche Graph-Verbindungen, ein dokumentierter und getesteter Klon-Betriebsablauf, hostbezogene Redaktionsrechte, klare Host-Grenzen und optionales Host-Modul. Ein Offline-Rotationswerkzeug für Node-IDs besteht; der Dienststart eines geklonten Nodes wird dadurch nicht automatisch blockiert.
+**Beschlossen, aber noch nicht vollständig implementiert:** transportfreie Node-API-Services, MCP als optionaler Adapter, einheitliche Graph-Verbindungen, ein dokumentierter und getesteter Klon-Betriebsablauf. Ein Offline-Rotationswerkzeug für Node-IDs besteht; der Dienststart eines geklonten Nodes wird dadurch nicht automatisch blockiert.
 
-**Noch offen:** Migration echter Work-ID-Kollisionen, ob ein Node-Fork zusätzlich alle Work-IDs erneuert, wie ein Rotationsschritt in Klonabläufen verpflichtend wird, genaues Host-Konfigurationsschema, endgültiger PHP-Dateisplit und Schnittstelle für dynamische Netzwerknavigation. Domainwechsel ändern die Identität nicht; Node-ID-Rotation ist dagegen ein expliziter Identitätswechsel.
+**Noch offen:** Migration echter Work-ID-Kollisionen, ob ein Node-Fork zusätzlich alle Work-IDs erneuert, wie ein Rotationsschritt in Klonabläufen verpflichtend wird, endgültiger PHP-Dateisplit und Schnittstelle für dynamische Netzwerknavigation. Domainwechsel ändern die Identität nicht; Node-ID-Rotation ist dagegen ein expliziter Identitätswechsel.
 
 ## Architekturprinzip
 

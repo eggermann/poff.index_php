@@ -180,6 +180,39 @@ describe('prompt history helpers', () => {
     }));
   });
 
+  test('preserves code whitespace and never offers shortened CSS or JS as code', () => {
+    const code = { templateText: '<pre>A  B</pre>', nextCss: 'a {\n  color: red; }', nextJs: '// a\nshow("a  b");' };
+    const saved = buildTemplateHistorySnapshot({ ...code, isLayoutTarget: true });
+    expect(saved).toMatchObject({ template: code.templateText, css: code.nextCss, js: code.nextJs });
+    const long = buildTemplateHistorySnapshot({
+      templateText: 'a'.repeat(1001), nextCss: 'b'.repeat(401), nextJs: 'c'.repeat(321), isLayoutTarget: true,
+    });
+    expect(long).toMatchObject({ templateLength: 1001, cssLength: 401, jsLength: 321 });
+    expect(long.template.length).toBe(1000);
+    expect(long.css).toBeUndefined();
+    expect(long.js).toBeUndefined();
+  });
+
+  test('rejects partial history and mismatched targets before touching fields or saving', async () => {
+    const saveConfig = jest.fn();
+    const updatePromptEditorFields = jest.fn();
+    const setPromptStatus = jest.fn();
+    const workflows = loadPromptWorkflowHelpers().createPromptWindowWorkflows({
+      state: { activePath: 'example/.layout' },
+      currentSelection: () => ({ path: 'example/.layout', isLayout: true }),
+      setPromptStatus, saveConfig, updatePromptEditorFields,
+    });
+    for (const entry of [
+      { targetType: 'partial' }, { templateLength: '1400' }, { cssLength: 401 },
+      { jsLength: 321 }, { js: 'draft...', jsLength: '452' },
+    ]) {
+      expect(await workflows.restoreHistorySnapshot({ targetType: 'layout', template: '<main/>', ...entry })).toBe(false);
+    }
+    expect(setPromptStatus).toHaveBeenCalledTimes(5);
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(updatePromptEditorFields).not.toHaveBeenCalled();
+  });
+
   test('serializes template snapshots back into request history', () => {
     const history = [
       { role: 'user', content: 'Make it tighter.' },
@@ -358,6 +391,31 @@ describe('prompt workflows', () => {
     expect(reviewPromptCapabilityChange(current, { capabilities: current.capabilities }, confirm).changed).toBe(false);
   });
 
+  test('Host proposals and incomplete capability reviews cannot be approved through Prompt', () => {
+    const host = { mode: 'CURATED', activation: 'local-only' };
+    const converter = { type: 'converter', engine: 'imagemagick' };
+    const current = { capabilities: { host, converter } };
+    const approve = jest.fn(() => true);
+    for (const capabilities of [{ host: { mode: 'OPEN' } }, { host: null }, { host, converter: null },
+      null, 'invalid', [], { converter: { description: 'x'.repeat(2001) } }]) {
+      const result = reviewPromptCapabilityChange(current, { autoplay: true, capabilities }, approve);
+      expect(result.approved).toBe(false);
+      expect(result.work.autoplay).toBe(true);
+      expect(result.work.capabilities).toEqual(current.capabilities);
+      expect(result.message).toBeTruthy();
+    }
+    expect(approve).not.toHaveBeenCalled();
+    const disabled = reviewPromptCapabilityChange({}, { capabilities: { host: { mode: 'OPEN' } } }, approve);
+    expect(disabled.work).not.toHaveProperty('capabilities');
+    expect(disabled.message).toMatch(/Folder editor/);
+    expect(approve).not.toHaveBeenCalled();
+    const approved = reviewPromptCapabilityChange(current, { capabilities: { converter: { engine: 'other' } } }, approve);
+    expect(approved.approved).toBe(true);
+    expect(approve.mock.calls[0][0]).not.toContain('local-only');
+    expect(approve.mock.calls[0][0]).toContain('\n\n{');
+    expect(approved.work.capabilities.converter.engine).toBe('other');
+  });
+
   test('saves ordinary Prompt edits while retaining capability settings when approval is declined', async () => {
     const currentCapabilities = { converter: { type: 'converter', engine: 'imagemagick' } };
     const config = {
@@ -405,9 +463,8 @@ describe('prompt workflows', () => {
     await workflows.onSendPrompt();
 
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('trusted-php'));
-    expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({
-      work: { capabilities: currentCapabilities },
-    }), undefined);
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0]).not.toHaveProperty('work.capabilities');
     expect(saveConfig.mock.calls[0][0].layout).toEqual({});
   });
 
@@ -496,7 +553,7 @@ describe('prompt Graph relationship proposals', () => {
     );
     const declined = await confirmAndApplyPromptRelationshipProposals(
       proposal,
-      { path: 'gallery', previewPath: 'gallery', previewIsFile: false },
+      { path: 'gallery', previewPath: 'gallery', previewIsFile: false, destinationWorkId: 'gallery-id' },
       request,
       jest.fn(() => false),
     );
@@ -518,7 +575,7 @@ describe('prompt Graph relationship proposals', () => {
 
     const result = await confirmAndApplyPromptRelationshipProposals(
       proposals,
-      { path: 'gallery', previewPath: 'gallery', previewIsFile: false },
+      { path: 'gallery', previewPath: 'gallery', previewIsFile: false, destinationWorkId: 'gallery-id' },
       request,
       confirm,
     );
@@ -526,12 +583,14 @@ describe('prompt Graph relationship proposals', () => {
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('gallery'));
     expect(request).toHaveBeenNthCalledWith(1, 'import-remote', {
       path: 'gallery',
+      destinationWorkId: 'gallery-id',
       url: 'https://origin.example/export',
       mode: 'mount',
       mountPath: 'images/cover.jpg',
     });
     expect(request).toHaveBeenNthCalledWith(2, 'import-remote', {
       path: 'gallery',
+      destinationWorkId: 'gallery-id',
       url: 'https://other.example/export',
       mode: 'follow',
     });

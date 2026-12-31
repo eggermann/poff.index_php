@@ -991,26 +991,32 @@ test('reusing a compatible remote work presentation requests atomic HBS CSS and 
   });
 
   await controller.initEditMode();
-  await capturedPanelOptions.onApplyRemotePresentation({
-    statusEl: { textContent: '' },
-    trustRemoteScript: true,
-    offer: {
-      compatible: true,
-      localPresentation: { hasPresentation: true },
-      presentation: { scriptJs: 'document.body.dataset.approved = "yes";' },
-      remote: {
-        url: 'https://pageoff.de/gallery/?view=1&file=hero.jpg',
-        title: 'Fullscreen image',
-        mimeType: 'image/jpeg',
-      },
+  const reviewRevision = 'd'.repeat(64);
+  const offer = {
+    compatible: true,
+    local: { path: 'photo.jpg' },
+    reviewRevision,
+    localPresentation: { hasPresentation: true },
+    presentation: { scriptJs: 'document.body.dataset.approved = "yes";' },
+    remote: {
+      url: 'https://pageoff.de/gallery/?view=1&file=hero.jpg',
+      title: 'Fullscreen image',
+      mimeType: 'image/jpeg',
     },
-  });
-
+  };
+  for (const stale of [{ local: { path: 'another.jpg' } }, { reviewRevision: undefined }]) {
+    await expect(capturedPanelOptions.onApplyRemotePresentation({
+      offer: { ...offer, ...stale }, trustRemoteScript: true,
+    })).rejects.toThrow('Check the presentation again');
+    expect(requestedRoute).toBeNull();
+  }
+  await capturedPanelOptions.onApplyRemotePresentation({ offer, trustRemoteScript: true });
   expect(requestedRoute).toBe('remote-work-presentation');
   expect(requestedPayload).toEqual({
     path: 'photo.jpg',
     url: 'https://pageoff.de/gallery/?view=1&file=hero.jpg',
     action: 'copy',
+    reviewRevision,
     confirmReplace: true,
     trustRemoteScript: true,
   });

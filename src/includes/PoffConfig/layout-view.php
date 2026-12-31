@@ -228,9 +228,12 @@ trait PoffConfigLayoutViewHelpers
         $sectionTemplatePath = null;
         $resolved['sectionDirectory'] = '';
 
+        // A saved custom wrapper is local even when it lives in Work metadata.
+        // A parent containing only style.css must not redirect its JS to a missing script.js.
+        $customWrapper = $preset === 'custom' && trim((string) ($resolved['template'] ?? '')) !== '';
         if ($hasLocalWrapperFiles) {
             $layoutDir = $localLayoutDir;
-        } elseif (is_array($inheritedLayout) && self::hasWrapperFiles($inheritedLayout['absolute'])) {
+        } elseif (!$customWrapper && is_array($inheritedLayout) && self::hasWrapperFiles($inheritedLayout['absolute'])) {
             $layoutDir = $inheritedLayout['absolute'];
             $resolved['directory'] = $inheritedLayout['relative'];
         }

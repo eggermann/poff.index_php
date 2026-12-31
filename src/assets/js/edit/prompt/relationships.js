@@ -63,7 +63,8 @@ export async function confirmAndApplyPromptRelationshipProposals(
 
     const hasTargetPath = typeof selection?.previewPath === 'string' || typeof selection?.path === 'string';
     const targetPath = typeof selection?.previewPath === 'string' ? selection.previewPath : selection?.path;
-    if (!hasTargetPath || selection?.isLayout === true || selection?.previewIsFile === true || selection?.isFile === true) {
+    const destinationWorkId = String(selection?.destinationWorkId || '').trim();
+    if (!destinationWorkId || !hasTargetPath || selection?.isLayout === true || selection?.previewIsFile === true || selection?.isFile === true) {
         return {
             status: 'skipped',
             applied: 0,
@@ -100,6 +101,7 @@ export async function confirmAndApplyPromptRelationshipProposals(
     for (const proposal of proposals) {
         const payload = {
             path: targetPath,
+            destinationWorkId,
             url: proposal.url,
             mode: proposal.mode,
         };

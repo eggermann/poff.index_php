@@ -19,7 +19,7 @@ function renderViewerShell(array $payload): void
     $layoutJsInlineAfterHref = trim((string) ($layout['jsInlineAfterHref'] ?? ''));
     $isPreviewFetch = strtolower((string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'fetch-preview';
     $viewerShellCss = $isPreviewFetch ? '' : trim((string) ($GLOBALS['__embeddedViewerShellCss'] ?? ''));
-    if ($viewerShellCss === '' && !$isPreviewFetch) {
+    if ($viewerShellCss === '' && !$isPreviewFetch && !defined('POFF_RUNTIME_NODE_ROOT')) {
         $projectRootDir = function_exists('cmsProjectRootDir') ? cmsProjectRootDir() : dirname(__DIR__, 4);
         $viewerShellCssPath = rtrim($projectRootDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'app.css';
         $viewerShellCss = is_file($viewerShellCssPath) ? trim((string) file_get_contents($viewerShellCssPath)) : '';
@@ -45,6 +45,12 @@ function renderViewerShell(array $payload): void
     $html .= "    <div class=\"viewer block min-h-screen w-full overflow-x-hidden overflow-y-auto bg-slate-950\" data-viewer-type=\"{$safeType}\">\n";
     $html .= $bodyContent . "\n";
     $html .= "    </div>\n";
+    // The in-app preview binds its own imported module when navigation replaces the folder.
+    if (!$isPreviewFetch && $rawType === 'folder' && str_contains($bodyContent, 'data-host-panel')) {
+        $panel = $GLOBALS['__embeddedHostPanel'] ?? file_get_contents(__DIR__ . '/../../../assets/js/host-panel.js');
+        $html .= '<script type="module">' . str_ireplace('</script', '<\/script', $panel)
+            . "bindHostPanel(document.querySelector('[data-host-panel]'));</script>\n";
+    }
     if (str_contains($bodyContent, 'data-markdown-playground')) {
         $playground = $GLOBALS['__embeddedMarkdownPlayground']
             ?? file_get_contents(__DIR__ . '/../../../assets/js/markdown-playground.js');

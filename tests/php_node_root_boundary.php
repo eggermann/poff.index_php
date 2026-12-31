@@ -27,6 +27,35 @@ if (!preg_match('/\/\/ Initialize path variables[^\n]*\n(.*?)\$currentScript =/s
 }
 $initialization = str_replace('__DIR__', var_export($nodeDirectory, true), $match[1]);
 eval($initialization);
+if (($argv[4] ?? '') === 'layout') {
+    require_once __DIR__ . '/../src/includes/PoffConfig.php';
+    require_once __DIR__ . '/../src/includes/Worktype.php';
+    $categories = new ReflectionMethod(Worktype::class, 'collectSharedCategories');
+    echo json_encode([
+        'categories' => $categories->invoke(null),
+        'root' => cmsProjectRootDir(),
+        'hint' => cmsProjectRootDir($queryBase),
+        'inherited' => PoffConfig::hydrateConfigLayout([], $baseDir . '/album/room')['work']['layout']['inheritedDirectory'] ?? null,
+        'layout' => PoffConfig::resolveOriginalLayoutDirectory('album/.layout', $baseDir),
+        'child' => PoffConfig::resolveRelativeDirectory('child/album/.layout'),
+    ], JSON_THROW_ON_ERROR);
+    exit;
+}
+if (($argv[4] ?? '') === 'config') {
+    require_once __DIR__ . '/../vendor/autoload.php';
+    require_once __DIR__ . '/../src/includes/functions.php';
+    require_once __DIR__ . '/../src/includes/MediaType.php';
+    require_once __DIR__ . '/../src/includes/Worktype.php';
+    require_once __DIR__ . '/../src/includes/PoffConfig.php';
+    require_once __DIR__ . '/../src/includes/viewer/utils.php';
+    require_once __DIR__ . '/../src/includes/viewer/edit.php';
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['HTTP_X_POFF_EDITOR_AUTH'] = trim(stream_get_contents(STDIN));
+    $_GET['edit'] = 'config';
+    $_GET['path'] = 'marker.txt';
+    cmsHandleEditAction($baseDir);
+    exit(1);
+}
 $viewerTarget = cmsResolvePhysicalTarget($baseDir, 'marker.txt');
 $mcpTarget = mcpResolveFileInsideRoot($baseDir, 'marker.txt');
 echo json_encode([

@@ -90,6 +90,34 @@ try {
     $afterRelease = $admission($asyncRequest, static fn() => new Response(200));
     mcpHttpAuthAssert($afterRelease instanceof Response && $afterRelease->getStatusCode() === 200, 'Completed requests must release admission capacity.');
 
+    $admit = mcpStreamableAdmissionMiddleware();
+    $pendingOne = new Deferred();
+    $pendingTwo = new Deferred();
+    $one = $admit($asyncRequest, static fn() => $pendingOne->promise());
+    $two = $admit($asyncRequest, static fn() => $pendingTwo->promise());
+    mcpHttpAuthAssert($one instanceof PromiseInterface && $two instanceof PromiseInterface, 'Two requests should fit the default listener budget.');
+    $overflow = $admit($asyncRequest, static fn() => throw new LogicException('Excess work dispatched.'));
+    mcpHttpAuthAssert($overflow->getStatusCode() === 503 && $overflow->getHeaderLine('Retry-After') === '1',
+        'A third request must receive an immediate retry response.');
+    $failure = new RuntimeException('Synthetic tool failure');
+    $seen = null;
+    $one->catch(static function (Throwable $error) use (&$seen): void { $seen = $error; });
+    $pendingOne->reject($failure);
+    mcpHttpAuthAssert($seen === $failure, 'The admission layer must preserve asynchronous failure.');
+    try {
+        $admit($asyncRequest, static fn() => throw $failure);
+        throw new LogicException('Rejected promise did not release capacity.');
+    } catch (RuntimeException $error) {
+        mcpHttpAuthAssert($error === $failure, 'The admission layer must preserve synchronous failure.');
+    }
+    $replacement = new Deferred();
+    $retry = $admit($asyncRequest, static fn() => $replacement->promise());
+    mcpHttpAuthAssert($retry instanceof PromiseInterface, 'Synchronous failure must release capacity.');
+    $stillFull = $admit($asyncRequest, static fn() => new Response(200));
+    mcpHttpAuthAssert($stillFull->getStatusCode() === 503, 'A failed request must only release its own slot.');
+    $pendingTwo->resolve(new Response(200));
+    $replacement->resolve(new Response(200));
+
     $batchLimit = mcpStreamableBatchLimitMiddleware(2);
     $batchBody = json_encode([['jsonrpc' => '2.0'], ['jsonrpc' => '2.0'], ['jsonrpc' => '2.0']]);
     $batchRequest = new ServerRequest('POST', 'http://127.0.0.1:8080/mcp', [], $batchBody);
@@ -101,6 +129,8 @@ try {
     mcpHttpAuthAssert($batchResponse instanceof Response && $batchResponse->getStatusCode() === 413 && !$batchDispatched, 'Oversized JSON-RPC batches must be denied before dispatch.');
     $nestedBatch = '[{"items":[1,{"value":","}]},{"text":"comma, bracket ] brace }"}]';
     mcpHttpAuthAssert(mcpStreamableJsonBatchCount($nestedBatch, 2) === 2, 'Batch counting must ignore nested separators and delimiters inside strings.');
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount($nestedBatch) === 2, 'The default JSON limit must accept two entries.');
+    mcpHttpAuthAssert(mcpStreamableJsonBatchCount('[{},{},{},{}]') === 3, 'Default counting must stop on the first excess entry.');
     mcpHttpAuthAssert(mcpStreamableJsonBatchCount($nestedBatch, 1) === 2, 'Batch counting must stop as soon as the request limit is exceeded.');
     mcpHttpAuthAssert(mcpStreamableJsonBatchCount('[]  ', 2) === 0, 'Empty top-level batches must count as empty.');
     mcpHttpAuthAssert(mcpStreamableJsonBatchCount('[1,,2]', 2) === null, 'Malformed batches must be left for the protocol parser.');

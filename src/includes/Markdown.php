@@ -8,6 +8,8 @@ require_once __DIR__ . '/third-party/parsedown/Parsedown.php';
 final class PoffMarkdown extends Parsedown
 {
     public const MAX_BYTES = 262144;
+    private const MAX_HTML_BYTES = 2097152;
+    private int $htmlBytes = 0;
     private int $depth = 0;
     private int $remaining = 12000;
 
@@ -31,7 +33,12 @@ final class PoffMarkdown extends Parsedown
             throw new LengthException('Markdown preview limit exceeded.');
         }
         // Keep the standalone download usable on PHP hosts without mbstring.
-        return (new self($path))->text(str_replace("\t", '    ', $text));
+        $html = (new self($path))->text(str_replace("\t", '    ', $text));
+        // Parsedown adds separators between top-level blocks outside element().
+        if (strlen($html) > self::MAX_HTML_BYTES) {
+            throw new LengthException('Markdown preview limit exceeded.');
+        }
+        return $html;
     }
 
     protected function element(array $Element)
@@ -40,7 +47,15 @@ final class PoffMarkdown extends Parsedown
             throw new LengthException('Markdown preview too complex.');
         }
         try {
-            return parent::element($Element);
+            // Reference links can expand many times. Bound siblings as they render,
+            // then replace child charges with the enclosing markup counted once.
+            $before = $this->htmlBytes;
+            $html = parent::element($Element);
+            $this->htmlBytes = $before + strlen($html);
+            if ($this->htmlBytes > self::MAX_HTML_BYTES) {
+                throw new LengthException('Markdown preview limit exceeded.');
+            }
+            return $html;
         } finally {
             --$this->depth;
         }

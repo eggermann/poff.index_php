@@ -23,20 +23,33 @@ function handleReconnectNode(string $rootDir, array $input, string $method, ?cal
     }
 
     try {
-        if (PoffNodeIdentity::read($rootDir) === $nodeId) {
+        $localId = PoffNodeIdentity::read($rootDir);
+        if ($localId === $nodeId) {
             return ['ok' => false, 'error' => 'This is the local node ID.'];
         }
+        $previous = PoffRemoteNodeAddresses::addressForUpdate($rootDir, $nodeId);
+        // Keep the network request outside both local locks.
         $fetchIdentity ??= 'mcpFetchRemoteNodeIdentity';
         $reportedId = $fetchIdentity($url);
         if (PoffNodeIdentity::normalizeId($reportedId) !== $nodeId) {
             return ['ok' => false, 'error' => 'The address did not confirm the expected node ID.'];
         }
-        PoffRemoteNodeAddresses::remember($rootDir, $nodeId, $url);
+        return PoffConfig::withNodeMutationLock($rootDir, static function () use (
+            $rootDir, $localId, $nodeId, $url, $previous
+        ): array {
+            $access = mcpEditorAccessState($rootDir);
+            if (!$access['allowed']) {
+                return ['ok' => false, 'error' => 'Editor access expired or was revoked.'] + $access;
+            }
+            if (PoffNodeIdentity::read($rootDir) !== $localId) {
+                return ['ok' => false, 'error' => 'Local node identity changed during verification. Reconnect again.'];
+            }
+            PoffRemoteNodeAddresses::remember($rootDir, $nodeId, $url, $previous);
+            return ['ok' => true, 'nodeId' => $nodeId, 'url' => $url];
+        });
     } catch (RuntimeException $exception) {
         return ['ok' => false, 'error' => $exception->getMessage()];
     }
-
-    return ['ok' => true, 'nodeId' => $nodeId, 'url' => $url];
 }
 
 function mcpFetchRemoteNodeIdentity(string $url): ?string

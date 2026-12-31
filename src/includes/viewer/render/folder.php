@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../../Core/Host.php';
+
 function cmsCompactFolderRenderTree(array $items, int $depthRemaining): array
 {
     $compacted = [];
@@ -73,14 +75,19 @@ function cmsUseConfirmedWorkLinks(array $items, array $addresses): array
 {
     foreach ($items as &$item) {
         if (!empty($item['isVirtual'])) {
-            $isParent = !empty($item['isParentLink']);
-            $url = $isParent
+            $nodeUrl = !empty($item['isParentLink'])
                 ? PoffRemoteNodeAddresses::parentLinkUrl($addresses, $item)
-                : PoffRemoteNodeAddresses::workUrl($addresses, $item);
+                : PoffRemoteNodeAddresses::confirmedNodeUrl($addresses, $item);
+            $url = $nodeUrl !== '' ? $nodeUrl : PoffRemoteNodeAddresses::workUrl($addresses, $item);
             if ($url !== '') {
-                $viewerHref = $isParent ? $url : cmsBuildViewerHrefFromRelativePath($item['relativePath'], $item['isFile']);
+                $viewerHref = $nodeUrl !== '' ? $url : cmsBuildViewerHrefFromRelativePath($item['relativePath'], $item['isFile']);
                 foreach (['viewerHref', 'viewUrl', 'workUrl', 'pageLink', 'pageUrl'] as $field) {
                     $item[$field] = $viewerHref;
+                }
+                if ($nodeUrl !== '') {
+                    foreach (['rawHref', 'assetUrl', 'assetLink', 'srcUrl', 'sourceUrl'] as $field) {
+                        $item[$field] = $nodeUrl;
+                    }
                 }
                 $item['linkUrl'] = $url;
             }
@@ -164,6 +171,7 @@ function cmsBuildFolderViewerSnapshotPayload(string $relativePath, string $fullP
     }
 
     $context = [
+        'host' => $rootDir !== null ? PoffHost::publicInfo($folderConfig ?? [], $rootDir) : [],
         'path' => $relativePath,
         'viewerHref' => $viewerHref,
         'viewUrl' => $viewerHref,
@@ -296,7 +304,14 @@ function cmsBuildRemoteFolderViewerPayload(
     if ($mountPath === '' || cmsIsHiddenSystemPath($mountPath) || cmsPathHasSymlinkComponent($rootDir, $mountPath)) {
         return null;
     }
-    $mountedReference = cmsResolveConfiguredTreeItem($rootDir, $mountPath, false);
+    // A moved mount belongs to its physical Parentfolder. Cached descendants in
+    // the root tree cannot authorize navigation once the direct edge is gone.
+    $edge = cmsResolveConfiguredRemoteTreeReference($rootDir, $mountPath);
+    if (empty($edge['directEdge']) || ($edge['configured']['visible'] ?? true) === false
+        || cmsIsHiddenSystemEntry((string) ($edge['configured']['name'] ?? ''))) {
+        return null;
+    }
+    $mountedReference = $edge['configured'];
     $mountNodeId = PoffNodeIdentity::normalizeId($mountReference['remoteNodeId'] ?? null);
     $mountWorkId = PoffConfig::normalizeWorkId($mountReference['remoteWorkId'] ?? null);
     if (!is_array($mountedReference)

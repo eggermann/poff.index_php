@@ -1,3 +1,6 @@
+import { getEditorAuthToken } from '../../api/edit.js';
+import { bindHostPanel } from '../../host-panel.js';
+import { setStatusMessage } from '../status.js';
 import { escapeHtml } from '../../core/utils.js';
 import { loadPromptSettings } from '../prompt/storage.js';
 import { renderPromptWindow } from '../prompt-window.js';
@@ -125,6 +128,7 @@ export function renderEditPanel({
     const canRenderPublicExternalSubmission = !status?.auth?.canEdit
         && status?.auth?.editModeAllowed !== false
         && status?.target !== 'file'
+        && !config?.work?.capabilities?.host
         && config?.externalSubmissions?.enabled === true;
     editPanel.hidden = false;
     if (canRenderPublicExternalSubmission) {
@@ -234,6 +238,24 @@ export function renderEditPanel({
             ...status,
             relativePath,
         })}
+        ${status?.target === 'folder' && config?.work?.type !== 'converter' ? `
+            <details id="editHostPanel" class="folder-host" data-path="${escapeHtml(relativePath)}">
+                <summary>Host · Connections and moderation</summary>
+                <p>Changes apply immediately to this folder only. Reload the folder to see published changes.</p>
+                <label>Admission
+                    <select data-field="mode" disabled>
+                        <option value="OFF">Off</option>
+                        <option value="CURATED">Curated · review first</option>
+                        <option value="OPEN">Open · publish immediately</option>
+                    </select>
+                </label>
+                <button type="button" data-action="configure" disabled>Apply mode</button>
+                <button type="button" data-action="inspect">Refresh</button>
+                <button type="button" data-action="issue" hidden>Issue 7-day curator token</button>
+                <output aria-live="polite"></output>
+                <code data-proof></code>
+                <div data-review></div>
+            </details>` : ''}
         <form id="inlineEditForm" class="edit-inline">
             <div>
                 <label class="edit-label" for="edit-title">Title</label>
@@ -246,7 +268,7 @@ export function renderEditPanel({
             ${status?.target === 'file' || status?.target === 'folder' || (config?.work && typeof config.work === 'object' && Object.keys(config.work).some((key) => !RESERVED_WORK_CONFIG_KEYS.has(key) || key === 'type'))
                 ? renderWorkConfigFieldsSection(config)
                 : ''}
-            ${renderExternalSubmissionsSection(config, isFileTarget)}
+            ${config?.work?.capabilities?.host ? '' : renderExternalSubmissionsSection(config, isFileTarget)}
             <div class="edit-work-fields">
                 <div class="edit-work-fields-header">
                     <div>
@@ -289,6 +311,8 @@ export function renderEditPanel({
     const passwordForm = editPanel.querySelector('#editPasswordForm');
     const passwordStatusEl = editPanel.querySelector('#editPasswordStatus');
     const statusEl = editPanel.querySelector('#editInlineStatus');
+    const hostPanel = editPanel.querySelector('#editHostPanel');
+    if (hostPanel) bindHostPanel(hostPanel, getEditorAuthToken);
     const moreToggle = editPanel.querySelector('#editMoreToggle');
     const passwordDetailsEl = editPanel.querySelector('#editPasswordDetails');
     const resetFolderWorkButton = editPanel.querySelector('#editResetFolderWork');
@@ -511,7 +535,14 @@ export function renderEditPanel({
     }
     if (createConverterButton && typeof onCreateConverter === 'function') {
         createConverterButton.addEventListener('click', async () => {
-            await onCreateConverter({ statusEl, form });
+            createConverterButton.disabled = true;
+            try {
+                await onCreateConverter({ statusEl, form });
+            } catch (error) {
+                setStatusMessage(statusEl, error?.message || 'Creating converter failed.');
+            } finally {
+                createConverterButton.disabled = false;
+            }
         });
     }
     const localConvertersButton = editPanel.querySelector('#editLoadLocalConverters');
@@ -532,23 +563,29 @@ export function renderEditPanel({
             Promise.resolve().then(loadConverterNode);
         }
     }
+    const clearPresentationReview = () => {
+        inspectedRemotePresentation = null;
+        if (remotePresentationTrustScript) remotePresentationTrustScript.checked = false;
+        if (remotePresentationScriptTrust) remotePresentationScriptTrust.hidden = true;
+        if (remotePresentationOffer) {
+            remotePresentationOffer.hidden = true;
+            remotePresentationOffer.classList.remove('is-compatible', 'is-incompatible');
+        }
+        if (remotePresentationApplyButton) remotePresentationApplyButton.disabled = true;
+    };
     if (remotePresentationUrlInput && remotePresentationCheckButton && typeof onInspectRemotePresentation === 'function') {
+        remotePresentationUrlInput.addEventListener('input', () => {
+            clearPresentationReview();
+            setStatusMessage(remotePresentationStatus, '');
+        });
         remotePresentationCheckButton.addEventListener('click', async () => {
             const sourceUrl = String(remotePresentationUrlInput.value || '').trim();
-            inspectedRemotePresentation = null;
-            if (remotePresentationTrustScript) remotePresentationTrustScript.checked = false;
-            if (remotePresentationScriptTrust) remotePresentationScriptTrust.hidden = true;
+            clearPresentationReview();
             remotePresentationCheckButton.disabled = true;
             remotePresentationCheckButton.textContent = 'Checking...';
-            if (remotePresentationOffer) {
-                remotePresentationOffer.hidden = true;
-                remotePresentationOffer.classList.remove('is-compatible', 'is-incompatible');
-            }
-            if (remotePresentationApplyButton) {
-                remotePresentationApplyButton.disabled = true;
-            }
             try {
                 const offer = await onInspectRemotePresentation({ sourceUrl, statusEl: remotePresentationStatus });
+                if (String(remotePresentationUrlInput.value || '').trim() !== sourceUrl) return;
                 inspectedRemotePresentation = offer;
                 const compatible = offer?.compatible === true;
                 const remote = offer?.remote && typeof offer.remote === 'object' ? offer.remote : {};
@@ -617,7 +654,9 @@ export function renderEditPanel({
     }
     if (remotePresentationApplyButton && typeof onApplyRemotePresentation === 'function') {
         remotePresentationApplyButton.addEventListener('click', async () => {
-            if (!inspectedRemotePresentation?.compatible) {
+            if (!inspectedRemotePresentation?.compatible
+                || inspectedRemotePresentation.remote?.url !== remotePresentationUrlInput?.value.trim()) {
+                clearPresentationReview();
                 return;
             }
             const scriptRequiresTrust = String(inspectedRemotePresentation?.presentation?.scriptJs || '').trim() !== '';
@@ -626,6 +665,9 @@ export function renderEditPanel({
             }
             remotePresentationApplyButton.disabled = true;
             remotePresentationApplyButton.textContent = 'Copying complete presentation...';
+            remotePresentationCheckButton.disabled = true;
+            remotePresentationUrlInput.disabled = true;
+            if (remotePresentationTrustScript) remotePresentationTrustScript.disabled = true;
             try {
                 const result = await onApplyRemotePresentation({
                     offer: inspectedRemotePresentation,
@@ -639,11 +681,12 @@ export function renderEditPanel({
                     true
                 );
             } catch (error) {
-                remotePresentationApplyButton.disabled = false;
-                remotePresentationApplyButton.textContent = inspectedRemotePresentation?.localPresentation?.hasPresentation
-                    ? 'Replace complete presentation'
-                    : 'Copy complete presentation';
                 setStatusMessage(remotePresentationStatus, error?.message || 'Presentation copy failed.');
+            } finally {
+                clearPresentationReview();
+                remotePresentationCheckButton.disabled = false;
+                remotePresentationUrlInput.disabled = false;
+                if (remotePresentationTrustScript) remotePresentationTrustScript.disabled = false;
             }
         });
     }
@@ -675,6 +718,7 @@ export function renderEditPanel({
         editPanel,
         statusEl,
         uploadLimits: status?.uploadLimits || null,
+        importDestination: status?.importDestination,
         externalOnly: false,
         onUploadFiles,
         onCreateBlankFile,

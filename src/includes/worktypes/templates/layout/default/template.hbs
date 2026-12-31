@@ -7,6 +7,11 @@
                 src="{{layout.baseHref}}/poff.profile.jpg"
                 alt="Poff profile"
             >
+            {{else}}
+            <svg class="poff-default-layout__profile" viewBox="0 0 56 56" aria-hidden="true">
+                <path fill="currentColor" fill-rule="evenodd" d="M16 43V13h14a10 10 0 0 1 0 20h-7v10zm7-16h7a4 4 0 0 0 0-8h-7z"/>
+                <circle cx="39" cy="40" r="4" fill="#e65c36"/>
+            </svg>
             {{/unless}}
         </div>
         <div class="poff-default-layout__header-copy">

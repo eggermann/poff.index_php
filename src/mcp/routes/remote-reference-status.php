@@ -37,6 +37,15 @@ function handleRemoteReferenceStatus(
         return mcpRemoteReferenceStatusResult('unknown');
     }
 
+    // Older clients supply only the path. Never probe a replacement for a selected edge.
+    if (array_key_exists('reference', $input)) {
+        $expected = $input['reference'];
+        if (!is_array($expected) || ($expected['nodeId'] ?? null) !== $nodeId
+            || ($expected['workId'] ?? null) !== $workId) {
+            return ['ok' => false, 'staleTarget' => true, 'error' => 'Mounted reference changed. Reload before checking.'];
+        }
+    }
+
     $addresses = PoffRemoteNodeAddresses::load($rootDir);
     $address = PoffRemoteNodeAddresses::normalizeUrl($addresses[$nodeId] ?? null);
     if ($address === '') {

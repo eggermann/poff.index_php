@@ -219,13 +219,15 @@ function runFileCopierCleanup(rootDir) {
   });
 }
 
-function runIsolatedPhpBuild(outputDir) {
+function runIsolatedPhpBuild(outputDir, parent) {
   return new Promise((resolve, reject) => {
     const relativeOutputDir = path.relative(ROOT, outputDir);
     const proc = spawn('php', [path.join(ROOT, 'build/build.php')], {
       cwd: ROOT,
       env: withTestEnv({
         POFF_BUILD_MODE: 'development',
+        POFF_PARENT_NODE_URL: parent?.url || '',
+        POFF_PARENT_NODE_ID: parent?.id || '',
         POFF_OUTPUT_DIR: relativeOutputDir,
         POFF_SKIP_DISTRIBUTION_COPIES: '1',
       }),
@@ -2704,6 +2706,25 @@ describe('MCP create route helper (CLI)', () => {
     }
   });
 
+  test.each(['', 'child'])('local copy recovery preserves a marked Node in stage/%s', async relative => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-copy-stage-owner-'));
+    const stage = path.join(root, 'poff', '.poff-copy-abc123');
+    const marker = path.join(stage, relative, 'poff.node.json');
+    try {
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, '{"schemaVersion":1,"id":"poff_node_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}');
+      fs.writeFileSync(path.join(stage, 'note.txt'), 'preserve sibling');
+      fs.writeFileSync(path.join(root, 'poff', 'source.txt'), 'original');
+      const result = await runCreateAtRoot(root, ['--dest=other.txt', '--path=source.txt']);
+      expect(result.copied).toBe(false);
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(fs.readFileSync(path.join(stage, 'note.txt'), 'utf8')).toBe('preserve sibling');
+      expect(fs.existsSync(path.join(root, 'poff', 'other.txt'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('local copy recovery preserves an over-count private stage intact', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-copy-stage-count-bound-'));
     const sourceDir = path.join(tempRoot, 'poff', 'source');
@@ -4237,8 +4258,8 @@ describe('MCP create route helper (CLI)', () => {
 
       expect(fs.readFileSync(path.join(destination, 'renamed.txt'), 'utf8')).toBe('recover complete Work');
       expect(fs.readFileSync(path.join(destination, '.works', 'renamed.txt.layout', 'template.hbs'), 'utf8')).toBe('<p>recovery</p>');
-      expect(JSON.parse(fs.readFileSync(path.join(destination, '.works', 'renamed.txt.config.json'), 'utf8')).id)
-        .toBe('poff_move_recovery_file');
+      expect(JSON.parse(fs.readFileSync(path.join(destination, '.works', 'renamed.txt.config.json'), 'utf8')))
+        .toMatchObject({ id: 'poff_move_recovery_file', size: Buffer.byteLength('recover complete Work') });
       expect(fs.existsSync(path.join(source, 'note.txt'))).toBe(false);
       expect(fs.existsSync(path.join(sourceWorks, 'note.txt.config.json'))).toBe(false);
       const sourceTree = JSON.parse(fs.readFileSync(path.join(source, 'poff.config.json'), 'utf8')).tree;
@@ -4783,11 +4804,12 @@ describe('MCP create route helper (CLI)', () => {
         { name: 'photo.jpg' },
         { name: '../unsafe?.jpg' },
         { srcUrl: 'https://origin.example/', extension: '.png' },
+        { srcUrl: 'https://origin.example/', extension: 'folder/file' },
       ],
     });
 
     expect(result.items.map((item) => item.name)).toEqual(['photo.jpg', 'unsafe?.jpg']);
-    expect(result.names).toEqual(['photo.jpg', 'photo-2.jpg', 'unsafe-.jpg', 'remote-file-4.png']);
+    expect(result.names).toEqual(['photo.jpg', 'photo-2.jpg', 'unsafe-.jpg', 'remote-file-4.png', 'remote-file-5']);
   });
 
   test('MCP prompt response reader stops at its configured byte limit', async () => {
@@ -5511,6 +5533,12 @@ describe('MCP create route helper (CLI)', () => {
       }),
     ]));
     expect(JSON.stringify(result.prompt)).not.toContain('?view=1&path=%3Fview%3D1%26path%3Dlinkone');
+  });
+
+  test.each(['{{> works}}', '{{> work}}', '{{>works }}'])('keeps the existing custom layout slot %s without adding a second main', async slot => {
+    const template = '<main class="annex">' + slot + '</main>';
+    const result = await runPromptModelParse('layout', JSON.stringify({ template }));
+    expect(result.template).toBe(template);
   });
 
   test('parses layout prompt JSON with css/js and restores the required default main block', async () => {
@@ -7031,6 +7059,7 @@ test('converter offers require explicit adapter-supplied Node URL and identity',
     const provider = path.join(root, 'provider');
     fs.mkdirSync(consumer);
     fs.mkdirSync(provider);
+    fs.writeFileSync(path.join(consumer, 'poff.node.json'), JSON.stringify({ schemaVersion: 1, id: 'poff_node_' + 'a'.repeat(32) }));
     fs.writeFileSync(path.join(consumer, '.edit.allow'), '');
     fs.writeFileSync(path.join(consumer, 'source.txt'), 'hello peer');
     const originalImage = fs.readFileSync(path.join(ROOT, 'archive/scan-001.tiff'));
@@ -7142,6 +7171,7 @@ test('converter offers require explicit adapter-supplied Node URL and identity',
       const sidecar = JSON.parse(fs.readFileSync(path.join(consumer, '.works', 'result.txt.config.json'), 'utf8'));
       expect(sidecar.generatedBy.node).toBe(providerNodeId);
       expect(sidecar.sourceWork).toBe('source.txt');
+      await verifyFourNodeHost(root, consumer, providerNodeId, sidecar.id);
 
       fs.writeFileSync(path.join(provider, 'profile-source.txt'), 'original profile source');
       fs.writeFileSync(path.join(consumer, 'profile-source.txt'), 'original profile source');
@@ -11319,6 +11349,14 @@ describe('Worktype HBS renderer', () => {
     expect(htaccessCatalog.choices.find(({ value }) => value === 'htaccess').extensions).toEqual(['.htaccess']);
   });
 
+  test('single-file Worktype mode ignores neighboring packages and reuses embedded layout wrappers', async () => {
+    expect(JSON.parse(await runWorktype('embedded-only', 'image'))).toEqual({
+      kinds: ['image'], label: 'Embedded demo', template: 'Embedded file',
+      templates: { image: 'Embedded file', 'poff-layout': 'Embedded wrapper' },
+      wrapper: 'Embedded wrapper', css: '.embedded{}', js: null, shared: [], package: null,
+    });
+  });
+
   test('keeps extensibility definitions and assets wired into the single-file builder', () => {
     const builder = fs.readFileSync(path.join(ROOT, 'build/build.php'), 'utf8');
 
@@ -11340,7 +11378,7 @@ describe('Worktype HBS renderer', () => {
     ]) {
       expect(builder).toContain(sourcePart);
     }
-    expect(builder).toContain('Worktype::setEmbedded(');
+    expect(builder).toContain('Worktype::setEmbedded(\\$__worktypeEmbedded, true)');
     expect(builder).toContain('Worktype::setEmbeddedTemplates(');
     expect(builder).toContain('Worktype::setEmbeddedLayoutAssets(');
     expect(builder).toContain("'/includes/worktypes/templates/converter'");
@@ -11353,13 +11391,24 @@ describe('Worktype HBS renderer', () => {
     const outputDir = path.join(ROOT, 'tests', `.tmp-build-parity-${process.pid}-${Date.now()}`);
 
     try {
-      const buildResult = await runIsolatedPhpBuild(outputDir);
+      const parent = process.env.POFF_TEST_FOUR_NODES === '1' && process.env.POFF_TEST_STARTER === '1'
+        ? { url: 'https://mother.example/studio/', id: 'poff_node_' + 'c'.repeat(32) }
+        : null;
+      const buildResult = await runIsolatedPhpBuild(outputDir, parent);
       const bundlePath = path.join(outputDir, 'index.php');
       expect(buildResult).toContain('Build completed successfully (development)');
       expect(fs.existsSync(bundlePath)).toBe(true);
       expect(await runPhpLint(bundlePath)).toContain('No syntax errors detected');
 
-      const bundle = fs.readFileSync(bundlePath, 'utf8');
+      const bundleBytes = fs.readFileSync(bundlePath);
+      const bundle = bundleBytes.toString('utf8');
+      // The single-file builder strips requires. Every handler called by the
+      // JSON dispatcher must therefore have a definition inside the bundle.
+      const dispatcher = fs.readFileSync(path.join(ROOT, 'src/mcp/dispatcher.php'), 'utf8');
+      const handlers = new Set(dispatcher.match(/\bhandle[A-Z]\w*(?=\s*\()/g));
+      expect(handlers.has('handleRemoteReferenceStatus')).toBe(true);
+      const definitions = new Set(Array.from(bundle.matchAll(/^function\s+(handle[A-Z]\w*)\s*\(/gm), m => m[1]));
+      expect([...handlers].filter(name => !definitions.has(name))).toEqual([]);
       for (const embeddedContent of [
         'Worktype::setEmbedded(',
         'Worktype::setEmbeddedTemplates(',
@@ -11369,6 +11418,11 @@ describe('Worktype HBS renderer', () => {
         'PoffRemoteFeedImport',
         'class PoffRemoteNodeAddresses',
         'class PoffEnvironmentFile',
+        'class PoffHost',
+        'class PoffPublicHostPolicy',
+        'const POFF_CONVERTER_STARTERS = ',
+        'function cmsHandleHostAction(',
+        'function bindHostPanel(',
         'class PoffFilesystemPathPolicy',
         'class PoffNodeMutationRecovery',
         'class PoffRemoteReferenceMoveRecovery',
@@ -11379,6 +11433,7 @@ describe('Worktype HBS renderer', () => {
         'class PoffJsonRequestLimit',
         'class PoffJsonResponseLimit',
         'class PoffPromptRelationshipProposal',
+        'const POFF_SHARED_WORK_PROMPT = ',
         'function handleReconnectNode',
         'findWorkLocationsById',
         'cmsMoveTarget',
@@ -11394,10 +11449,67 @@ describe('Worktype HBS renderer', () => {
           throw new Error(`isolated bundle is missing embedded content: ${embeddedContent}`);
         }
       }
+      // Optional journeys reuse this exact disposable fixture. No distribution copies.
+      const digest = crypto.createHash('sha256').update(bundleBytes).digest('hex');
+      const fixtureArgs = [
+        '--candidate', bundlePath,
+        '--sha256', digest,
+        '--apache', process.env.POFF_TEST_BROWSER_APACHE || 'httpd',
+        '--php-cgi', process.env.POFF_TEST_BROWSER_PHP_CGI || 'php-cgi',
+      ];
+      if (process.env.POFF_TEST_FOUR_NODES === '1') {
+        const verifyInstall = (expected) => spawnSync('python3', [
+          '-B', path.join(ROOT, 'scripts/runtime/verify-candidate.py'), ...fixtureArgs,
+          '--four-nodes', '--execute', '--check-install',
+          ...(expected ? ['--parent-url', expected.url, '--parent-id', expected.id] : []),
+        ], { cwd: ROOT, encoding: 'utf8', timeout: 100000 });
+        if (parent) {
+          const mismatch = verifyInstall({ ...parent, id: 'poff_node_' + 'd'.repeat(32) });
+          expect(mismatch.status).toBe(1);
+          expect(mismatch.stderr).toContain('incorrect starter parent metadata');
+        }
+        const runtime = verifyInstall(parent);
+        if (runtime.status !== 0) throw runtime.error || new Error(runtime.stderr);
+        const report = JSON.parse(runtime.stdout);
+        expect(report).toMatchObject({ candidateSha256: digest, nodes: 4, status: 'runtime-smoke-passed' });
+        expect(report.install).toBe(parent ? 'starter' : 'ordinary');
+        expect(report.checks).toContain('Host editor sees Unknown before manual confirmation');
+        expect(report.checks).toEqual(expect.arrayContaining([
+          'guest cannot trigger .poff-move-recovery.json',
+          'foreign editor cannot trigger .poff-move-recovery.json',
+          'guest cannot trigger .poff-reference-move.json',
+          'foreign editor cannot trigger .poff-reference-move.json',
+          'File Move keeps its journal across an ownership conflict',
+          'File Move recovers the original Work and layout exactly once',
+          'Mounted Move keeps its journal across a local collision',
+          'Mounted Move recovers one edge without changing publisher data',
+          'Logout invalidates the selected editor grant only',
+          'Password change invalidates earlier sessions and preserves the new editor',
+          'Changing the consumer password leaves publisher access intact',
+        ]));
+      }
+      if (process.env.POFF_TEST_BROWSER_APACHE) {
+        const sourceUI = process.env.POFF_TEST_SOURCE_UI === '1';
+        const journeys = spawnSync('python3', [
+          '-B', path.join(ROOT, 'tests/runtime_browser.py'), ...fixtureArgs, ...(sourceUI ? ['--source-ui'] : []),
+        ], { cwd: ROOT, encoding: 'utf8', timeout: 140000 });
+        if (journeys.status !== 0) throw new Error(journeys.stdout + journeys.stderr);
+        expect(journeys.stdout).toContain(`Browser UI: ${sourceUI ? 'source' : 'packaged'} SHA-256 ${digest}`);
+        expect(journeys.stdout).toContain('Prompt saved metadata and only approved capability changes on the selected Work.');
+        expect(journeys.stdout).toContain('Add Work rejected the replaced parent of a selected file.');
+        expect(journeys.stdout).toContain('Prompt kept layout JavaScript in review until the edited version was saved.');
+        expect(journeys.stdout).toContain('Editor rejected an updated script and copied only the newly reviewed presentation.');
+        expect(journeys.stdout).toContain('Sidebar Reconnect canceled, rejected HTTP and mismatched identity, then updated the confirmed address.');
+        expect(journeys.stdout).toContain('Manual Folder checks followed the confirmed address through outage and recovery.');
+        expect(journeys.stdout).toContain('Host Check used only the manually confirmed Node identity endpoint.');
+        expect(journeys.stdout).toContain('Nested Host kept its custom wrapper and accepted only its own curator and queue.');
+        expect(journeys.stdout).toContain('Closed curator panel discarded delayed review and revoked credentials were denied.');
+        expect(journeys.stdout).toContain('Move, outage, address change and unmount preserved the owner Work.');
+      }
     } finally {
       fs.rmSync(outputDir, { recursive: true, force: true });
     }
-  });
+  }, 250000);
 
   test('copies converter definition and template sidecars into an isolated runtime folder', async () => {
     const targetDir = path.join(ROOT, 'tests', `.tmp-converter-grains-${process.pid}-${Date.now()}`);
@@ -11644,6 +11756,14 @@ describe('Worktype HBS renderer', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  test('custom field normalization cannot overwrite capability settings', () => {
+    const { materializeWorkFields } = loadWorkFieldHelpers();
+    const capabilities = { converter: { engine: 'imagemagick' } };
+    const fields = [{ name: 'Capabili-ties', value: 'custom text' }];
+    expect(materializeWorkFields({ fields })).not.toHaveProperty('capabilities');
+    expect(materializeWorkFields({ capabilities }, fields)).toEqual({ capabilities, fields: [] });
   });
 
   test('normalizes and materializes custom work fields', () => {
@@ -12299,19 +12419,99 @@ describe('Worktype HBS renderer', () => {
       expect(probe('--nav', '../' + path.basename(outsideRoot))).toBeNull();
       expect(probe('--nav', 'outside-link')).toBeNull();
       expect(probe('--nav', 'inside-link')).toBeNull();
-      expect(probe('--snapshot', '.env')).toBeNull();
+      for (const file of ['.env', '.htaccess', 'poff.config.toon', 'x.config.json', 'x.php.jpg', 'x.BAK', 'x.cgi']) {
+        fs.writeFileSync(path.join(tempRoot, file), 'not a public snapshot');
+        expect(probe('--snapshot', file)).toBeNull();
+      }
       expect(probe('--snapshot', '.private/secret.txt')).toBeNull();
       expect(probe('--snapshot', 'inside-link/note.txt')).toBeNull();
       expect(fs.existsSync(path.join(outsideRoot, 'poff.config.json'))).toBe(false);
 
       const viewerSource = fs.readFileSync(path.join(ROOT, 'src/includes/viewer.php'), 'utf8');
       const targetSource = fs.readFileSync(path.join(ROOT, 'src/includes/viewer/utils/targets.php'), 'utf8');
-      expect(viewerSource).toContain('cmsResolveViewerNavDirectory($baseDir, $currentRelativePath)');
+      const builder = fs.readFileSync(path.join(ROOT, 'build/build.php'), 'utf8');
+      const navigation = fs.readFileSync(path.join(ROOT, 'src/includes/nav-render.php'), 'utf8');
+      for (const adapter of [viewerSource, builder]) {
+        expect(adapter).toContain('cmsServeViewerNavigation($baseDir, $currentRelativePath)');
+        expect(adapter).toContain('cmsHandleSnapshotRoute($baseDir)');
+      }
+      expect(navigation).toContain('cmsResolveViewerNavDirectory($baseDir, $currentRelativePath)');
       expect(targetSource).toContain('cmsResolveViewerSnapshotTarget($rootDir, $requestedPath)');
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
       fs.rmSync(outsideRoot, { recursive: true, force: true });
     }
+  });
+
+  describe('Node-local slug lookup', () => {
+    let root;
+    const resolve = (slug, mode = 'public') => runPhpJson('php_resolve_slug_route.php', root, slug, mode);
+    beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-route-budget-')); });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    test.each(['public', 'editor'])('skips child Nodes and symlinks even on a direct %s match', async mode => {
+      const child = path.join(root, 'child');
+      fs.mkdirSync(child);
+      fs.writeFileSync(path.join(child, 'poff.node.json'), '{}');
+      fs.writeFileSync(path.join(child, 'independent.txt'), 'child only');
+      fs.symlinkSync(child, path.join(root, 'alias'), 'dir');
+      fs.writeFileSync(path.join(root, 'local.txt'), 'local');
+      for (const slug of ['child', 'alias', 'independent-txt']) {
+        expect(await resolve(slug, mode)).toBeNull();
+      }
+      expect(await resolve('local-txt', mode)).toMatchObject({ path: 'local.txt', isFile: true });
+      expect(fs.existsSync(path.join(root, 'poff.config.json'))).toBe(false);
+      expect(fs.existsSync(path.join(child, 'poff.config.json'))).toBe(false);
+    });
+
+    test('counts raw directory entries across siblings, including hidden names', async () => {
+      for (const name of ['first', 'second']) {
+        const dir = path.join(root, name);
+        fs.mkdirSync(dir);
+        for (let i = 0; i < 2499; i++) fs.writeFileSync(path.join(dir, '.entry-' + i), '');
+      }
+      expect(await resolve('absent')).toBeNull();
+      fs.writeFileSync(path.join(root, 'second', '.one-more'), '');
+      expect(await resolve('absent')).toMatchObject({ limit: true });
+    });
+
+    test('charges stored virtual entries even when hidden and across different folders', async () => {
+      const tree = Array.from({ length: 2499 }, (_, i) => ({
+        name: 'entry-' + i, type: 'link', linkUrl: 'https://example.org/', visible: false,
+      }));
+      for (const name of ['first', 'second']) {
+        fs.mkdirSync(path.join(root, name));
+        fs.writeFileSync(path.join(root, name, 'poff.config.json'), JSON.stringify({ tree }));
+      }
+      expect(await resolve('absent')).toBeNull();
+      tree.push({ name: 'one-more', type: 'link', linkUrl: 'https://example.org/' });
+      fs.writeFileSync(path.join(root, 'second', 'poff.config.json'), JSON.stringify({ tree }));
+      expect(await resolve('absent')).toMatchObject({ limit: true });
+    });
+
+    test('caps the merged tree when physical and virtual lists each fit independently', async () => {
+      fs.writeFileSync(path.join(root, 'physical.txt'), 'file');
+      const tree = Array.from({ length: 5000 }, (_, i) => ({
+        name: 'entry-' + i, type: 'link', linkUrl: 'https://example.org/',
+      }));
+      const metadata = path.join(root, 'poff.config.json');
+      fs.writeFileSync(metadata, JSON.stringify({ tree }));
+      fs.utimesSync(metadata, 1, 1);
+      expect(await resolve('absent')).toMatchObject({ limit: true });
+    });
+
+    test('charges metadata bytes across siblings including undecodable files', async () => {
+      for (let i = 0; i < 4; i++) {
+        const dir = path.join(root, 'folder-' + i);
+        fs.mkdirSync(dir);
+        const file = path.join(dir, 'poff.config.json');
+        fs.writeFileSync(file, '');
+        fs.truncateSync(file, 8 * 1024 * 1024);
+      }
+      expect(await resolve('absent')).toBeNull();
+      fs.writeFileSync(path.join(root, 'poff.config.json'), ' ');
+      expect(await resolve('absent')).toMatchObject({ limit: true });
+    });
   });
 
   test('public slug resolver refuses configured folder paths that escape the node', () => {
@@ -13164,6 +13364,30 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test.each([
+    ['revoked', false, 'https://original.example/', /revoked/],
+    ['rotated', false, 'https://original.example/', /identity changed/],
+    ['invalid-before', false, null, /Invalid stored node address/],
+    ['invalid-during', false, null, /Invalid stored node address/],
+    ['first-contact', false, 'https://second.example/', /address changed/],
+    ['same-peer', false, 'https://second.example/', /address changed/],
+    ['same-destination', true, 'https://first.example/', /^$/],
+    ['other-peer', true, 'https://first.example/', /^$/],
+  ])('manual reconnect checks changes during identity lookup (%s)', (scenario, ok, peer, error) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reconnect-lifecycle-'));
+    try {
+      const result = spawnSync('php', [path.join(ROOT, 'tests/php_reconnect_lifecycle.php'), root, scenario],
+        { cwd: ROOT, encoding: 'utf8', timeout: 5000 });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        probed: scenario !== 'invalid-before', ok, error: expect.stringMatching(error), peer,
+        other: scenario === 'other-peer' ? 'https://second.example/' : '',
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('reconnects existing remote works to their confirmed origin after a domain change', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-node-address-'));
     const origin = 'poff_node_1234567890abcdef1234567890abcdef';
@@ -13227,11 +13451,14 @@ describe('Worktype HBS renderer', () => {
     const previousTmpdir = process.env.TMPDIR;
     const update = (url) => runRemoteContent('reconnect', root, '', { nodeId: origin, url, probeNodeId: origin });
     try {
+      process.env.TMPDIR = scratch;
       expect(await update(oldUrl)).toMatchObject({ ok: true });
       const original = fs.readFileSync(addressPath);
+      // The persistent per-Node lock is expected. No temporary address data may remain.
+      const initialScratch = fs.readdirSync(scratch);
+      expect(initialScratch).toEqual([expect.stringMatching(/^poff-node-mutation-locks-[a-f0-9]{64}$/)]);
 
-      // A read-only root makes rename() fail; tempnam() then falls back to TMPDIR, which is redirected to scratch.
-      process.env.TMPDIR = scratch;
+      // Redirect tempnam's read-only fallback to the same isolated scratch space.
       fs.chmodSync(root, 0o555);
       const failed = await update(newUrl);
       fs.chmodSync(root, 0o755);
@@ -13239,7 +13466,7 @@ describe('Worktype HBS renderer', () => {
       expect(failed).toMatchObject({ ok: false, error: 'Unable to save node addresses.' });
       expect(fs.readFileSync(addressPath).equals(original)).toBe(true);
       expect(fs.readdirSync(root).filter((name) => name.startsWith('.poff-node-address-'))).toEqual([]);
-      expect(fs.readdirSync(scratch)).toEqual([]);
+      expect(fs.readdirSync(scratch)).toEqual(initialScratch);
 
       expect(await update(newUrl)).toMatchObject({ ok: true, nodeId: origin, url: newUrl });
       expect(JSON.parse(fs.readFileSync(addressPath, 'utf8'))).toEqual({ [origin]: newUrl });
@@ -13729,6 +13956,12 @@ describe('Worktype HBS renderer', () => {
         kind: 'image',
         meta: expect.objectContaining({ path: fileName }),
       }));
+
+      expect(Object.keys(result.body.context).sort()).toEqual(['mimeType', 'title', 'work']);
+      expect(Object.keys(result.body.context.work).sort()).toEqual(['layout', 'type']);
+      expect(Object.keys(result.body.context.work.layout).every(
+        key => ['sectionTemplate', 'defaultSectionTemplate', 'css', 'js'].includes(key),
+      )).toBe(true);
 
       const wrongNode = spawnSync('php', [helper, tempRoot, 'poff_node_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workId], { cwd: ROOT, encoding: 'utf8' });
       expect(wrongNode.status).toBe(0);
@@ -14814,6 +15047,91 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
+  test('reviewed owner snapshots bind layout approval to the displayed assets and local Work', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-layout-review-'));
+    const publisher = path.join(root, 'owner');
+    const receiver = path.join(root, 'receiver');
+    const file = 'painting.webp';
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const workId = 'poff_runtime_painting';
+    const metadata = folder => path.join(folder, '.works', file + '.config.json');
+    const layoutDir = path.join(receiver, '.works', file + '.layout');
+    const url = 'https://publisher.example/index.php?view=1&file=' + file;
+    const snapshotUrl = 'https://publisher.example/index.php?ajax=snapshot&file=' + file;
+    const publish = layout => {
+      fs.writeFileSync(metadata(publisher), JSON.stringify({
+        id: workId, title: 'Painting', work: { type: 'image', layout },
+      }));
+      const result = spawnSync('php', [path.join(ROOT, 'tests/php_snapshot_identity.php'), publisher, nodeId, workId],
+        { cwd: ROOT, encoding: 'utf8' });
+      expect(result.status).toBe(0);
+      const response = JSON.parse(result.stdout);
+      expect(response.status).toBe(200);
+      return { url, mockResponses: { [snapshotUrl]: { status: 200, body: response.body } } };
+    };
+    try {
+      const bytes = fs.readFileSync(path.join(ROOT, 'archive/scan-001.webp'));
+      for (const folder of [publisher, receiver]) {
+        fs.mkdirSync(path.join(folder, '.works'), { recursive: true });
+        fs.writeFileSync(path.join(folder, file), bytes);
+      }
+      fs.writeFileSync(path.join(publisher, 'poff.node.json'), JSON.stringify({
+        schemaVersion: 1, id: nodeId, createdAt: '2026-12-29T00:00:00Z',
+      }));
+      const local = JSON.stringify({ id: 'poff_runtime_local', work: { type: 'image' } });
+      fs.writeFileSync(metadata(receiver), local);
+      const inspect = request => runRemoteContent('presentation', receiver, file, request);
+      const copy = (request, revision, options = {}) => inspect({
+        ...request, action: 'copy', reviewRevision: revision, trustRemoteScript: true, ...options,
+      });
+      const template = { sectionTemplate: '<article class="sample">{{title}}</article>', css: '.sample{color:red}' };
+      const inherited = publish(template);
+      const defaults = await inspect(inherited);
+      expect(defaults).toMatchObject({ ok: true, compatible: true, scriptRequiresTrust: true });
+      expect(defaults.presentation.scriptJs.trim()).not.toBe('');
+      expect(await copy(inherited, defaults.reviewRevision, { trustRemoteScript: false }))
+        .toMatchObject({ ok: false, requiresScriptTrust: true });
+
+      const layout = { ...template, js: '/* reviewed script */' };
+      const request = publish(layout);
+      const review = await inspect(request);
+      expect(review.matches).toEqual(expect.arrayContaining(['same suffix', 'same MIME', 'same work type']));
+      expect(review.presentation.workHbs).toContain('class="sample"');
+      expect(review.reviewRevision).toMatch(/^[a-f0-9]{64}$/);
+      const stale = { ok: false, requiresInspection: true };
+      for (const change of [{ js: '/* another script */' }, { css: '.sample{color:tan}' },
+        { sectionTemplate: '<article>Changed</article>' }]) {
+        expect(await copy(publish({ ...layout, ...change }), review.reviewRevision)).toMatchObject(stale);
+      }
+      for (const invalid of [null, '', [], '0'.repeat(64)]) {
+        expect(await copy(request, invalid)).toMatchObject(stale);
+      }
+      for (const invalid of ['false', 'true', 1, ['yes']]) {
+        expect(await copy(request, review.reviewRevision, { trustRemoteScript: invalid }))
+          .toMatchObject({ ok: false, requiresScriptTrust: true });
+      }
+      fs.writeFileSync(metadata(receiver), local.replace('runtime_local', 'runtime_other'));
+      expect(await copy(request, review.reviewRevision)).toMatchObject(stale);
+      fs.writeFileSync(metadata(receiver), local);
+      expect(fs.existsSync(layoutDir)).toBe(false);
+      const result = await copy(request, review.reviewRevision);
+      expect(result).toMatchObject({ ok: true, copied: true });
+      expect(JSON.parse(fs.readFileSync(metadata(receiver))).id).toBe('poff_runtime_local');
+      expect(fs.readFileSync(path.join(layoutDir, 'script.js'), 'utf8')).toBe(layout.js);
+      const current = await inspect(request);
+      expect(await copy(request, current.reviewRevision, { confirmReplace: 'false' }))
+        .toMatchObject({ ok: false, requiresConfirmation: true });
+      const editedCss = layout.css.replace('red', 'tan');
+      fs.writeFileSync(path.join(layoutDir, 'style.css'), editedCss);
+      expect(await copy(request, current.reviewRevision, { confirmReplace: true })).toMatchObject(stale);
+      expect(fs.readFileSync(path.join(layoutDir, 'style.css'), 'utf8')).toBe(editedCss);
+      expect(fs.existsSync(layoutDir + '.history')).toBe(false);
+      expect(fs.readFileSync(path.join(receiver, file))).toEqual(bytes);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('inspects and atomically replaces a compatible remote work presentation', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-presentation-'));
     const localName = 'local-image.jpg';
@@ -15781,7 +16099,9 @@ describe('Worktype HBS renderer', () => {
     };
 
     try {
+      fs.writeFileSync(path.join(root, 'poff.config.json'), JSON.stringify({ id: 'poff_reviewed_folder', tree: [] }));
       const result = await runRemoteContent('import', root, '', {
+        destinationWorkId: 'poff_reviewed_folder',
         url: 'https://origin.example/index.php?mcp=1&route=export-content&path=album',
         mockResponse: { status: 200, body: feed },
       });
@@ -15799,7 +16119,30 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
-  test.each(['follow', 'copy'])('remote %s cannot write into a replacement Folder Work after Move', async mode => {
+  test.each(['poff_old_folder', '', null, ['poff_current_folder']].map(value => [value]))(
+    'a reviewed import rejects a mismatched destination before contacting the publisher (%j)', async destinationWorkId => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reviewed-import-'));
+      try {
+        const metadata = path.join(root, 'poff.config.json');
+        const original = JSON.stringify({ id: 'poff_current_folder', type: 'folder', tree: [] });
+        fs.writeFileSync(metadata, original);
+        const payload = {
+          mode: 'mount-node', url: 'https://publisher.example/index.php',
+          destinationWorkId, captureRemoteRequests: true, mockResponse: { status: 503, body: '' },
+        };
+        const result = await runRemoteContent('import', root, '', payload);
+        expect(result.error).toMatch(/destination moved or changed/i);
+        expect(result.remoteRequests).toEqual([]);
+        expect(fs.readFileSync(metadata, 'utf8')).toBe(original);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  const importChanges = ['follow', 'copy'].flatMap(mode =>
+    ['Move', 'poff.node.json', 'edit.not-allow'].map(change => [mode, change]));
+  test.each(importChanges)('remote %s rechecks import destination after %s', async (mode, change) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-import-move-race-'));
     const folder = path.join(root, 'collection');
     const destination = path.join(root, 'destination');
@@ -15843,6 +16186,7 @@ describe('Worktype HBS renderer', () => {
         mode,
         mockResponse: { status: 200, body: feed },
         _mockResponseBarrier: barrier,
+        captureRemoteRequests: true,
       };
       const args = [helper, 'import', root, 'collection', JSON.stringify(payload)];
       importProcess = spawn('php', args, { cwd: ROOT, env: withTestEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -15867,23 +16211,32 @@ describe('Worktype HBS renderer', () => {
       }
       expect(readyFile).not.toBe('');
 
-      const moved = await runMoveWork(root, 'collection', 'destination', 'renamed');
-      expect(moved.errors).toEqual([]);
-      fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'poff.config.json'), JSON.stringify({
-        id: 'poff_replacement_folder',
-        type: 'folder',
-        tree: [],
-      }));
+      if (change === 'Move') {
+        const moved = await runMoveWork(root, 'collection', 'destination', 'renamed');
+        expect(moved.errors).toEqual([]);
+        fs.mkdirSync(folder);
+        fs.writeFileSync(path.join(folder, 'poff.config.json'), JSON.stringify({
+          id: 'poff_replacement_folder',
+          type: 'folder',
+          tree: [],
+        }));
+      } else {
+        fs.writeFileSync(path.join(folder, change), JSON.stringify({ schemaVersion: 1, id: nodeId }));
+      }
+      const before = fs.readFileSync(path.join(folder, 'poff.config.json'));
       fs.writeFileSync(`${barrier}.start`, 'release');
 
       const result = await completion;
       expect(result.saved).toBeUndefined();
-      expect(result.error).toMatch(/destination moved or changed/i);
-      expect(JSON.parse(fs.readFileSync(path.join(folder, 'poff.config.json'), 'utf8')).tree).toEqual([]);
-      const movedConfig = JSON.parse(fs.readFileSync(path.join(destination, 'renamed', 'poff.config.json'), 'utf8'));
-      expect(movedConfig.tree).toEqual([]);
-      expect(movedConfig.remoteSources).toBeUndefined();
+      expect(result.error).toMatch(change === 'Move' ? /destination moved or changed/i : /access|permission/i);
+      if (change !== 'Move') expect(result.allowed).toBe(false);
+      expect(result.remoteRequests).toEqual([feedUrl]);
+      expect(fs.readFileSync(path.join(folder, 'poff.config.json'))).toEqual(before);
+      if (change === 'Move') {
+        const movedConfig = JSON.parse(fs.readFileSync(path.join(destination, 'renamed', 'poff.config.json'), 'utf8'));
+        expect(movedConfig.tree).toEqual([]);
+        expect(movedConfig.remoteSources).toBeUndefined();
+      }
       expect(fs.readdirSync(root).filter(name => name.startsWith('.poff-import-'))).toEqual([]);
     } finally {
       if (importProcess && importProcess.exitCode === null) importProcess.kill();
@@ -16530,7 +16883,7 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
-  test('remote copy recovers an interrupted private stage on the next import', async () => {
+  test.each([null, 'auth.config.php', '.layout/.poff-auth.php'])('remote copy recovery respects stage marker %s', async marker => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-copy-recovery-'));
     const exportUrl = 'https://origin.example/?mcp=1&route=export-content&path=notes';
     const assetUrl = 'https://origin.example/notes/readme.txt';
@@ -16559,6 +16912,18 @@ describe('Worktype HBS renderer', () => {
       expect(crashed.status).toBe(74);
       expect(fs.readdirSync(root).filter((entry) => entry.startsWith('.poff-import-'))).toHaveLength(2);
 
+      if (marker) {
+        const stage = path.join(root, fs.readdirSync(root).find(name => /^\.poff-import-[a-f0-9]{12}$/.test(name)));
+        fs.mkdirSync(path.dirname(path.join(stage, marker)), { recursive: true });
+        fs.writeFileSync(path.join(stage, marker), 'independent');
+        const denied = await runRemoteContent('import', root, '', payload);
+        expect(denied.saved).not.toBe(true);
+        expect(fs.readFileSync(path.join(stage, marker), 'utf8')).toBe('independent');
+        expect(fs.readFileSync(path.join(stage, 'readme.txt'), 'utf8')).toBe('remote note body');
+        expect(fs.existsSync(stage + '.lease')).toBe(true);
+        expect(fs.existsSync(path.join(root, 'local-notes'))).toBe(false);
+        return;
+      }
       const result = await runRemoteContent('import', root, '', payload);
       expect(result).toEqual(expect.objectContaining({ saved: true, mode: 'copy', destinationName: 'local-notes' }));
       expect(fs.readFileSync(path.join(root, 'local-notes', 'readme.txt'), 'utf8')).toBe('remote note body');
@@ -16577,6 +16942,8 @@ describe('Worktype HBS renderer', () => {
         wideEntryCount: 57,
         nestedStageKept: true,
         nestedFileKept: true,
+        fallbackCopy: true,
+        markedCopyRefused: true,
       });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -16622,7 +16989,8 @@ describe('Worktype HBS renderer', () => {
     }
   });
 
-  test('remote copy recovery skips an active download lease', async () => {
+  const stageChanges = ['normal', 'deny editing', 'marked stage', 'replaced stage', 'replaced lease'];
+  test.each(stageChanges)('remote copy respects an active download lease under %s conditions', async change => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-remote-copy-active-lease-'));
     const exportUrl = 'https://origin.example/?mcp=1&route=export-content&path=notes';
     const assetUrl = 'https://origin.example/notes/readme.txt';
@@ -16670,11 +17038,41 @@ describe('Worktype HBS renderer', () => {
       expect(fs.existsSync(path.join(root, activeStage))).toBe(true);
       expect(fs.existsSync(path.join(root, `${activeStage}.lease`))).toBe(true);
 
+      if (change === 'deny editing') fs.writeFileSync(path.join(root, 'edit.not-allow'), '');
+      const marker = path.join(root, activeStage, 'poff.node.json');
+      if (change === 'marked stage') fs.writeFileSync(marker, 'independent');
+      if (change === 'replaced stage') {
+        fs.renameSync(path.join(root, activeStage), path.join(root, 'original-stage'));
+        fs.mkdirSync(path.join(root, activeStage));
+      }
+      const lease = path.join(root, activeStage + '.lease');
+      if (change === 'replaced lease') {
+        fs.renameSync(lease, path.join(root, 'original-lease'));
+        fs.copyFileSync(path.join(root, 'original-lease'), lease);
+      }
       fs.writeFileSync(`${barrier}.start`, 'continue');
       const exit = await new Promise((resolve) => firstProcess.on('close', (code) => resolve(code)));
       expect(exit).toBe(0);
-      expect(JSON.parse(firstStdout)).toEqual(expect.objectContaining({ saved: true, destinationName: 'first-copy' }));
+      const first = JSON.parse(firstStdout);
       expect(firstStderr).toBe('');
+      if (change === 'normal') {
+        expect(first).toEqual(expect.objectContaining({ saved: true, destinationName: 'first-copy' }));
+      } else {
+        expect(first.saved).not.toBe(true);
+        expect(fs.existsSync(path.join(root, 'first-copy'))).toBe(false);
+        if (change.startsWith('replaced')) {
+          expect(fs.readdirSync(path.dirname(marker))).toEqual([]);
+          expect(fs.existsSync(lease)).toBe(true);
+          return;
+        }
+        if (change === 'marked stage') {
+          expect(fs.readFileSync(marker, 'utf8')).toBe('independent');
+          expect(fs.readdirSync(path.dirname(marker))).toEqual(['poff.node.json']);
+          expect(fs.existsSync(path.join(root, activeStage + '.lease'))).toBe(true);
+          return;
+        }
+        expect(first.allowed).toBe(false);
+      }
       expect(fs.readdirSync(root).filter((entry) => entry.startsWith('.poff-import-'))).toEqual([]);
     } finally {
       if (firstProcess && firstProcess.exitCode === null) firstProcess.kill();
@@ -16800,6 +17198,67 @@ describe('Worktype HBS renderer', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(destinationLink, { force: true });
+    }
+  });
+
+  test.each(['poff.node.json', 'POFF.CONFIG.JSON', 'poff.config.toon', 'edit.not-allow', 'edit.allow'])(
+    'reserved Work name %s cannot be imported as public content', async name => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reserved-name-'));
+      const url = 'https://origin.example/feed';
+      const asset = 'https://origin.example/asset';
+      try {
+        const result = await runRemoteContent('import', root, '', {
+          url, mode: 'copy', destinationName: 'copy', captureRemoteRequests: true,
+          mockResponses: {
+            [url]: { status: 200, body: { items: [{ name, type: 'file', srcUrl: asset }] } },
+            [asset]: { status: 200, bodyRaw: 'plain content' },
+          },
+        });
+        expect(result.saved).not.toBe(true);
+        expect(result.remoteRequests).toEqual([url]);
+        expect(fs.existsSync(path.join(root, 'copy'))).toBe(false);
+        expect(fs.readdirSync(root).filter(file => file.startsWith('.poff-import-'))).toEqual([]);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test('reserved Work names are unavailable to both local copy and URL create', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reserved-create-'));
+    try {
+      fs.mkdirSync(path.join(root, 'poff'));
+      fs.writeFileSync(path.join(root, 'poff', 'source.txt'), 'plain content');
+      const copy = await runCreateAtRoot(root, ['--dest=poff.node.json', '--path=source.txt']);
+      expect(copy.copied).toBe(false);
+      const url = await runCreateAtRoot(root, ['--dest=other', '--url=https://remote.example/poff.node.json'],
+        { POFF_CREATE_TEST_DOWNLOAD: '1' });
+      expect(url.downloaded).toBe(false);
+      expect(fs.existsSync(path.join(root, 'poff', 'other'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'poff', 'poff.node.json'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('reserved Work names stay private during direct upload and blank creation', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-reserved-upload-'));
+    try {
+      const source = path.join(root, 'source.txt');
+      const identity = path.join(root, 'poff.node.json');
+      const original = JSON.stringify({ schemaVersion: 1, id: 'poff_node_' + 'c'.repeat(32) });
+      fs.writeFileSync(identity, original);
+      fs.writeFileSync(source, 'plain content');
+      const upload = JSON.parse(await runUpload(root, source, 'poff.node.json'));
+      expect(upload.stored).toEqual([]);
+      expect(fs.readFileSync(identity, 'utf8')).toBe(original);
+      for (const name of ['edit.not-allow', '.poff-node-addresses.json', '.env.local', '.poff-copy-abc123']) {
+        const blank = JSON.parse(await runBlankFile(root, name, 'plain content'));
+        expect(blank.stored).toEqual([]);
+        expect(fs.existsSync(path.join(root, name))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -17139,7 +17598,7 @@ describe('Worktype HBS renderer', () => {
       expect(output).toContain('<section class="prompt-file-layout">');
       expect(output).toContain('.works/clip.mp4.layout/style.css');
       expect(output).toContain('.works/clip.mp4.layout/script.js');
-      expect(output).toContain('<article class="prompt-file-work">');
+      expect(output.match(/<article class="prompt-file-work">/g)).toHaveLength(1);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -18685,6 +19144,16 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
     });
   });
 
+  test('editor saves expire the viewer tree through the Node root and preserve siblings', async () => {
+    expect(await runPhpJson('php_edit_cache_invalidation.php')).toEqual({
+      absentBeforeStore: true,
+      remaining: ['sibling'],
+      rootCleared: true,
+      linkIntact: true,
+      sibling: { source: 'sibling' },
+    });
+  });
+
   test('folder viewer cache files are private and refuse symlink targets', async () => {
     const result = await runPhpJson('php_folder_viewer_cache_permissions.php');
 
@@ -19038,6 +19507,12 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
 
       const sourceConfigPath = path.join(source, 'poff.config.json');
       const sourceConfig = JSON.parse(fs.readFileSync(sourceConfigPath, 'utf8'));
+      const competingFile = path.join(destination, 'Pinned note');
+      fs.writeFileSync(competingFile, 'separate local Work');
+      expect(await runMoveWork(root, '__recover_status__', '', '')).toEqual({ recovered: false });
+      expect(JSON.parse(fs.readFileSync(sourceConfigPath, 'utf8'))).toEqual(sourceConfig);
+      expect(fs.readFileSync(competingFile, 'utf8')).toBe('separate local Work');
+      fs.unlinkSync(competingFile);
       sourceConfig.tree.push({ ...sourceConfig.tree[0] });
       fs.writeFileSync(sourceConfigPath, JSON.stringify(sourceConfig));
       expect(await runMoveWork(root, '__recover_status__', '', '')).toEqual({ recovered: false });
@@ -19168,6 +19643,9 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
       });
       const before = snapshot();
 
+      expect(viewerDelete('Parent ref', {
+        unmountOnly: true, reference: { nodeId, workId: 'poff_stale' },
+      })).toMatchObject({ staleTarget: true });
       expect(viewerDelete('Parent ref', { unmountOnly: true })).toEqual({ redirected: true });
       const remoteNames = () => JSON.parse(fs.readFileSync(rootConfigPath, 'utf8')).tree
         .filter((item) => item.remoteWorkId === workId).map((item) => item.name);
@@ -19333,6 +19811,54 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
     expect(output.fallbackMarkup).toContain('data-external-folder-url="https://old-origin.example/index.php?view=1&amp;path=album"');
     expect(output.mappedMarkup).toContain('data-nav-unmount="1"');
     expect(output.mappedMarkup).toContain('data-nav-action="check-reference"');
+  });
+
+  test('mounted Folder rechecks its direct edge in the current physical Parentfolder', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-moved-folder-'));
+    const nodeId = 'poff_node_0123456789abcdef0123456789abcdef';
+    const workId = 'poff_runtime_album';
+    const childId = 'poff_runtime_spring';
+    const owner = 'https://origin.example/index.php';
+    const mount = { name: 'Album', path: 'Album', type: 'folder', externalWork: true, pageLink: owner + '?view=1&path=album',
+      remoteNodeId: nodeId, remoteWorkId: workId };
+    const parent = path.join(root, 'archive');
+    const write = (dir, tree) => fs.writeFileSync(path.join(dir, 'poff.config.json'), JSON.stringify({ tree }));
+    const render = (child, mountPath = 'archive/Album') => {
+      const target = child ? childId : workId;
+      const url = owner + '?mcp=1&route=export-content&nodeId=' + nodeId + '&workId=' + target;
+      const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_viewer.php'), root, child ? '' : mountPath,
+        JSON.stringify({
+          includeStatus: true,
+          query: child ? { remoteNodeId: nodeId, remoteWorkId: childId, remoteKind: 'folder',
+            remoteMountNodeId: nodeId, remoteMountWorkId: workId, remoteMountPath: mountPath } : {},
+          mockResponsesByUrl: { [url]: { ok: true, body: JSON.stringify({
+            route: 'export-content', allowed: true, source: { nodeId },
+            root: { workId: target, name: 'Public collection' }, items: [],
+          }) } },
+        })], { cwd: ROOT, env: withTestEnv(), encoding: 'utf8' });
+      expect(result.status).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    try {
+      fs.mkdirSync(parent);
+      fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: owner }));
+      write(root, []);
+      write(parent, [mount]);
+      expect(render(false).status).toBe(200);
+      expect(render(true).status).toBe(200);
+      expect(render(true, 'Album').requests).toEqual([]);
+      // A cached descendant cannot keep a removed or hidden mount alive.
+      write(root, [{ name: 'archive', type: 'folder', children: [mount] }]);
+      for (const entries of [[], [{ ...mount, visible: false }], [{ ...mount, remoteWorkId: childId }]]) {
+        write(parent, entries);
+        expect(render(true)).toMatchObject({ status: 502, requests: [] });
+      }
+      write(parent, [mount]);
+      fs.mkdirSync(path.join(parent, 'Album'));
+      expect(render(true)).toMatchObject({ status: 502, requests: [] });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('confirmed mounted Folder renders through the receiving Parentfolder layout', () => {
@@ -19543,8 +20069,16 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
       }));
       fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: address }));
 
+      for (const reference of [null, { nodeId, workId: 'poff_bbbbbbbbbbbbbbbb' },
+        { nodeId: 'poff_node_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workId }]) {
+        const stale = await runRemoteContent('reference-status', root, '', {
+          path: 'remote-album', reference, mockResponse: { body: { resolved: true, nodeId, workId } },
+        });
+        expect(stale.requests).toEqual([]);
+        expect(stale.result).toMatchObject({ ok: false, staleTarget: true });
+      }
       const available = await runRemoteContent('reference-status', root, '', {
-        path: 'remote-album',
+        path: 'remote-album', reference: { nodeId, workId },
         mockResponse: { body: { resolved: true, nodeId, workId } },
       });
       expect(available.result).toEqual({ ok: true, status: 'available', label: 'Available' });
@@ -19649,8 +20183,18 @@ return ['template' => 'CHILD-SYMLINK-SECRET', 'model' => ['title' => 'CHILD-SYML
       }));
       fs.writeFileSync(path.join(root, '.poff-node-addresses.json'), JSON.stringify({ [nodeId]: address }));
 
+      for (const reference of [
+        { nodeId: 'poff_node_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workId: '' },
+        { nodeId, workId: 'poff_another' }, { nodeId }, null,
+      ]) {
+        const stale = await runRemoteContent('reference-status', root, '', {
+          path: 'remote-node', reference, mockResponse: { body: { nodeId } },
+        });
+        expect(stale.requests).toEqual([]);
+        expect(stale.result).toMatchObject({ ok: false, staleTarget: true });
+      }
       const available = await runRemoteContent('reference-status', root, '', {
-        path: 'remote-node',
+        path: 'remote-node', reference: { nodeId, workId: '' },
         mockResponse: { body: { nodeId } },
       });
       expect(available.result.status).toBe('available');
@@ -20439,13 +20983,13 @@ describe('Viewer edit=move Node boundaries', () => {
   }
 
   // Real dispatcher harness: GET edit=move&path=<source>, POST body {destination}.
-  function dispatchMove(source, destination) {
+  function dispatchMove(source, destination, options = {}) {
     const result = spawnSync('php', [
       path.join(ROOT, 'tests/php_edit_request.php'),
       parentNode,
       'move',
       source,
-      JSON.stringify({ destination }),
+      JSON.stringify({ destination, ...options }),
     ], { cwd: ROOT, encoding: 'utf8', env: withTestEnv() });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
@@ -20473,6 +21017,160 @@ describe('Viewer edit=move Node boundaries', () => {
 
   afterEach(() => fs.rmSync(moveBase, { recursive: true, force: true }));
 
+  const reference = { nodeId: 'poff_node_' + 'a'.repeat(32), workId: 'poff_remote_work' };
+  function mountPin() {
+    const edge = {
+      name: 'pin', path: 'pin', type: 'file', pageLink: 'https://owner.example/?view=1&file=a.txt',
+      remoteNodeId: reference.nodeId, remoteWorkId: reference.workId, externalWork: true,
+    };
+    writeMoveFixture(path.join(parentNode, 'poff.config.json'), JSON.stringify({ id: 'poff_local_folder', tree: [edge] }));
+  }
+
+  test.each([
+    ['work.txt', 'poff.node.json'], ['work.txt', 'POFF.CONFIG.TOON'], ['work.txt', 'edit.not-allow'],
+    ['work.txt', '.htaccess'], ['work.txt', 'handler.php'], ['work.txt', 'active.html'],
+    ['work.txt', '.poff-copy-abc123'], ['plain', 'poff.node.json'], ['pin', 'poff.config.json'],
+  ])('Move refuses %s to reserved name %s before preparing metadata', (source, name) => {
+    if (source === 'pin') mountPin();
+    const before = snapshotTree(parentNode);
+    const result = dispatchMove(source, source === 'plain' ? '' : 'plain', { name });
+    expect(JSON.parse(result.stdout).error).toMatch(/reserved|unsafe/i);
+    expect(snapshotTree(parentNode)).toEqual(before);
+  });
+
+  test.each([
+    ['.works/work.txt.config.json', 'plain'], ['work.txt', '.works'],
+    ['poff.node.json', 'plain'], ['.htaccess', 'plain'],
+  ])('Move refuses private paths from %s to %s', (source, destination) => {
+    writeMoveFixture(path.join(parentNode, 'poff.node.json'), JSON.stringify({ id: reference.nodeId, schemaVersion: 1 }));
+    writeMoveFixture(path.join(parentNode, '.htaccess'), 'fixture policy');
+    const before = snapshotTree(parentNode);
+    expect(JSON.parse(dispatchMove(source, destination, { name: 'note.txt' }).stdout).error).toBeTruthy();
+    expect(snapshotTree(parentNode)).toEqual(before);
+  });
+
+  test('Move refuses a marked Node in a File Work layout before touching either tree', async () => {
+    writeMoveFixture(path.join(parentNode, '.works/work.txt.layout/child/poff.node.json'), 'independent');
+    const before = snapshotTree(parentNode);
+    const result = await runMoveWork(parentNode, 'work.txt', 'plain');
+    expect(result.errors.join(' ')).toMatch(/Node/);
+    expect(snapshotTree(parentNode)).toEqual(before);
+  });
+
+  test('Move leaves a folder in place when its ownership scan cannot inspect a child', async () => {
+    const restricted = path.join(parentNode, 'plain', 'restricted');
+    writeMoveFixture(path.join(restricted, 'owner', 'poff.node.json'), 'independent');
+    const before = snapshotTree(parentNode);
+    try {
+      if (process.platform !== 'win32') fs.chmodSync(restricted, 0o400);
+      const result = await runMoveWork(parentNode, 'plain', '', 'renamed');
+      expect(result.errors.join(' ')).toMatch(/Node/);
+    } finally {
+      if (process.platform !== 'win32') {
+        fs.chmodSync(fs.existsSync(restricted) ? restricted : path.join(parentNode, 'renamed', 'restricted'), 0o700);
+      }
+    }
+    expect(snapshotTree(parentNode)).toEqual(before);
+  });
+
+  test('physical Move refuses a name held by a mounted reference', async () => {
+    mountPin();
+    const result = await runMoveWork(parentNode, 'plain/keep.txt', '', 'pin');
+    expect(result.errors.join(' ')).toMatch(/already exists/);
+    expect(fs.existsSync(path.join(parentNode, 'pin'))).toBe(false);
+    expect(fs.readFileSync(path.join(parentNode, 'plain/keep.txt'), 'utf8')).toBe('plain destination');
+    const config = JSON.parse(fs.readFileSync(path.join(parentNode, 'poff.config.json')));
+    expect(config.tree.find(entry => entry.name === 'pin').remoteWorkId).toBe(reference.workId);
+  });
+
+  test('physical Move preserves an existing HTML Work and its identity', async () => {
+    writeMoveFixture(path.join(parentNode, 'page.html'), '<p>Page</p>');
+    writeMoveFixture(path.join(parentNode, '.works/page.html.config.json'), JSON.stringify({ id: 'poff_page_original' }));
+    const result = await runMoveWork(parentNode, 'page.html', 'plain', 'renamed.html');
+    expect(result.errors).toEqual([]);
+    expect(result.moved[0].id).toBe('poff_page_original');
+    expect(fs.readFileSync(path.join(parentNode, 'plain/renamed.html'), 'utf8')).toBe('<p>Page</p>');
+  });
+
+  test('Move derives metadata from actual bytes for an extensionless destination', () => {
+    expect(dispatchMove('work.txt', 'plain', { name: 'Readme' }).stdout).toBe('');
+    const stored = JSON.parse(fs.readFileSync(path.join(parentNode, 'plain/.works/Readme.config.json')));
+    expect(stored).toMatchObject({ id: STABLE_ID, size: Buffer.byteLength('parent-owned work') });
+  });
+
+  test.each([
+    ['work.txt', 'plain'], ['work.txt', 'plain/.works'], ['work.txt', '.works/work.txt.layout/nested'],
+    ['pin', 'plain'], ['pin', 'source'],
+  ])('interrupted Move of %s preserves the journal while %s is independently owned', async (source, owner) => {
+    if (source === 'pin') mountPin();
+    else writeMoveFixture(path.join(parentNode, '.works/work.txt.layout/template.hbs'), 'fixture');
+    const target = 'plain';
+    const from = owner === 'source' ? 'source/pin' : source;
+    if (owner === 'source') {
+      fs.mkdirSync(path.join(parentNode, 'source'));
+      fs.renameSync(path.join(parentNode, 'poff.config.json'), path.join(parentNode, 'source/poff.config.json'));
+    }
+    const crash = source === 'pin' ? 'crash-after-reference-destination' : 'crash-after-first-rename';
+    const result = spawnSync('php', [
+      path.join(ROOT, 'tests/php_move_work.php'), parentNode, from, target, 'moved.txt', crash,
+    ], { cwd: ROOT, encoding: 'utf8', env: withTestEnv() });
+    expect(result.status).toBe(74);
+    const marker = path.join(parentNode, owner, 'poff.node.json');
+    writeMoveFixture(marker, JSON.stringify({ id: reference.nodeId, schemaVersion: 1 }));
+    const interrupted = snapshotTree(parentNode);
+    expect(await runMoveWork(parentNode, '__recover_status__', '')).toEqual({ recovered: false });
+    expect(snapshotTree(parentNode)).toEqual(interrupted);
+    fs.unlinkSync(marker);
+    expect(await runMoveWork(parentNode, '__recover_status__', '')).toEqual({ recovered: true });
+    const config = JSON.parse(fs.readFileSync(path.join(parentNode, target, 'poff.config.json')));
+    expect(config.tree.filter(entry => entry.name === 'moved.txt')).toHaveLength(1);
+    if (source === 'pin') {
+      expect(config.tree.find(entry => entry.name === 'moved.txt').remoteWorkId).toBe(reference.workId);
+    } else {
+      expect(JSON.parse(fs.readFileSync(path.join(parentNode, target, '.works/moved.txt.config.json'))).id).toBe(STABLE_ID);
+    }
+  });
+
+  test('dispatcher moves only a direct mounted edge and refuses a stale sidebar selection', () => {
+    mountPin();
+    const before = snapshotTree(parentNode);
+    const stale = { ...reference, workId: 'poff_stale' };
+    expect(JSON.parse(dispatchMove('pin', 'plain', { reference: stale }).stdout).staleTarget).toBe(true);
+    expect(JSON.parse(dispatchMove('work.txt', 'plain', { reference }).stdout).staleTarget).toBe(true);
+    expect(snapshotTree(parentNode)).toEqual(before);
+    expect(dispatchMove('pin', 'plain', { reference, name: 'chosen' }).stdout).toBe('');
+    const tree = dir => JSON.parse(fs.readFileSync(path.join(parentNode, dir, 'poff.config.json'))).tree;
+    expect(tree('').some(item => item.remoteWorkId === reference.workId)).toBe(false);
+    expect(tree('plain')).toContainEqual(expect.objectContaining({
+      name: 'chosen', remoteNodeId: reference.nodeId, remoteWorkId: reference.workId,
+    }));
+    expect(fs.existsSync(path.join(parentNode, 'plain/chosen'))).toBe(false);
+  });
+
+  test.each(['pin', 'work.txt'])('move of %s respects the destination edit policy', name => {
+    mountPin();
+    writeMoveFixture(path.join(parentNode, 'plain/.edit.not-allow'), '');
+    const destination = snapshotTree(path.join(parentNode, 'plain'));
+    expect(JSON.parse(dispatchMove(name, 'plain').stdout).error).toMatch(/disabled in the destination/);
+    expect(snapshotTree(path.join(parentNode, 'plain'))).toEqual(destination);
+  });
+
+  test.each([['move', 'physical'], ['move', 'edge'], ['delete', 'physical'], ['delete', 'edge']])(
+    '%s rejects a concurrent %s replacement after the reference context was captured', (action, replacement) => {
+      mountPin();
+      const result = spawnSync('php', [
+        path.join(ROOT, 'tests/php_edit_reference_replacement.php'), parentNode, action, replacement,
+      ], { cwd: ROOT, encoding: 'utf8', env: withTestEnv() });
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout).error).toMatch(/changed/i);
+      expect(fs.readdirSync(path.join(parentNode, 'plain'))).toEqual(['keep.txt']);
+      const stored = JSON.parse(fs.readFileSync(path.join(parentNode, 'poff.config.json')));
+      expect(stored.tree[0].remoteWorkId).toBe(replacement === 'physical' ? reference.workId : 'poff_replacement');
+      if (replacement === 'physical') expect(fs.readFileSync(path.join(parentNode, 'pin'), 'utf8')).toBe('new local file');
+    },
+  );
+
   test('parent-owned destination control moves the Work and preserves its stable ID', () => {
     const result = dispatchMove('work.txt', 'plain');
     expect(result.stdout).toBe('');
@@ -20494,3 +21192,77 @@ describe('Viewer edit=move Node boundaries', () => {
     expect(fs.existsSync(path.join(parentNode, 'child', 'work.txt'))).toBe(false);
   });
 });
+
+// Continue the real loopback Converter scenario with a separate publisher and Host.
+// Only public HTTPS identity and snapshot responses are simulated.
+async function verifyFourNodeHost(root, consumer, providerNodeId, generatedWorkId) {
+  const publisher = path.join(root, 'publisher');
+  const host = path.join(root, 'host');
+  const publisherId = 'poff_node_' + 'c'.repeat(32);
+  const url = 'https://publisher.example/index.php';
+  const workId = 'poff_public_text';
+  fs.mkdirSync(path.join(publisher, 'notes', '.works'), { recursive: true });
+  fs.writeFileSync(path.join(publisher, 'poff.node.json'), JSON.stringify({ schemaVersion: 1, id: publisherId }));
+  const source = path.join(publisher, 'notes', 'one.txt');
+  fs.writeFileSync(source, 'Original by C');
+  fs.writeFileSync(path.join(publisher, 'notes', '.works', 'one.txt.config.json'), JSON.stringify({ id: workId }));
+  const exported = await runRemoteContent('export', publisher, 'notes', { baseUrl: url });
+  expect(exported.items.find(item => item.name === 'one.txt').workId).toBe(workId);
+  fs.mkdirSync(host);
+  fs.writeFileSync(path.join(host, '.poff-auth.php'), "<?php return ['passwordHash'=>'fixture-hash'];");
+  const read = (dir, name = 'poff.config.json') => JSON.parse(fs.readFileSync(path.join(dir, name)));
+  const send = data => {
+    const reply = spawnSync('php', [path.join(ROOT, 'tests/php_host.php'), host], {
+      input: JSON.stringify(data), encoding: 'utf8', cwd: host,
+      env: withTestEnv({ POFF_AUTH_STATE_DIR: path.join(root, 'host-state'), POFF_TEST_AUTH_BYPASS: '0' }),
+    });
+    expect(reply.status).toBe(0);
+    return JSON.parse(reply.stdout);
+  };
+  const editor = send({ fixture: 'owner' });
+  const hostId = read(host).id;
+  const act = (operation, fields, auth = {}) => send({ input: { operation, path: '', hostId, ...fields }, ...auth });
+  expect(act('configure', { mode: 'CURATED' }, { editor }).mode).toBe('CURATED');
+  const curator = act('issue', {}, { editor }).token;
+  const consumerId = read(consumer, 'poff.node.json').id;
+  expect(new Set([consumerId, providerNodeId, publisherId, read(host, 'poff.node.json').id]).size).toBe(4);
+  const fromA = act('submit', { kind: 'file', title: 'Converted by B', nodeId: consumerId,
+    workId: generatedWorkId, url: 'https://consumer.example/' });
+  expect(fromA.status).toBe('pending');
+  expect(act('submit', { kind: 'file', title: 'Published by C', nodeId: publisherId, workId, url }).status).toBe('pending');
+  const queue = act('inspect', {}, { curator }).pending;
+  expect(queue).toHaveLength(2);
+  expect(act('withdraw', {}, { receipt: fromA.receipt }).status).toBe('withdrawn');
+  const id = queue.find(item => item.nodeId === publisherId).id;
+  expect(act('approve', { id }, { receipt: fromA.receipt }).ok).toBeUndefined();
+  expect(act('approve', { id }, { curator }).status).toBe('approved');
+  const [mounted] = read(host).tree;
+  expect(mounted).toMatchObject({ remoteNodeId: publisherId, remoteWorkId: workId, externalWork: true });
+  expect(fs.existsSync(path.join(host, mounted.path))).toBe(false);
+  expect(fs.existsSync(path.join(host, '.poff-node-addresses.json'))).toBe(false);
+  expect(await runViewer('', host)).toContain('Published by C');
+  const reconnect = address => runRemoteContent('reconnect', host, '', { nodeId: publisherId, url: address, probeNodeId: publisherId });
+  const render = responses => {
+    const response = spawnSync('php', [path.join(ROOT, 'tests/php_render_viewer.php'), host, mounted.path,
+      JSON.stringify({ includeStatus: true, mockResponsesByUrl: responses })], { env: withTestEnv(), encoding: 'utf8' });
+    expect(response.status).toBe(0);
+    return JSON.parse(response.stdout);
+  };
+  expect((await reconnect(url)).ok).toBe(true);
+  const query = '?ajax=snapshot&nodeId=' + publisherId + '&workId=' + workId;
+  const offline = render({ ['https://publisher.example/' + query]: { ok: false, status: 503, body: '' } });
+  expect(offline.requests).toEqual(['https://publisher.example/' + query]);
+  expect(offline.body).not.toContain('Original by C');
+  expect(read(host).tree[0]).toEqual(mounted);
+  const updated = 'https://relocated.example/works/';
+  expect((await reconnect(updated)).ok).toBe(true);
+  const online = render({ [updated + query]: { status: 200, ok: true, body: JSON.stringify({
+    resolved: true, nodeId: publisherId, workId, kind: 'text', renderedHtml: '<p>Original by C</p>',
+  }) } });
+  expect(online.requests).toEqual([updated + query]);
+  expect(online.body).toContain('Original by C');
+  expect(act('remove', { id }, { curator }).status).toBe('removed');
+  expect(read(host).tree).toEqual([]);
+  expect(fs.readFileSync(source, 'utf8')).toBe('Original by C');
+  expect(read(consumer, '.works/result.txt.config.json').id).toBe(generatedWorkId);
+}

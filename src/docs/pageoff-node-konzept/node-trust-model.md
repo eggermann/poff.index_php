@@ -27,6 +27,8 @@ Use these result meanings when a caller reports availability:
 
 Current implementation evidence: the public `ajax=snapshot&nodeId=…&workId=…` route checks the expected local Node ID, requires a unique visible Work, and echoes both IDs in successful responses. On opening an identity-backed mounted File Work, the receiver fetches that snapshot and renders its returned HTML only when both IDs exactly match the requested reference. Unknown, unavailable, malformed, or conflicting identity responses do not supply remote HTML or trigger a live-URL fallback; incomplete or invalid identity parameters also stay Unknown rather than being treated as an ordinary legacy link. A locally stored rendered snapshot may still be shown after sanitization. For mounted Folder Works and Nodes, an authenticated editor can explicitly select **Check** in the sidebar. This sends a POST to `remote-reference-status`; the local Node resolves the stored reference, reads its configured address, and makes one bounded HTTPS request to `ajax=resolve&nodeId=…&workId=…` or `ajax=node-identity`. The UI reports Available, Unavailable, Identity conflict, or Unknown. Older Work peers that omit IDs report Unknown. No health state persists and no background probes run. This confirms request-time address/reference consistency, not cryptographic peer authentication, permission, or content integrity. Do not remove or re-identify a mounted reference based on a network failure.
 
+The editor shows the reference kind and the hostname from the local address map. An unconfirmed submission displays **No confirmed address** even if it has a usable visitor link. Check reports **Unknown** in that case. After manual confirmation, a Node check sends an empty Work ID to the local handler and contacts only `ajax=node-identity` on the peer. Work checks use the owner’s resolver. **Changed** indicates a stale local selection and calls for reloading the list. It says nothing about the remote Node’s availability.
+
 ## Trust states
 
 1. **Unknown Node/reference** — no operator-confirmed Node identity/address association. A URL or ID supplied by a user, imported Work, prompt, or remote content is only an untrusted reference. Validate URL, address, TLS, redirects, response size, content and identity binding before use.
@@ -36,6 +38,22 @@ Current implementation evidence: the public `ajax=snapshot&nodeId=…&workId=…
 5. **Authenticated peer** — request validates against an explicitly configured peer secret and operation-specific HMAC. Current Converter peer flow also checks method, timestamp, nonce and bounded body. Scope remains only the signed converter operation.
 6. **Authorized capability consumer** — an operation is authorized only when the owning Node validates the credential and policy for that exact capability/action. Current evidence covers signed Converter peer operations; public offer discovery and a Node connection do not authorize execution. There is no general cross-Node capability grant.
 7. **Operator-approved executable** — local operator installs PHP outside public Node root, maps it to stable Node/Work identity and hash, and enables capability. PHP executes with process privileges; this is a trust decision, not a sandbox.
+
+## Starter links, mounts and manual reconnect
+
+The operator chose manual HTTPS reconnect. Automatic address-change notices and cryptographic bootstrap are deferred. A Host submission names the purported owner and includes an unverified address hint. Neither a moderator's approval nor an OPEN admission updates the confirmed Node address map. Only explicit reconnect can do that here. An external publisher receives no local privileges. A curator credential is local to its issuing Node and Host. See [Host permissions](permissions-model.md#optional-host-permissions).
+
+A starter may seed one removable `parentlink` in a fresh root. The download supplies a Node ID and an HTTPS address hint. Opening the starter makes no identity claim on the parent's behalf. It gives the parent no access to the new Node. An explicit Node mount to that same ID is a separate entry in the receiving Parentfolder.
+
+After the operator confirms a new address through the existing reconnect operation, the sidebar and Folder viewer use the local address map for both entries. Without a mapping they retain their original destinations. A mounted File or Folder Work keeps its local viewer and resolves by Node ID and Work ID. Rendering leaves the stored entries unchanged. Removing a mount removes only that local edge and leaves the address map intact.
+
+Use **Reconnect** on a reference after confirming the new HTTPS address with the owner independently. The dialog shows which Node ID will change destination for all its local references. Another endpoint could repeat a public Node ID. A match checks consistency only.
+
+The editor route reads the current local Node ID and the peer's last address before querying the new endpoint. Network I/O holds neither mutation lock. After a match it rechecks editor access and local identity under the Node lock. Under the address-map lock it accepts an already confirmed identical address, rejects a conflicting change and preserves updates for other peers. A missing entry permits first contact. An invalid stored value for the peer stops the update. On conflict, verify the current address before retrying.
+
+Source tests in `tests/build.parent-node.test.js` cover both links together, independent removal and protection of a local replacement during unmount. `tests/mcp.create.test.js` covers revocation, local identity rotation, concurrent confirmations and unchanged Work references. See [browser verification](compiled-runtime-verification.md) for the limits of the simulated transport.
+
+A direct reference is selected by local path and its target identifiers. Current sidebar requests send those identifiers in `reference.nodeId` and `reference.workId`. Node-only links have an empty Work ID. The optional field preserves older clients. Requests without it cannot detect a replacement between display and submission. Once the server has selected an edge, both Move and Unmount recheck its physical parent, direct path, Node ID and Work ID under the Node lock. Reconnecting changes the local address map while keeping the stored edge and owner Work intact.
 
 ## Current evidence
 

@@ -118,7 +118,8 @@ function renderViewer(string $baseDir, string $requestedPath): void
             return;
         }
 
-        if (cmsPathHasSymlinkComponent($baseDir, $relativePath)) {
+        if (cmsPathHasSymlinkComponent($baseDir, $relativePath)
+            || PoffFilesystemPathPolicy::crossesNodeBoundary($baseDir, $relativePath)) {
             http_response_code(404);
             echo 'Path not found.';
             return;

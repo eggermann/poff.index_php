@@ -134,6 +134,7 @@ export function renderEditLayoutPanel({
         editPanel,
         statusEl: elements.statusEl,
         uploadLimits: status?.uploadLimits || null,
+        importDestination: status?.importDestination,
         onUploadFiles,
         onCreateBlankFile,
         onCreateFolder,
@@ -142,7 +143,18 @@ export function renderEditLayoutPanel({
         onResetFolderWork,
     });
 
-    return { statusEl: elements.statusEl, promptRoot };
+    return {
+        statusEl: elements.statusEl,
+        promptRoot,
+        activateCustomLayout() {
+            if (elements.presetEl.value === 'custom') return;
+            // Switch fields without firing the preset change autosave.
+            modeController.storePrimaryDraft(elements);
+            elements.presetEl.value = 'custom';
+            elements.sharedLayoutWrapEl?.classList.add('hidden');
+            syncLayoutUi(modeController, elements);
+        },
+    };
 }
 
 export function renderEditLayoutOverlay({

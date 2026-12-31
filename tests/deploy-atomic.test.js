@@ -43,3 +43,12 @@ test('rollback accepts a private backup tied to the selected index and creates a
     expect(ssh.execCommand.mock.calls[1][0]).toContain(restoreFrom);
     expect(ssh.execCommand.mock.calls[2][0]).toMatch(/php -l.*cp -p.*mv -T/);
 });
+
+test.each(['/srv/node-other/app.css', '/srv/node/../other/app.css', '/srv/node'])(
+    'release rejects an out-of-root destination before staging %s', async remoteFile => {
+        const ssh = { execCommand: jest.fn() };
+        await expect(publishFile(ssh, { remoteFile, releaseRoot: '/srv/node', backupDir: '/srv/backups' }))
+            .rejects.toThrow('inside the release root');
+        expect(ssh.execCommand).not.toHaveBeenCalled();
+    }
+);

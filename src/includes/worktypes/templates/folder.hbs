@@ -3,6 +3,31 @@
         <span>{{displayPath}}</span>
         <span>{{folderEntryCount}} {{#if singleFolderEntry}}entry{{else}}entries{{/if}}</span>
     </div>
+    {{#if host.id}}
+        <details class="folder-host" data-host-panel data-path="{{path}}" data-host-id="{{host.id}}">
+            <summary>Host · {{host.mode}} · Submit or review a reference</summary>
+            <p>Only a link is shared. Open Hosts publish immediately. Curated Hosts review first.</p>
+            <label>Title <input data-field="title" maxlength="120"></label>
+            <label>Node address <input data-field="url" type="url" placeholder="https://example.org/studio/"></label>
+            <label>Node ID <input data-field="nodeId" placeholder="poff_node_…"></label>
+            <label>Reference <select data-field="kind"><option value="file">File</option><option value="folder">Folder</option><option value="node">Node</option></select></label>
+            <label>Work ID <input data-field="workId" placeholder="poff_…"></label>
+            <button type="button" data-action="submit">Submit reference</button>
+            <details>
+                <summary>Withdraw a pending submission</summary>
+                <label>Receipt <input data-field="receipt" type="password" autocomplete="off"></label>
+                <button type="button" data-action="withdraw">Withdraw</button>
+            </details>
+            <details>
+                <summary>Curator access</summary>
+                <label>Curator token <input data-field="curator" type="password" autocomplete="off"></label>
+                <button type="button" data-action="inspect">Review submissions</button>
+                <div data-review></div>
+            </details>
+            <output aria-live="polite"></output>
+            <code data-proof></code>
+        </details>
+    {{/if}}
     {{#if parentLinks}}
         <div class="folder-parent-links">
             {{#each parentLinks}}
@@ -31,9 +56,9 @@
                     {{/if}}
                     <span class="folder-view-card-label inline-flex items-center gap-1.5 rounded-full bg-blue-500/20 px-2.5 py-1 text-xs uppercase tracking-wide text-blue-300">{{#if isFolder}}Folder{{else}}File{{/if}}</span>
                     <strong class="folder-view-card-name mt-3.5 block break-words text-base font-semibold text-slate-50">
-                        <a class="folder-view-card-link text-inherit no-underline hover:underline focus-visible:underline" href="{{pageLink}}">{{name}}</a>
+                        <a class="folder-view-card-link text-inherit no-underline hover:underline focus-visible:underline" href="{{pageLink}}">{{#if hostEntryId}}{{title}}{{else}}{{name}}{{/if}}</a>
                     </strong>
-                    <span class="folder-view-card-path mt-2 block break-words text-xs text-slate-400">{{path}}</span>
+                    <span class="folder-view-card-path mt-2 block break-words text-xs text-slate-400">{{#if hostEntryId}}External reference · {{remoteNodeId}}{{else}}{{path}}{{/if}}</span>
                 </article>
             {{/each}}
         </div>

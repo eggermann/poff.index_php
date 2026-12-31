@@ -6,6 +6,19 @@ require_once __DIR__ . '/../src/includes/viewer/edit/upload/core.php';
 
 $target = (string) ($argv[1] ?? '');
 $source = (string) ($argv[2] ?? '');
+if (($argv[3] ?? '') === 'initializing-lease') {
+    $temporaryPath = $target . DIRECTORY_SEPARATOR . '.poff-upload-abcdef123456';
+    $stage = fopen($temporaryPath, 'x+b');
+    if (!$stage || !flock($stage, LOCK_EX | LOCK_NB)) {
+        exit(2);
+    }
+    file_put_contents($temporaryPath . '.lease', '');
+    $active = cmsUploadRecoverTemporaryFiles($target);
+    fclose($stage);
+    $abandoned = cmsUploadRecoverTemporaryFiles($target);
+    echo json_encode(['active' => $active, 'abandoned' => $abandoned]);
+    exit(0);
+}
 if (($argv[3] ?? '') === 'duplicate-normalized') {
     $result = cmsStoreUploadEntries($target, [
         ['name' => 'a?b.txt', 'tmp_name' => $source],

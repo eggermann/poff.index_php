@@ -47,10 +47,50 @@ test('live Streamable JSON requests keep scopes and revocation independent of th
         ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers,
       } }, response => { let out = ''; response.on('data', x => { out += x; }); response.on('end', () => {
         let data; try { data = JSON.parse(out); } catch { data = out; }
-        resolve({ status: response.statusCode, connection: response.headers.connection, data });
+        resolve({ status: response.statusCode, connection: response.headers.connection,
+          retryAfter: response.headers['retry-after'], data });
       }); });
       r.setTimeout(5000, () => r.destroy(new Error('MCP request timed out'))); r.on('error', reject); r.end(body);
     });
+  }
+  // Synchronize two local clients at the HTTP handshake without a timing delay.
+  async function checkAdmission() {
+    const { once } = require('events');
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const clients = new Map();
+    async function start() {
+      const client = http.request({ hostname: '127.0.0.1', port, path: '/mcp', method: 'POST', agent: false,
+        headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body), Expect: '100-continue', Authorization: 'Bearer ' + read.token } });
+      clients.set(client, null);
+      client.setTimeout(3000, () => client.destroy(new Error('Local MCP handshake timed out')));
+      // Client cancellation can emit ECONNRESET after the handshake.
+      client.on('error', error => clients.set(client, error));
+      const accepted = once(client, 'continue');
+      client.flushHeaders();
+      await accepted;
+      return client;
+    }
+    try {
+      const first = await start();
+      const second = await start();
+      expect(await request(read.token, 'tools/list')).toMatchObject({ status: 503, retryAfter: '1', connection: 'close' });
+      const closed = new Promise(resolve => second.once('close', resolve));
+      second.destroy();
+      await closed;
+      if (clients.get(second) && clients.get(second).code !== 'ECONNRESET') throw clients.get(second);
+      expect((await request(read.token, 'tools/list')).status).toBe(200);
+      if (clients.get(first)) throw clients.get(first);
+      const result = once(first, 'response');
+      first.end(body);
+      const [response] = await result;
+      let content = '';
+      for await (const chunk of response) content += chunk;
+      expect(response.statusCode).toBe(200);
+      expect(JSON.parse(content).result.tools).toHaveLength(9);
+    } finally {
+      for (const client of clients.keys()) client.destroy();
+    }
   }
   try {
     server = spawn('php', [path.join(__dirname, '../src/mcp/http-server.php')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -67,6 +107,7 @@ test('live Streamable JSON requests keep scopes and revocation independent of th
     const initialized = await request(read.token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'credential-regression', version: '1' } });
     if (initialized.status !== 200) throw new Error(JSON.stringify(initialized));
     expect(initialized.data.result.serverInfo.name).toBe('poff-mcp');
+    await checkAdmission();
     const listing = await request(read.token, 'tools/list');
     expect(listing.data.result.tools).toHaveLength(9);
     const converters = await request(read.token, 'tools/call', { name: 'converters', arguments: { path: 'works/note.txt' } });

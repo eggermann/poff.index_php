@@ -4,6 +4,30 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 
+test('the standalone Work prompt has all five source sections and rejects invalid inputs', () => {
+  const source = path.join(ROOT, 'src/assets/js/edit/prompt/shared-work-prompt.json');
+  const prompt = JSON.parse(fs.readFileSync(source, 'utf8'));
+  const read = file => spawnSync('php', [path.join(__dirname, 'php_build_poff_config.php'), '--shared-prompt', file],
+    { cwd: ROOT, encoding: 'utf8' });
+  const valid = read(source);
+  expect(valid.status).toBe(0);
+  expect(JSON.parse(valid.stdout)).toEqual({ embedded: prompt, source: prompt });
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'poff-prompt-source-'));
+  const file = path.join(root, 'prompt.json');
+  try {
+    expect(read(file).status).toBe(1);
+    for (const input of ['{', JSON.stringify({ ...prompt, lead: '' }), JSON.stringify({ ...prompt, lines: [] }),
+      JSON.stringify({ ...prompt, fileLines: [false] }), JSON.stringify(prompt) + ' '.repeat(1048576)]) {
+      fs.writeFileSync(file, input);
+      expect(read(file).status).toBe(1);
+    }
+    fs.symlinkSync(source, file + '.link');
+    expect(read(file + '.link').status).toBe(1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('single-file MCP recipe includes the config save helpers and dispatches remote layout requests', () => {
   const builder = fs.readFileSync(path.join(ROOT, 'build/build.php'), 'utf8');
   const modules = builder.match(/\$mcpParts = \[([\s\S]*?)\];/)[1];

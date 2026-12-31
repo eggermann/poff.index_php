@@ -23,6 +23,7 @@ function view(file, options = { mode: 'snapshot' }, auth = false) {
 function preview(content, file = 'docs/test.md', auth = true, method = 'POST', site = 'same-origin') {
   const result = spawnSync('php', [path.join(__dirname, 'php_markdown_preview.php'), root, method, site], {
     input: JSON.stringify({ path: file, content }), cwd: root, encoding: 'utf8',
+    maxBuffer: 3 * 1024 * 1024,
     env: { ...process.env, POFF_TEST_AUTH_BYPASS: auth ? '1' : '0' },
   });
   expect(result.status).toBe(0);
@@ -81,6 +82,27 @@ test('draft preview is read-only, bounded and restricted to editable files on th
   fs.unlinkSync(path.join(root, 'docs/.edit.not-allow'));
   fs.writeFileSync(path.join(root, 'docs/poff.node.json'), '{}');
   expect(preview('X').status).toBe(403);
+});
+
+test('expanded Markdown links share one HTML budget across nested elements and paragraphs', () => {
+  // 512 anchors of 4095 bytes, 7 bytes of paragraph tags and 505 bytes of text.
+  const url = 'https://example.org/'.padEnd(4095 - '<a href="">x</a>'.length, 'a');
+  const links = '[x][ref]'.repeat(512);
+  const doc = '[ref]: ' + url + '\n\n' + links + 'z'.repeat(505);
+  const exact = preview(doc);
+  expect(exact.status).toBe(200);
+  expect(Buffer.byteLength(exact.html)).toBe(2 * 1024 * 1024);
+  expect(preview(doc + 'z').status).toBe(413);
+
+  // The newline between paragraphs counts too, even if each paragraph fits.
+  const split = doc.slice(0, -8) + '\n\nx';
+  expect(preview(split).status).toBe(413);
+  fs.writeFileSync(path.join(root, 'docs/test.md'), split);
+  const html = view('docs/test.md');
+  expect(html).toContain('Markdown preview limit reached');
+  expect(html).not.toContain('data-markdown-playground');
+  expect(html).toContain('[x][ref]');
+  expect(fs.readFileSync(path.join(root, 'docs/test.md'), 'utf8')).toBe(split);
 });
 
 test('oversized document falls back to escaped source with a notice', () => {

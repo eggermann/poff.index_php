@@ -11,7 +11,9 @@ const cases = [
   ...(fs.existsSync(apache) ? [['apache-config-checked', ['--check-config', '--apache', apache]]] : []),
 ];
 
-test.each(cases)('candidate runner reports %s without executing the input', (status, args) => {
+test.each(cases.flatMap(([status, args]) => [
+  [status, 2, args], [status, 4, [...args, '--four-nodes']],
+]))('candidate runner reports %s for %i Nodes without executing the input', (status, nodes, args) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-candidate-preparation-'));
   const candidate = path.join(directory, 'index.php');
   const marker = path.join(directory, 'executed');
@@ -23,7 +25,7 @@ test.each(cases)('candidate runner reports %s without executing the input', (sta
     if (result.status !== 0) throw new Error(result.stderr || String(result.error));
     expect(JSON.parse(result.stdout)).toEqual({
       candidateSha256: crypto.createHash('sha256').update(content).digest('hex'),
-      nodes: 2,
+      nodes,
       status,
     });
     expect(fs.readFileSync(candidate, 'utf8')).toBe(content);
@@ -57,3 +59,45 @@ test.each([
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('candidate digest and first-install expectations are checked before starting workers', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-candidate-pin-'));
+  try {
+    const candidate = path.join(directory, 'index.php');
+    const content = 'inert fixture';
+    fs.writeFileSync(candidate, content);
+    const digest = crypto.createHash('sha256').update(content).digest('hex');
+    const invoke = (...args) => spawnSync('python3', [runner, '--candidate', candidate, ...args], { encoding: 'utf8' });
+    const prepared = invoke('--sha256', digest);
+    expect(prepared.status).toBe(0);
+    expect(JSON.parse(prepared.stdout).candidateSha256).toBe(digest);
+    const wrong = invoke('--sha256', '0'.repeat(64), '--check-config', '--apache', process.execPath);
+    expect(wrong.status).toBe(1);
+    expect(wrong.stderr).toContain('does not match the expected SHA-256');
+    expect(wrong.stdout).toBe('');
+    for (const [args, reason] of [
+      [['--sha256', 'abc'], '64 hexadecimal'],
+      [['--check-install'], 'requires --execute'],
+      [['--parent-id', 'poff_node_' + 'a'.repeat(32)], 'together with --check-install'],
+      [['--execute', '--check-install', '--parent-url', 'https://example.org/'], 'together with --check-install'],
+    ]) {
+      const result = invoke(...args);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(reason);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const phpCgi = process.env.POFF_PHP_CGI_BIN || 'php-cgi';
+const hasWorkers = fs.existsSync(apache) && process.getuid?.() !== 0
+  && spawnSync(phpCgi, ['-n', '-m']).status === 0 && spawnSync('openssl', ['version']).status === 0;
+
+(hasWorkers ? test : test.skip)('four-Node source fixtures verify signed HTTPS conversion and Host moderation', () => {
+  const result = spawnSync('python3', [
+    '-B', path.join(__dirname, 'runtime_candidate_source.py'), apache, phpCgi,
+  ], { encoding: 'utf8', timeout: 30000 });
+  if (result.status !== 0) throw new Error(result.stderr || String(result.error));
+  expect(result.stdout).toBe('');
+}, 35000);

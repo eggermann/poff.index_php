@@ -553,15 +553,22 @@ export function createEditController({ elements, context, editRequested }) {
 
     }
 
-    async function saveConfig(payload, statusEl) {
+    async function saveConfig(payload, statusEl, { previewOnly = false } = {}) {
+        const selectionPath = getActiveSelection().path;
+        const priorWorkId = editConfig?.id;
         try {
             setStatusMessage(statusEl, 'Saving...');
             const data = await requestEditConfig('save', {
                 ...payload,
                 workId: String(payload?.workId ?? editConfig?.id ?? ''),
             });
-            if (!data || data.error) {
+            if (!data || data.error || data.allowed === false || data.saved === false) {
                 throw new Error(data?.error || 'Save failed.');
+            }
+            // A completed Save belongs to the original editor, even if the
+            // user has already opened a different Work in this window.
+            if (getActiveSelection().path !== selectionPath || editConfig?.id !== priorWorkId) {
+                return data.config;
             }
             editConfig = annotateConfigPath(data.config || editConfig, getActiveSelection(), data);
             editTarget = data.target || editTarget;
@@ -574,6 +581,12 @@ export function createEditController({ elements, context, editRequested }) {
                 data.warning || 'Config saved.',
                 !data.warning
             );
+            if (previewOnly) {
+                // A prompt script is still a draft. Replacing the editor here
+                // would discard it and navigate away from the layout tab.
+                previewRefreshHandler?.();
+                return data.config;
+            }
             window.dispatchEvent(new CustomEvent('poff:content-updated', {
                 detail: {
                     path: data.routePath || payload?.path || '',
@@ -654,6 +667,7 @@ export function createEditController({ elements, context, editRequested }) {
             error: refreshed?.error,
             target: refreshed?.target || editTarget,
             subjectTarget: refreshed?.subjectTarget,
+            importDestination: refreshed?.importDestination,
             uploadLimits: refreshed?.uploadLimits,
             auth: refreshed?.auth || authState,
         });
@@ -666,6 +680,7 @@ export function createEditController({ elements, context, editRequested }) {
         const layoutNameForPreset = createLayoutNameForPreset(editConfig);
         const panelActions = createPanelActions({
             getSelection: getActiveSelection,
+            importDestination: status?.importDestination,
             getEditTargetPath,
             getContentTargetPath,
             getAddWorkTargetPath,
@@ -874,6 +889,7 @@ export function createEditController({ elements, context, editRequested }) {
         if (panelState.promptRoot) {
             bindPromptWindow({
                 root: panelState.promptRoot,
+                activateCustomLayout: panelState.activateCustomLayout,
                 statusEl: panelState.statusEl,
                 drawerForm: drawerState.drawerForm,
                 getActiveSelection,
@@ -942,6 +958,7 @@ export function createEditController({ elements, context, editRequested }) {
             error: data.error,
             target: editTarget,
             subjectTarget: data.subjectTarget,
+            importDestination: data.importDestination,
             uploadLimits: data.uploadLimits,
             auth: data.auth || authState,
         });

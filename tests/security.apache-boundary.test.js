@@ -52,7 +52,7 @@ integration('disposable Apache denies private files and handlers while preservin
       'nested/notes.txt.orig', 'nested/editor.swp',
     ];
     const allowed = ['index.php', 'public.txt', 'nested/public.txt', '.layout/style.css',
-      '.layout/script.js', '.layout/assets/logo.png', 'nested/.layout/work.hbs', 'work.html'];
+      '.layout/script.js', '.layout/poff.profile.jpg', '.layout/assets/logo.png', 'nested/.layout/work.hbs', 'work.html'];
     for (const relative of [...denied, ...allowed]) {
       const file = path.join(documentRoot, relative);
       fs.mkdirSync(path.dirname(file), { recursive: true });

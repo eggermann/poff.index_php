@@ -215,7 +215,8 @@ function mcpCreateDestinationIsSafe(string $rootDir, string $relativePath): bool
     $current = $base;
     $segments = preg_split('#[\\\\/]#', trim($relativePath, "/\\")) ?: [];
     foreach ($segments as $segment) {
-        if ($segment === '' || $segment === '.' || $segment === '..') {
+        if ($segment === '' || $segment === '.' || $segment === '..'
+            || PoffRemoteFeedImport::isReservedWorkName($segment)) {
             return false;
         }
         $candidate = $current . DIRECTORY_SEPARATOR . $segment;
@@ -340,39 +341,7 @@ function mcpRemoveLocalCopyTree(string $path): void
         @unlink($path);
         return;
     }
-    if (!is_dir($path)) {
-        return;
-    }
-
-    $entries = [];
-    try {
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($iterator as $entry) {
-            if (count($entries) >= MCP_CREATE_COPY_MAX_ENTRIES
-                || $iterator->getDepth() > MCP_CREATE_COPY_MAX_DEPTH
-                || $entry->isLink()
-                || (!$entry->isFile() && !$entry->isDir())) {
-                return;
-            }
-            $entries[] = ['path' => $entry->getPathname(), 'directory' => $entry->isDir()];
-        }
-    } catch (Throwable) {
-        return;
-    }
-
-    foreach ($entries as $entry) {
-        if ($entry['directory']) {
-            if (!@rmdir($entry['path'])) {
-                return;
-            }
-        } elseif (!@unlink($entry['path'])) {
-            return;
-        }
-    }
-    @rmdir($path);
+    mcpRemoveCopyStageDirectory($path, MCP_CREATE_COPY_MAX_ENTRIES, MCP_CREATE_COPY_MAX_DEPTH);
 }
 
 /** Remove abandoned private copy stages while holding the Node mutation lock. */
@@ -885,7 +854,7 @@ function handleCreate(array $opts): array
             'created' => false,
             'copied' => false,
             'downloaded' => false,
-            'errors' => ['Destination contains a symlink or resolves outside /poff.'],
+            'errors' => ['Destination is reserved, contains a symlink or resolves outside /poff.'],
             'details' => [],
         ];
     }
@@ -903,6 +872,8 @@ function handleCreate(array $opts): array
             $errors[] = 'Source path not found or outside /poff';
         } elseif (mcpCopyIsOperatorState($absSrc)) {
             $errors[] = 'Operator credentials and Node state are not Work copy sources.';
+        } elseif (is_file($absSrc) && PoffRemoteFeedImport::isUnsafePublicServerFilename(basename($safeDest))) {
+            $errors[] = 'Unsafe file copy destination.';
         } else {
             $sourceState = @stat($absSrc);
             try {

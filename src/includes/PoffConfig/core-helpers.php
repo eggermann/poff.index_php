@@ -246,9 +246,34 @@ trait PoffConfigCoreHelpers
         });
     }
 
+    public static function editedCapabilities(array $work, mixed $value): array
+    {
+        // Generic metadata saves cannot grant, replace or clear a Host.
+        $value = is_array($value) ? $value : [];
+        unset($value['host']);
+        if (isset($work['capabilities']['host'])) {
+            $value['host'] = $work['capabilities']['host'];
+        }
+        return $value;
+    }
+
+    /** Caller verifies direct remote identity and excludes physical targets under the folder lock. */
+    public static function unmountTreeEntry(array &$config, int $index): void
+    {
+        unset($config['tree'][$index]);
+        $config['tree'] = array_values($config['tree']);
+        $config['treeHash'] = hash('sha256', json_encode($config['tree']));
+        $config['updatedAt'] = date('c');
+    }
+
     public static function reassignWorkIdForCopy(array $workMetadata): array
     {
         $workMetadata['id'] = self::newWorkId();
+        // Copying a Folder gives it no submission queue or moderation authority.
+        unset($workMetadata['hostInbox']);
+        if (is_array($workMetadata['work']['capabilities'] ?? null)) {
+            unset($workMetadata['work']['capabilities']['host']);
+        }
         if (is_array($workMetadata['work']['capabilities']['converter'] ?? null)) {
             // Capability description may be copied; publication needs new consent.
             if (!is_array($workMetadata['work']['capabilities']['converter']['network'] ?? null)) {
@@ -293,15 +318,20 @@ trait PoffConfigCoreHelpers
         return $scan['directories'][$directory] = $names;
     }
 
+    private static function readDiscoveryMetadata(string $path, array &$scan): ?array
+    {
+        $bytesRead = 0;
+        $remaining = self::MAX_FOLDER_TOTAL_CONFIG_BYTES - ($scan['configBytes'] ?? 0);
+        $decoded = self::readStoredConfigFile($path, min(self::MAX_FOLDER_CONFIG_BYTES, max(0, $remaining)), $bytesRead);
+        $scan['configBytes'] = ($scan['configBytes'] ?? 0) + $bytesRead;
+        $scan['configReads'] = ($scan['configReads'] ?? 0) + 1;
+        return $decoded;
+    }
+
     public static function readWorkDiscoveryConfig(string $path, array &$scan): ?array
     {
         if (!array_key_exists($path, $scan['configs'] ?? [])) {
-            $bytesRead = 0;
-            $remaining = self::MAX_FOLDER_TOTAL_CONFIG_BYTES - ($scan['configBytes'] ?? 0);
-            $decoded = self::readStoredConfigFile($path, min(self::MAX_FOLDER_CONFIG_BYTES, max(0, $remaining)), $bytesRead);
-            $scan['configBytes'] = ($scan['configBytes'] ?? 0) + $bytesRead;
-            $scan['configReads'] = ($scan['configReads'] ?? 0) + 1;
-            $scan['configs'][$path] = $decoded;
+            $scan['configs'][$path] = self::readDiscoveryMetadata($path, $scan);
         }
         return $scan['configs'][$path];
     }
@@ -832,7 +862,8 @@ trait PoffConfigCoreHelpers
 
     public static function buildFirstLevelTree(
         string $dir,
-        ?int $maxEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+        ?int $maxEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES,
+        ?int &$visitedEntries = null
     ): array
     {
         $tree = [];
@@ -899,11 +930,12 @@ trait PoffConfigCoreHelpers
 
     public static function defaultConfig(
         string $dir,
-        ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
+        ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES,
+        ?int &$visitedEntries = null
     ): array
     {
         $folderName = basename(rtrim($dir, DIRECTORY_SEPARATOR));
-        $tree = self::buildFirstLevelTree($dir, $maxTreeEntries);
+        $tree = self::buildFirstLevelTree($dir, $maxTreeEntries, $visitedEntries);
         $now = date('c');
         // Seed the virtual link only when creating the starter's own root.
         // An existing tree (including one where the owner removed it) wins.
@@ -947,9 +979,11 @@ trait PoffConfigCoreHelpers
         ];
     }
 
-    public static function defaultFileConfig(string $dir, string $fileName): array
+    public static function defaultFileConfig(string $dir, string $fileName, ?string $asName = null): array
     {
         $fullPath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $fileName;
+        // Move prepares its journal before rename. Read actual bytes at the source.
+        $fileName = $asName ?? $fileName;
         $modified = @filemtime($fullPath);
         $size = @filesize($fullPath);
         $now = date('c');
@@ -1040,14 +1074,17 @@ trait PoffConfigCoreHelpers
     public static function ensure(string $dir, ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES): array
     {
         $configPath = self::configPath($dir);
-        return self::withMetadataWriteLock(
+        $config = self::withMetadataWriteLock(
             $configPath,
             static fn(): array => self::ensureUnlocked($dir, $maxTreeEntries, true)
         );
+        unset($config['hostInbox']);
+        return $config;
     }
 
     /**
      * Read, update and atomically replace one folder config under the same lock.
+     * As for file updates, supply the resolved config and the prior stored config.
      * The callback returns ['config' => array, 'error' => ?string].
      */
     public static function updateFolderConfig(
@@ -1058,7 +1095,7 @@ trait PoffConfigCoreHelpers
     ): array
     {
         $configPath = self::configPath($dir);
-        return self::withMetadataWriteLock($configPath, static function () use ($dir, $configPath, $update, $maxTreeEntries, $beforeWrite): array {
+        $outcome = self::withMetadataWriteLock($configPath, static function () use ($dir, $configPath, $update, $maxTreeEntries, $beforeWrite): array {
             if ($maxTreeEntries !== null && is_file($configPath)) {
                 $configSize = @filesize($configPath);
                 if ($configSize !== false && $configSize > self::MAX_FOLDER_CONFIG_BYTES) {
@@ -1077,7 +1114,7 @@ trait PoffConfigCoreHelpers
                     }
                 }
             }
-            $result = $update($current);
+            $result = $update($current, $stored);
             if (!is_array($result) || !is_array($result['config'] ?? null)) {
                 return [
                     'config' => $current,
@@ -1105,6 +1142,9 @@ trait PoffConfigCoreHelpers
             $result['config'] = self::hydrateConfigLayout($updatedConfig, $dir);
             return $result;
         });
+        // Keep the private queue in the transaction, never in generic editor or MCP responses.
+        unset($outcome['config']['hostInbox']);
+        return $outcome;
     }
 
     private static function ensureUnlocked(
@@ -1236,6 +1276,10 @@ trait PoffConfigCoreHelpers
         $workDefault = self::defaultWork('folder');
         $existingWork = [];
         if (is_array($existing)) {
+            // Only the persistence path carries the private queue through a refresh.
+            if (isset($existing['hostInbox'])) {
+                $data['hostInbox'] = $existing['hostInbox'];
+            }
             $data['title'] = $existing['title'] ?? $data['title'] ?? '';
             $data['description'] = $existing['description'] ?? $data['description'] ?? '';
             if (isset($existing['link'])) {
@@ -1556,6 +1600,24 @@ trait PoffConfigCoreHelpers
         ?int $maxTreeEntries = self::MAX_FOLDER_DIRECTORY_ENTRIES
     ): array
     {
+        return self::hydrateConfigLayout(self::readFolderData($dir, $maxTreeEntries), $dir);
+    }
+
+    /** One scan per lookup. Use the normal physical/virtual merge without loading layout assets. */
+    public static function readRouteTree(string $dir, array &$scan): array
+    {
+        $remaining = self::MAX_FOLDER_TREE_ITEMS - ($scan['entries'] ?? 0);
+        $data = self::readFolderData($dir, min(self::MAX_FOLDER_DIRECTORY_ENTRIES, $remaining), $scan);
+        $tree = is_array($data['tree'] ?? null) ? $data['tree'] : [];
+        $scan['treeItems'] = ($scan['treeItems'] ?? 0) + count($tree);
+        if ($scan['treeItems'] > self::MAX_FOLDER_TREE_ITEMS) {
+            throw new LengthException('Route lookup exceeds the safe tree item limit.');
+        }
+        return $tree;
+    }
+
+    private static function readFolderData(string $dir, ?int $maxTreeEntries, ?array &$scan = null): array
+    {
         $normalizedDir = self::normalizeExistingDirectoryPath($dir);
         $configPath = self::configPath($dir);
         if ($maxTreeEntries !== null && is_file($configPath)) {
@@ -1564,11 +1626,22 @@ trait PoffConfigCoreHelpers
                 throw new LengthException('Folder configuration exceeds the safe read limit.');
             }
         }
-        $defaults = self::defaultConfig($dir, $maxTreeEntries);
-        $existing = self::readDecodedConfigFile(
-            $configPath,
-            $maxTreeEntries === null ? null : self::MAX_FOLDER_CONFIG_BYTES
-        );
+        $defaults = self::defaultConfig($dir, $maxTreeEntries, $visitedEntries);
+        if ($scan !== null) {
+            $scan['entries'] = ($scan['entries'] ?? 0) + $visitedEntries;
+            $existing = self::readDiscoveryMetadata($configPath, $scan);
+            // Account before merging, including hidden or stale entries that may be dropped.
+            $storedCount = is_array($existing['tree'] ?? null) ? count($existing['tree']) : 0;
+            $scan['storedItems'] = ($scan['storedItems'] ?? 0) + $storedCount;
+            if ($scan['storedItems'] > self::MAX_FOLDER_TREE_ITEMS) {
+                throw new LengthException('Route lookup exceeds the safe stored tree item limit.');
+            }
+        } else {
+            $existing = self::readDecodedConfigFile(
+                $configPath,
+                $maxTreeEntries === null ? null : self::MAX_FOLDER_CONFIG_BYTES
+            );
+        }
 
         if (
             is_array($existing)
@@ -1591,7 +1664,7 @@ trait PoffConfigCoreHelpers
                 $fastData['work'] = array_merge(self::defaultWork('folder'), $existingWork);
                 $fastData['work']['layout'] = Worktype::normalizeLayout($fastData['work']['layout'] ?? null, 'works');
 
-                return self::hydrateConfigLayout($fastData, $dir);
+                return $fastData;
             }
         }
 
@@ -1707,6 +1780,6 @@ trait PoffConfigCoreHelpers
             $data['description'] = '';
         }
 
-        return self::hydrateConfigLayout($data, $dir);
+        return $data;
     }
 }

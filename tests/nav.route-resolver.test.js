@@ -120,6 +120,41 @@ describe('route resolver', () => {
     });
   });
 
+  test('a known folder path cannot be reassigned by a second slug lookup', async () => {
+    const { resolver, fetch } = loadRouteResolver({
+      poffContext: { currentPoffConfig: { tree: [
+        { name: 'Gallery Annex', path: 'Gallery Annex', slug: 'gallery-annex', type: 'folder' },
+      ] } },
+    });
+    fetch.mockResolvedValue({ ok: true, json: async () => ({ resolved: true, path: 'other', type: 'folder' }) });
+    expect(await resolver.resolveHashPathAsync('Gallery Annex')).toEqual({ path: 'Gallery Annex', isFile: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['collective.art', 'folder', false],
+    ['work-link', 'link', true],
+  ])('retains the configured type of %s across repeated selections', async (path, type, isFile) => {
+    const { resolver, fetch } = loadRouteResolver({
+      poffContext: { currentPoffConfig: { tree: [{ name: path, path, type }] } },
+    });
+    const expected = { path, isFile };
+    expect(await resolver.resolveHashPathAsync(path)).toEqual(expected);
+    expect(resolver.resolveHashPath(path)).toEqual(expected);
+    expect(await resolver.resolveHashPathAsync(path)).toEqual(expected);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('remembers a resolved extensionless file and keeps the folder fallback for unknown names', async () => {
+    const { resolver, fetch } = loadRouteResolver();
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ resolved: true, path: 'paper', isFile: true }) });
+    expect(await resolver.resolveHashPathAsync('edition')).toEqual({ path: 'paper', isFile: true });
+    expect(resolver.resolveHashPath('edition')).toEqual({ path: 'paper', isFile: true });
+    fetch.mockResolvedValueOnce({ ok: false });
+    expect(await resolver.resolveHashPathAsync('unknown')).toEqual({ path: 'unknown', isFile: false });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   test('preserves edit=true on ajax slug resolve fallback requests', async () => {
     const { resolver, fetch } = loadRouteResolver({
       poffContext: {

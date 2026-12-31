@@ -146,6 +146,30 @@ try {
         throw new RuntimeException('Nested Node subtree boundary scan failed.');
     }
 
+    if (PHP_OS_FAMILY !== 'Windows') {
+        $scanRoot = $root . '/scan';
+        $restricted = $scanRoot . '/restricted';
+        mkdir($restricted . '/owner', 0700, true);
+        file_put_contents($restricted . '/owner/poff.node.json', '{}');
+        try {
+            foreach ([0000, 0400, 0100] as $mode) {
+                chmod($restricted, $mode);
+                clearstatcache(true);
+                if (!PoffFilesystemPathPolicy::containsNodeBoundaryBelow($scanRoot)
+                    || !PoffFilesystemPathPolicy::containsNodeBoundaryBelow($restricted)) {
+                    throw new RuntimeException('Incomplete ownership scan accepted with mode ' . decoct($mode));
+                }
+            }
+        } finally {
+            chmod($restricted, 0700);
+            clearstatcache(true);
+        }
+        unlink($restricted . '/owner/poff.node.json');
+        if (PoffFilesystemPathPolicy::containsNodeBoundaryBelow($scanRoot)) {
+            throw new RuntimeException('Readable, unmarked subtree rejected after permission restoration.');
+        }
+    }
+
     echo json_encode([
         'pathsChecked' => count($paths),
         'editorScopesChecked' => count($scopeCases),

@@ -12,6 +12,7 @@ trait WorktypeStateTrait
         return 'filesystem-layout';
     }
 
+    private static bool $embeddedOnly = false;
     private static array $embedded = [];
     private static array $embeddedTemplates = [];
     private static array $embeddedLayoutAssets = [];

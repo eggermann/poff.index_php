@@ -15,6 +15,7 @@ require_once __DIR__ . '/../prompt-parse.php';
 require_once __DIR__ . '/../prompt-refs.php';
 require_once __DIR__ . '/../../utils.php';
 require_once __DIR__ . '/context.php';
+require_once __DIR__ . '/host.php';
 require_once __DIR__ . '/dispatch.php';
 require_once __DIR__ . '/auth-action.php';
 require_once __DIR__ . '/config.php';

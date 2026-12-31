@@ -17,7 +17,7 @@ if (($argv[1] ?? '') === 'literal-tags') {
     exit(0);
 }
 
-if (($argv[1] ?? 'source') === 'embedded') {
+if (in_array($argv[1] ?? 'source', ['embedded', 'starter'], true)) {
     $facade = file_get_contents($facadePath);
     preg_match_all("~require_once __DIR__ \\. '/(Converter/[^']+\\.php)';~", $facade, $matches);
     $files = array_map(static fn(string $file): string => $root . '/src/includes/' . $file, $matches[1]);
@@ -33,6 +33,21 @@ if (($argv[1] ?? 'source') === 'embedded') {
     require_once $facadePath;
 }
 $reflection = new ReflectionClass(Converter::class);
+if (($argv[1] ?? '') === 'starter') {
+    $read = $reflection->getMethod('defaultGrainFiles');
+    $missing = $read->invoke(null, 'convert-text-editor');
+    define('POFF_CONVERTER_STARTERS', ConverterStarterAssets::bundle($root . '/src/includes/worktypes/templates/converter'));
+    $packages = [];
+    foreach (ConverterStarterAssets::NAMES as $name) {
+        $packages[$name] = $read->invoke(null, $name);
+    }
+    echo json_encode([
+        'missing' => $missing,
+        'packages' => $packages,
+        'customUsesDefault' => $read->invoke(null, 'convert-custom') === $packages['default'],
+    ], JSON_THROW_ON_ERROR);
+    exit(0);
+}
 $methods = [];
 foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
     $parameters = [];

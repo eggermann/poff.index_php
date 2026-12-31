@@ -645,7 +645,12 @@ trait WorktypeDefinitionsTrait
         ];
     }
 
-    public static function setEmbedded(array $map): void { self::$embedded = $map; }
+    public static function setEmbedded(array $map, bool $embeddedOnly = false): void
+    {
+        self::$embedded = $map;
+        self::$embeddedOnly = $embeddedOnly;
+    }
+
     public static function setEmbeddedTemplates(array $map): void { self::$embeddedTemplates = $map; }
     public static function setEmbeddedLayoutAssets(array $map): void { self::$embeddedLayoutAssets = $map; }
     public static function defaultLayoutName(): string { return self::defaultLayoutNameValue(); }
@@ -653,7 +658,7 @@ trait WorktypeDefinitionsTrait
 
     private static function loadFilePair(string $kind): void
     {
-        if (isset(self::$fileDefinitions[$kind]) || isset(self::$fileTemplates[$kind])) {
+        if (self::$embeddedOnly || isset(self::$fileDefinitions[$kind]) || isset(self::$fileTemplates[$kind])) {
             return;
         }
         // Kinds are bundled worktype names; reject path-like keys before building an include path.
@@ -686,7 +691,7 @@ trait WorktypeDefinitionsTrait
 
     private static function loadBundle(): void
     {
-        if (self::$bundleLoaded) {
+        if (self::$embeddedOnly || self::$bundleLoaded) {
             return;
         }
         $bundlePath = __DIR__ . '/../worktypes/worktypes.php';

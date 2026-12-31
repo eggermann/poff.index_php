@@ -11,15 +11,14 @@ import { createStreamState } from './stream.js';
 import { getLayoutPresetValue, getSelectionOrFallback } from '../selection.js';
 import { setStatusMessage } from '../status.js';
 import { updatePromptEditorFields, focusPromptTemplateField, focusPromptScriptField, syncWorkFieldEditors } from './editor-fields.js';
-import { separatePromptGeneratedScript } from './layout-payload.js';
 
 export function createPromptRuntime({
     root,
+    activateCustomLayout,
     statusEl,
     drawerForm,
     getActiveSelection,
     getConfig,
-    requestEditConfig,
     promptInputEl,
     promptMessagesEl,
     promptContextEl,
@@ -63,10 +62,7 @@ export function createPromptRuntime({
 
     const getLayoutPreset = () => getLayoutPresetValue();
     const forceLayoutPromptToCustom = () => {
-        const presetEl = document.getElementById('edit-layout-preset');
-        if (presetEl && presetEl.value !== 'custom') {
-            presetEl.value = 'custom';
-        }
+        activateCustomLayout?.();
         return 'custom';
     };
 
@@ -141,21 +137,13 @@ export function createPromptRuntime({
             }
             return cleanPersistedHistory(config.promptHistory);
         }
-        return cleanPersistedHistory(readStoredHistory(scope.path, scope.mode));
+        return cleanPersistedHistory(readStoredHistory(scope.path, scope.mode, config.id));
     };
 
-    const writeHistoryForSelection = (history, selection = null, options = {}) => {
+    // Persist server history only as part of the Work save, with its stable ID.
+    const writeHistoryForSelection = (history, selection = null, workId = getConfig?.()?.id) => {
         const scope = getHistoryScope(selection);
-        writeStoredHistory(scope.path, Array.isArray(history) ? history.slice(-12) : [], scope.mode);
-        if (options.persistRemote === false) {
-            return Promise.resolve(null);
-        }
-        const persistedHistory = cleanPersistedHistory(history);
-        writeStoredHistory(scope.path, persistedHistory, scope.mode);
-        return requestEditConfig('save', {
-            path: scope.path,
-            promptHistory: persistedHistory,
-        });
+        writeStoredHistory(scope.path, cleanPersistedHistory(history), scope.mode, workId);
     };
 
     const renderHistory = (options = {}) => {
@@ -331,64 +319,6 @@ export function createPromptRuntime({
         }
     };
 
-    const restoreHistorySnapshot = async (snapshot, { saveConfig, drawerForm: nextDrawerForm, updatePromptEditorFields: updateFields = updatePromptEditorFields, buildPromptLayoutPayload, focusPromptTemplateField: focusField = focusPromptTemplateField } = {}) => {
-        if (!snapshot || typeof snapshot !== 'object') {
-            return false;
-        }
-        const isLayoutTarget = snapshot.targetType === 'layout';
-        const templateText = typeof snapshot.template === 'string' ? snapshot.template : '';
-        if (!templateText) {
-            return false;
-        }
-        const restoredWork = snapshot.workSnapshot && typeof snapshot.workSnapshot === 'object'
-            ? snapshot.workSnapshot
-            : {};
-        const promptScript = separatePromptGeneratedScript(isLayoutTarget, typeof snapshot.js === 'string' ? snapshot.js : null);
-
-        updateFields({
-            templateText,
-            nextTitle: typeof snapshot.title === 'string' ? snapshot.title : null,
-            nextDescription: typeof snapshot.description === 'string' ? snapshot.description : null,
-            nextWork: restoredWork,
-            isLayoutTarget,
-            nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
-            nextJs: promptScript.editorScript,
-        });
-        renderContext();
-        const selection = currentSelection({ path: state.activePath, previewPath: state.activePath, previewIsFile: false, isLayout: isLayoutTarget });
-        const currentConfig = getConfig ? (getConfig() || {}) : {};
-        const { layoutPayload } = buildPromptLayoutPayload({
-            selection,
-            currentConfig,
-            drawerForm: nextDrawerForm,
-            templateText,
-            nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
-            nextJs: promptScript.saveScript,
-            layoutPreset: isLayoutTarget ? forceLayoutPromptToCustom() : getLayoutPreset(),
-        });
-        const savePayload = {
-            path: state.activePath,
-            layout: layoutPayload,
-        };
-        if (typeof snapshot.title === 'string' && snapshot.title.trim() !== '') {
-            savePayload.title = snapshot.title.trim();
-        }
-        if (typeof snapshot.description === 'string' && snapshot.description.trim() !== '') {
-            savePayload.description = snapshot.description.trim();
-        }
-        await saveConfig(savePayload, statusEl);
-        renderSummary(`Restored ${isLayoutTarget ? 'layout' : 'template'} from assistant stage.${promptScript.requiresReview ? ' · JavaScript pending review' : ''}`);
-        reloadViewer();
-        if (promptScript.requiresReview) {
-            focusPromptScriptField();
-            setPromptStatus('Restored layout. AI JavaScript is shown for review but was not saved or activated. Use Save Layout after reviewing it.', true);
-        } else {
-            focusField(isLayoutTarget);
-            setPromptStatus('Restored template from assistant stage.', true);
-        }
-        return true;
-    };
-
     return {
         stream,
         state,
@@ -418,7 +348,6 @@ export function createPromptRuntime({
         setGeneratingState,
         reloadViewer,
         syncHistoryForPath,
-        restoreHistorySnapshot,
         getLayoutPreset,
         forceLayoutPromptToCustom,
         updatePromptEditorFields,

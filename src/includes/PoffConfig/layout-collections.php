@@ -4,7 +4,7 @@ trait PoffConfigLayoutCollectionHelpers
 {
     private static function findInheritedLayoutDir(array $directories, string $localLayoutDir): ?array
     {
-        $cwd = realpath(getcwd() ?: '.');
+        $base = defined('POFF_RUNTIME_NODE_ROOT') ? POFF_RUNTIME_NODE_ROOT : realpath(getcwd() ?: '.');
         $localLayoutRealpath = realpath($localLayoutDir) ?: $localLayoutDir;
 
         foreach ($directories as $current) {
@@ -12,7 +12,7 @@ trait PoffConfigLayoutCollectionHelpers
             if ($candidate !== $localLayoutRealpath && is_dir($candidate) && self::isSafeLayoutDirectory($candidate)) {
                 return [
                     'absolute' => $candidate,
-                    'relative' => self::relativePathFromBase($candidate, $cwd ?: $current),
+                    'relative' => self::relativePathFromBase($candidate, $base ?: $current),
                 ];
             }
         }
@@ -195,7 +195,9 @@ trait PoffConfigLayoutCollectionHelpers
         $configured = defined('POFF_BASE_DIR') && is_string(POFF_BASE_DIR)
             ? trim(POFF_BASE_DIR)
             : '';
-        $operatorRoot = $configured !== '' ? realpath($configured) : false;
+        $operatorRoot = defined('POFF_RUNTIME_NODE_ROOT')
+            ? POFF_RUNTIME_NODE_ROOT
+            : ($configured !== '' ? realpath($configured) : false);
         $boundary = null;
         if (is_string($operatorRoot) && is_dir($operatorRoot)
             && ($directory === $operatorRoot || str_starts_with($directory, rtrim($operatorRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR))) {

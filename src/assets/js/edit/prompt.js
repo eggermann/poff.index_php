@@ -1,4 +1,3 @@
-import { requestEditConfig } from '../api/edit.js';
 import { requestPromptModels } from '../api/edit.js';
 import { defaultPromptSettings, getDefaultModelForProvider } from './prompt/constants.js';
 import { loadPromptSettings, savePromptSettings } from './prompt/storage.js';
@@ -12,6 +11,7 @@ const PROMPT_LAYER_STATE_KEY = 'poffEditPromptLayerState';
 
 export function bindPromptWindow({
     root,
+    activateCustomLayout,
     statusEl,
     drawerForm,
     getActiveSelection,
@@ -57,11 +57,11 @@ export function bindPromptWindow({
     const promptAttachmentRemoveEl = root.querySelector('#prompt-attachment-remove');
     const runtime = createPromptRuntime({
         root,
+        activateCustomLayout,
         statusEl,
         drawerForm,
         getActiveSelection,
         getConfig,
-        requestEditConfig,
         promptInputEl,
         promptMessagesEl,
         promptContextEl,
@@ -129,6 +129,7 @@ export function bindPromptWindow({
         currentSelection,
         currentHasImageContext,
         currentSelectionName,
+        insertPromptText,
         currentPromptPlaceholder: runtime.currentPromptPlaceholder,
         currentDefaultSystemPrompt: runtime.currentDefaultSystemPrompt,
         setPromptStatus,

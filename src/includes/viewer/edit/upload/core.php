@@ -59,8 +59,22 @@ function cmsUploadOpenTemporaryLease(string $temporaryPath)
         return false;
     }
     $leasePath = cmsUploadTemporaryLeasePath($temporaryPath);
-    $lease = @fopen($leasePath, 'x+b');
-    if (!is_resource($lease) || !@flock($lease, LOCK_EX | LOCK_NB) || !@chmod($leasePath, 0600)) {
+    // Protect the interval between creating the lease and locking it. Recovery
+    // checks this short-lived stage lock before it tries to claim a new lease.
+    $stage = @fopen($temporaryPath, 'rb');
+    if (!is_resource($stage)) {
+        return false;
+    }
+    try {
+        if (!@flock($stage, LOCK_EX | LOCK_NB)) {
+            return false;
+        }
+        $lease = @fopen($leasePath, 'x+b');
+        $locked = is_resource($lease) && @flock($lease, LOCK_EX | LOCK_NB);
+    } finally {
+        fclose($stage);
+    }
+    if (!$locked || !@chmod($leasePath, 0600)) {
         if (is_resource($lease)) {
             @flock($lease, LOCK_UN);
             fclose($lease);
@@ -131,18 +145,36 @@ function cmsUploadRecoverTemporaryFiles(string $targetDir): bool
 
             $temporaryPath = rtrim($targetDir, '/\\') . DIRECTORY_SEPARATOR . $match[1];
             $leasePath = cmsUploadTemporaryLeasePath($temporaryPath);
-            $temporaryExists = file_exists($temporaryPath) || is_link($temporaryPath);
-            $leaseExists = file_exists($leasePath) || is_link($leasePath);
+            clearstatcache();
             if (is_link($temporaryPath) || is_link($leasePath)) {
                 return false;
             }
-            if (!$leaseExists) {
+            $leaseInfo = @lstat($leasePath);
+            if ($leaseInfo === false) {
                 // A crash before lease creation leaves an unproven temp; preserve it.
                 continue;
             }
-
+            if (($leaseInfo['mode'] & 0170000) !== 0100000) {
+                return false;
+            }
+            if (is_file($temporaryPath)) {
+                $stage = @fopen($temporaryPath, 'rb');
+                if (is_resource($stage)) {
+                    $initializing = !@flock($stage, LOCK_EX | LOCK_NB);
+                    fclose($stage);
+                    if ($initializing) {
+                        continue;
+                    }
+                }
+            }
             $lease = @fopen($leasePath, 'rb');
             if (!is_resource($lease)) {
+                // Another writer may have published and removed its lease since readdir().
+                clearstatcache();
+                if (!file_exists($leasePath) && !is_link($leasePath)
+                    && !file_exists($temporaryPath) && !is_link($temporaryPath)) {
+                    continue;
+                }
                 return false;
             }
             $leaseStat = fstat($lease);
@@ -155,6 +187,19 @@ function cmsUploadRecoverTemporaryFiles(string $targetDir): bool
                 continue;
             }
 
+            // A lock on an unlinked file does not protect a new lease at the same path.
+            clearstatcache();
+            $currentLease = @lstat($leasePath);
+            $temporaryExists = file_exists($temporaryPath) || is_link($temporaryPath);
+            if ($currentLease === false && !$temporaryExists && !is_link($leasePath)) {
+                fclose($lease);
+                continue;
+            }
+            if (!is_array($currentLease) || $currentLease['dev'] !== $leaseStat['dev']
+                || $currentLease['ino'] !== $leaseStat['ino']) {
+                fclose($lease);
+                return false;
+            }
             rewind($lease);
             $contents = stream_get_contents($lease, 513);
             $record = is_string($contents) ? json_decode($contents, true) : null;
@@ -497,7 +542,7 @@ HTACCESS;
 function cmsCreateFolder(string $targetDir, string $folderName): array
 {
     $name = cmsUploadSafeName($folderName);
-    if ($name === '') {
+    if ($name === '' || PoffRemoteFeedImport::isReservedWorkName($name)) {
         return cmsUploadErrorResult('Invalid folder name.');
     }
 

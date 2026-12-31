@@ -95,6 +95,10 @@ export function focusPromptScriptField() {
     if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) {
         return;
     }
+    const details = field.closest('details');
+    if (details) details.open = true;
+    const submit = document.querySelector('#editLayoutPanelForm button[type="submit"]');
+    if (submit) submit.textContent = 'Save layout and JavaScript';
     field.focus({ preventScroll: true });
     field.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }

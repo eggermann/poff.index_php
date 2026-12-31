@@ -94,6 +94,10 @@ function appendFormValue(formBody, key, value) {
         return;
     }
     if (Array.isArray(value)) {
+        // PHP form decoding otherwise drops the key and preserves the old history.
+        if (key === 'promptHistory' && value.length === 0) {
+            formBody.set(key, '');
+        }
         value.forEach((item, index) => {
             appendFormValue(formBody, `${key}[${index}]`, item);
         });
@@ -145,10 +149,12 @@ export async function requestPromptModels({ provider = 'local', endpoint = '', a
     const url = buildCmsUrl('models', '');
     try {
         const res = await fetch(url, {
+            redirect: 'error',
             method: 'POST',
             headers: {
                 'Accept': 'application/json',
                 'Content-Type': 'application/json',
+                ...withEditorAuthHeaders(),
             },
             body: JSON.stringify({
                 provider,
@@ -192,6 +198,7 @@ export async function requestEditConfig(action, payload) {
     const isSaveAction = action === 'save';
     try {
         const res = await fetch(url, {
+            redirect: 'error',
             method: action === 'config' ? 'GET' : 'POST',
             headers: {
                 'Accept': 'application/json',
@@ -469,6 +476,7 @@ export async function requestPromptTemplate(payload) {
     }, PROMPT_REQUEST_TIMEOUT_MS);
     try {
         const res = await fetch(url, {
+            redirect: 'error',
             method: 'POST',
             headers: {
                 'Accept': 'application/json',
@@ -593,6 +601,7 @@ export async function requestPromptTemplateStream(payload, { onDelta } = {}) {
 
     try {
         const res = await fetch(url, {
+            redirect: 'error',
             method: 'POST',
             headers: {
                 'Accept': 'text/event-stream, application/json',

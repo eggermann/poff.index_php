@@ -5,6 +5,7 @@ declare(strict_types=1);
 final class PoffCredentials
 {
     public const EDITOR_TTL = 43200;
+    public const HOST_TTL = 604800;
     public const SESSION_IDLE = 1800;
     public const MCP_MAX_TTL = 2592000;
     public const MAX_CREDENTIALS = 512;
@@ -31,11 +32,20 @@ final class PoffCredentials
         return str_starts_with($token, 'poff_v2.');
     }
 
+    private static function maxTtl(string $audience): int
+    {
+        return match ($audience) {
+            'editor' => self::EDITOR_TTL,
+            'host' => self::HOST_TTL,
+            default => self::MCP_MAX_TTL,
+        };
+    }
+
     public function issue(string $audience, array $scopes = ['read'], array $paths = [''], ?int $ttl = null): ?array
     {
-        $ttl ??= $audience === 'editor' ? self::EDITOR_TTL : self::MCP_MAX_TTL;
+        $ttl ??= self::maxTtl($audience);
         if (!$this->validScope($audience, $scopes, $paths) || $ttl < 1
-            || $ttl > ($audience === 'editor' ? self::EDITOR_TTL : self::MCP_MAX_TTL)) {
+            || $ttl > self::maxTtl($audience)) {
             return null;
         }
         return $this->transaction(function (array &$state) use ($audience, $scopes, $paths, $ttl): ?array {
@@ -183,7 +193,7 @@ final class PoffCredentials
             if (!is_array($old) || $this->activeRecord($state, $id, $old['audience']) === null) {
                 return null;
             }
-            $new = $this->issueInState($state, $old['audience'], $old['scopes'], $old['paths'], $ttl ?? ($old['audience'] === 'editor' ? self::EDITOR_TTL : self::MCP_MAX_TTL));
+            $new = $this->issueInState($state, $old['audience'], $old['scopes'], $old['paths'], $ttl ?? self::maxTtl($old['audience']));
             if ($new === null) {
                 return null;
             }
@@ -212,6 +222,9 @@ final class PoffCredentials
             || preg_match('#(?:^|/)(?:\.|\.\.)(?:/|$)|//#', $path)) {
             return false;
         }
+        if (($credential['audience'] ?? '') === 'host') {
+            return ($credential['paths'] ?? []) === [$path];
+        }
         $path = rtrim($path, '/');
         foreach ($credential['paths'] ?? [] as $allowed) {
             if ($allowed === '' || $path === $allowed || str_starts_with($path, $allowed . '/')) {
@@ -223,6 +236,13 @@ final class PoffCredentials
 
     private function validScope(string $audience, array $scopes, array $paths): bool
     {
+        if ($audience === 'host') {
+            // Host paths are exact. Never apply the MCP descendant rule here.
+            return count($scopes) === 1 && is_string($scopes[0] ?? null)
+                && preg_match('/^moderate:[a-f0-9]{64}$/D', $scopes[0]) === 1
+                && count($paths) === 1 && is_string($paths[0] ?? null) && strlen($paths[0]) <= 4096
+                && trim($paths[0], '/') === $paths[0] && self::pathAllowed(['paths' => ['']], $paths[0]);
+        }
         $allowed = $audience === 'editor' ? ['editor'] : ($audience === 'mcp' ? ['read', 'write', 'convert'] : []);
         if ($allowed === [] || !array_is_list($scopes) || $scopes === [] || count($scopes) > 3
             || !array_is_list($paths) || $paths === [] || count($paths) > 64) {
@@ -250,7 +270,7 @@ final class PoffCredentials
 
     private function issueInState(array &$state, string $audience, array $scopes, array $paths, int $ttl): ?array
     {
-        if ($ttl < 1 || $ttl > ($audience === 'editor' ? self::EDITOR_TTL : self::MCP_MAX_TTL)) {
+        if ($ttl < 1 || $ttl > self::maxTtl($audience)) {
             return null;
         }
         $now = ($this->clock)();

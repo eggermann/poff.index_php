@@ -224,12 +224,19 @@ function cmsResolveViewerNavDirectory(string $rootDir, string $relativePath): ?a
 function cmsResolveViewerSnapshotTarget(string $rootDir, string $requestedPath): ?array
 {
     $relativePath = trim($requestedPath, "/\\");
-    if ($relativePath === '' || str_contains($relativePath, '..') || cmsIsHiddenSystemPath($relativePath)
-        || cmsPathHasSymlinkComponent($rootDir, $relativePath)) {
+    if ($relativePath === '' || str_contains($relativePath, '..') || str_contains($relativePath, "\0")
+        || cmsIsHiddenSystemPath($relativePath) || cmsPathHasSymlinkComponent($rootDir, $relativePath)) {
         return null;
     }
 
-    $resolved = cmsResolveTarget($rootDir, $relativePath);
+    // Public snapshots represent local Works only. Do not re-export virtual
+    // edges or make protected server files readable through the JSON route.
+    $name = basename(str_replace('\\', '/', $relativePath));
+    if (str_starts_with($name, '.')
+        || preg_match('/(?:\.config\.(?:json|toon)|^poff\.node\.json|\.(?:bak|backup|old|orig|save|tmp|temp|swp|swo|php[0-9]?|phtml|phar|phps|cgi|pl|fcgi|fpl))(?:\.|$)|~$/iD', $name)) {
+        return null;
+    }
+    $resolved = cmsResolvePhysicalTarget($rootDir, $relativePath);
     if (!is_array($resolved) || ($resolved['type'] ?? '') !== 'file') {
         return null;
     }
@@ -389,8 +396,15 @@ function cmsRouteSlugFromPath(string $value): string
         : cmsNormalizeRouteSlug(basename($path));
 }
 
-function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string $slug, int $depth = 0, bool $includeHidden = false): ?array
-{
+function cmsResolveSlugRouteInTree(
+    string $rootDir,
+    string $relativeDir,
+    string $slug,
+    int $depth = 0,
+    bool $includeHidden = false,
+    ?array &$scan = null
+): ?array {
+    $scan ??= [];
     if ($depth > 8 || !class_exists('PoffConfig')) {
         return null;
     }
@@ -404,8 +418,7 @@ function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string 
     }
     $dir = (string) $directoryTarget['dir'];
 
-    $config = PoffConfig::read($dir, PoffConfig::MAX_FOLDER_DIRECTORY_ENTRIES);
-    $tree = is_array($config['tree'] ?? null) ? $config['tree'] : [];
+    $tree = PoffConfig::readRouteTree($dir, $scan);
     foreach ($tree as $item) {
         if (!is_array($item) || (!$includeHidden && (($item['visible'] ?? true) === false))) {
             continue;
@@ -430,6 +443,11 @@ function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string 
         $type = (string) ($item['type'] ?? 'file');
 
         if ($routeSlug === $slug || $itemSlug === $slug || $itemRouteSlug === $slug) {
+            // A direct match returns before recursive directory validation.
+            if (cmsPathHasSymlinkComponent($rootDir, $relativePath)
+                || PoffFilesystemPathPolicy::crossesNodeBoundary($rootDir, $relativePath)) {
+                continue;
+            }
             return [
                 'path' => $relativePath,
                 'type' => $type === 'folder' ? 'folder' : 'file',
@@ -441,7 +459,7 @@ function cmsResolveSlugRouteInTree(string $rootDir, string $relativeDir, string 
         }
 
         if ($type === 'folder') {
-            $found = cmsResolveSlugRouteInTree($rootDir, $relativePath, $slug, $depth + 1, $includeHidden);
+            $found = cmsResolveSlugRouteInTree($rootDir, $relativePath, $slug, $depth + 1, $includeHidden, $scan);
             if ($found !== null) {
                 return $found;
             }
@@ -547,6 +565,24 @@ function cmsHandleResolveRoute(string $rootDir): void
     cmsJsonResponse(['resolved' => true] + $resolved);
 }
 
+/** Public fields consumed by the remote presentation adapter. */
+function cmsPublicSnapshotContext(array $context): array
+{
+    $work = is_array($context['work'] ?? null) ? $context['work'] : [];
+    $layout = is_array($work['layout'] ?? null) ? $work['layout'] : [];
+    $publicLayout = [];
+    foreach (['sectionTemplate', 'defaultSectionTemplate', 'css', 'js'] as $key) {
+        if (is_string($layout[$key] ?? null)) {
+            $publicLayout[$key] = $layout[$key];
+        }
+    }
+    return [
+        'title' => (string) ($context['title'] ?? ''),
+        'mimeType' => (string) ($context['mimeType'] ?? ''),
+        'work' => ['type' => (string) ($work['type'] ?? ''), 'layout' => $publicLayout],
+    ];
+}
+
 function cmsHandleSnapshotRoute(string $rootDir): void
 {
     $hasNodeId = array_key_exists('nodeId', $_GET);
@@ -596,7 +632,10 @@ function cmsHandleSnapshotRoute(string $rootDir): void
         }
         $requestedPath = trim((string) ($matches[0]['path'] ?? ''));
     } else {
-        $requestedPath = trim((string) ($_GET['file'] ?? $_GET['path'] ?? ''));
+        $requestedPath = $_GET['file'] ?? $_GET['path'] ?? '';
+        if (!is_string($requestedPath)) {
+            cmsJsonResponse(['resolved' => false, 'error' => 'Invalid path.'], 400);
+        }
     }
     $snapshotTarget = cmsResolveViewerSnapshotTarget($rootDir, $requestedPath);
     if ($snapshotTarget === null) {
@@ -627,7 +666,7 @@ function cmsHandleSnapshotRoute(string $rootDir): void
             'type' => $snapshot['type'],
             'path' => $snapshot['path'],
         ],
-        'context' => $snapshot['snapshotContext'],
+        'context' => cmsPublicSnapshotContext($snapshot['snapshotContext']),
     ];
     if ($identityNodeId !== '' && $identityWorkId !== '') {
         $response['nodeId'] = $identityNodeId;

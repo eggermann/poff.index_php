@@ -5,6 +5,7 @@ const vm = require('vm');
 function loadPreviewController(overrides = {}) {
   const filePath = path.join(__dirname, '..', 'src/assets/js/nav/preview-controller.js');
   const source = fs.readFileSync(filePath, 'utf8')
+    .replace(/import \{ bindHostPanel \} from '[^']+';/, '')
     .replace(/import\s+\{[\s\S]*?\}\s+from\s+'\.\/preview-helpers\.js';\n?/g, '')
     .replace(/import\s+\{[\s\S]*?\}\s+from\s+'\.\.\/core\/selection\.js';\n?/g, '')
     .replace(/export function /g, 'function ');

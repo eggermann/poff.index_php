@@ -1,41 +1,56 @@
 <?php
 declare(strict_types=1);
 
-require __DIR__ . '/../vendor/autoload.php';
-require_once __DIR__ . '/../src/includes/functions.php';
+require_once __DIR__ . '/../src/includes/project-root.php';
+require_once __DIR__ . '/../src/includes/viewer/render/data.php';
 require_once __DIR__ . '/../src/includes/viewer/edit/action/save/finalize.php';
 
-$rootDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'poff-edit-cache-' . bin2hex(random_bytes(4));
-$nestedDir = $rootDir . DIRECTORY_SEPARATOR . 'nested';
-@mkdir($nestedDir, 0775, true);
-
-$ctx = [
-    'targetDir' => $nestedDir,
-    'subjectRelativePath' => 'nested/example.txt',
-    'subjectType' => 'file',
-    'targetFile' => 'example.txt',
-];
-
-$subjectCachePath = cmsEditFolderViewerCachePath($nestedDir . DIRECTORY_SEPARATOR . 'example.txt', 'nested/example.txt');
-$parentCachePath = cmsEditFolderViewerCachePath($nestedDir, 'nested');
-@file_put_contents($subjectCachePath, 'subject-cache');
-@file_put_contents($parentCachePath, 'parent-cache');
-
-if (!is_file($subjectCachePath) || !is_file($parentCachePath)) {
-    fwrite(STDERR, "Failed to seed cache files.\n");
-    exit(1);
+$root = realpath(sys_get_temp_dir()) . '/poff-edit-cache-' . bin2hex(random_bytes(8));
+mkdir($root, 0700);
+define('POFF_RUNTIME_NODE_ROOT', $root);
+mkdir($root . '/nested', 0700);
+$rootSave = ['rootDir' => $root, 'targetDir' => $root, 'subjectRelativePath' => '', 'subjectType' => 'folder'];
+cmsEditClearFolderViewerCachesForSave($rootSave);
+$empty = cmsFolderViewerCacheDirectory(false);
+$cacheDir = cmsFolderViewerCacheDirectory();
+$paths = [];
+try {
+    foreach (['', 'nested', 'nested/example.txt', 'sibling'] as $relative) {
+        $fullPath = $relative === '' ? $root : $root . '/' . $relative;
+        cmsFolderViewerCacheStore($fullPath, $relative, ['source' => $relative], []);
+        $paths[$relative] = cmsFolderViewerCachePath($fullPath, $relative);
+        if (cmsFolderViewerCacheLoad($fullPath, $relative) !== ['source' => $relative]) {
+            throw new RuntimeException('Cannot seed viewer cache');
+        }
+    }
+    $ctx = [
+        'rootDir' => $root,
+        'targetDir' => $root . '/nested',
+        'subjectRelativePath' => 'nested/example.txt',
+        'subjectType' => 'file',
+        'targetFile' => 'example.txt',
+    ];
+    cmsEditClearFolderViewerCachesForSave($ctx);
+    $remaining = array_keys(array_filter($paths, 'is_file'));
+    cmsFolderViewerCacheStore($root, '', ['title' => 'previous'], []);
+    cmsEditClearFolderViewerCachesForSave($rootSave);
+    $rootCleared = !file_exists($paths['']);
+    if (!file_exists($paths['nested'])) {
+        symlink($paths['sibling'], $paths['nested']);
+    }
+    cmsEditClearFolderViewerCachesForSave($ctx);
+    echo json_encode([
+        'absentBeforeStore' => $empty === '',
+        'remaining' => $remaining,
+        'rootCleared' => $rootCleared,
+        'linkIntact' => is_link($paths['nested']),
+        'sibling' => cmsFolderViewerCacheLoad($root . '/sibling', 'sibling'),
+    ], JSON_THROW_ON_ERROR);
+} finally {
+    foreach ($paths as $path) {
+        if (is_link($path) || is_file($path)) unlink($path);
+    }
+    if ($cacheDir !== '') rmdir($cacheDir);
+    rmdir($root . '/nested');
+    rmdir($root);
 }
-
-cmsEditClearFolderViewerCachesForSave($ctx);
-
-if (is_file($subjectCachePath)) {
-    fwrite(STDERR, "Subject cache was not cleared.\n");
-    exit(1);
-}
-
-if (is_file($parentCachePath)) {
-    fwrite(STDERR, "Parent cache was not cleared.\n");
-    exit(1);
-}
-
-echo "cache invalidation ok\n";

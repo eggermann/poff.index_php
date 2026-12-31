@@ -4,47 +4,7 @@ if (!defined('CMS_FOLDER_VIEWER_CACHE_MAX_BYTES')) {
     define('CMS_FOLDER_VIEWER_CACHE_MAX_BYTES', 33554432);
 }
 
-function cmsFolderViewerCacheDirectory(): string
-{
-    static $cacheDir = null;
-
-    if (is_string($cacheDir) && $cacheDir !== '') {
-        return $cacheDir;
-    }
-
-    $temporaryRoot = realpath(sys_get_temp_dir());
-    $projectRoot = function_exists('cmsProjectRootDir')
-        ? realpath(cmsProjectRootDir())
-        : realpath(getcwd() ?: '.');
-    if (!is_string($temporaryRoot) || !is_string($projectRoot)) {
-        return '';
-    }
-
-    $rootHash = sha1($projectRoot);
-    $cacheDir = $temporaryRoot . DIRECTORY_SEPARATOR . 'poff-folder-viewer-cache-' . $rootHash;
-    if (is_link($cacheDir)
-        || (!is_dir($cacheDir) && !@mkdir($cacheDir, 0700) && !is_dir($cacheDir))
-        || is_link($cacheDir)
-        || !@chmod($cacheDir, 0700)) {
-        $cacheDir = null;
-        return '';
-    }
-
-    $resolvedCacheDir = realpath($cacheDir);
-    if (!is_string($resolvedCacheDir)
-        || !str_starts_with($resolvedCacheDir, rtrim($temporaryRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
-        $cacheDir = null;
-        return '';
-    }
-    $cacheDir = $resolvedCacheDir;
-    return $cacheDir;
-}
-
-function cmsFolderViewerCachePath(string $fullPath, string $relativePath): string
-{
-    $cacheDir = cmsFolderViewerCacheDirectory();
-    return $cacheDir === '' ? '' : $cacheDir . DIRECTORY_SEPARATOR . sha1('tree-v2|' . $fullPath . '|' . $relativePath) . '.json';
-}
+require_once __DIR__ . '/../cache.php';
 
 function cmsFolderViewerTrackDependency(array &$dependencies, string $path): void
 {

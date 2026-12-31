@@ -33,21 +33,32 @@ export function reviewPromptCapabilityChange(
         return { work: proposedWork, changed: false, approved: true };
     }
 
+    const keepExisting = (message) => {
+        const work = { ...proposedWork };
+        if (Object.prototype.hasOwnProperty.call(currentWork || {}, 'capabilities')) {
+            work.capabilities = currentWork.capabilities;
+        } else {
+            delete work.capabilities;
+        }
+        return { work, changed: true, approved: false, ...(message ? { message } : {}) };
+    };
+    if (!proposedCapabilities || typeof proposedCapabilities !== 'object' || Array.isArray(proposedCapabilities)) {
+        return keepExisting('Invalid capability proposal skipped');
+    }
+    // Host activation and moderation are separate owner/curator operations.
+    // Do not partially apply a mixed proposal or display the Host activation data.
+    if (Object.prototype.hasOwnProperty.call(proposedCapabilities, 'host')) {
+        return keepExisting('Capability proposal skipped. Manage Host settings in the Folder editor');
+    }
     const detail = JSON.stringify(proposedCapabilities, null, 2);
-    const preview = detail.length > 2000 ? `${detail.slice(0, 2000)}\n… (truncated)` : detail;
-    const approved = typeof confirmAction === 'function'
-        && confirmAction(`The AI proposes changing this Work's capability configuration. Apply it?\n\n${preview}`) === true;
-    if (approved) {
-        return { work: proposedWork, changed: true, approved: true };
+    if (detail.length > 2000) {
+        return keepExisting('Capability proposal too long for full review. Use the Work editor');
     }
-
-    const work = { ...proposedWork };
-    if (Object.prototype.hasOwnProperty.call(currentWork || {}, 'capabilities')) {
-        work.capabilities = currentWork.capabilities;
-    } else {
-        delete work.capabilities;
+    if (typeof confirmAction !== 'function'
+        || confirmAction(`Replace the editable capabilities of this Work with the following settings? Host settings stay unchanged.\n\n${detail}`) !== true) {
+        return keepExisting();
     }
-    return { work, changed: true, approved: false };
+    return { work: proposedWork, changed: true, approved: true };
 }
 
 export function createPromptWindowWorkflows({
@@ -65,6 +76,7 @@ export function createPromptWindowWorkflows({
     streamToggleEl,
     currentSelection,
     currentSelectionName,
+    insertPromptText,
     setPromptStatus,
     setHistory,
     writeHistoryForSelection,
@@ -95,11 +107,26 @@ export function createPromptWindowWorkflows({
         return nextHistory;
     };
 
-    const onClearChat = () => {
-        stopStreaming(stream);
-        setHistory([]);
-        writeHistoryForSelection(state.promptHistory);
-        renderHistory();
+    const onClearChat = async () => {
+        if (state.isSending) return;
+        const selection = currentSelection(null);
+        const path = state.activePath;
+        const workId = String(getConfig()?.id || '');
+        state.isSending = true;
+        setGeneratingState(true, 'Clearing chat...');
+        try {
+            await saveConfig({ path, workId, promptHistory: [] }, statusEl);
+            writeHistoryForSelection([], selection, workId);
+            if (state.activePath !== path) return;
+            setHistory([]);
+            renderHistory();
+            setPromptStatus('Chat cleared.', true);
+        } catch (err) {
+            setPromptStatus(err?.message || 'Could not clear chat.');
+        } finally {
+            state.isSending = false;
+            setGeneratingState(false);
+        }
     };
 
     const onResetTemplate = async () => {
@@ -174,7 +201,7 @@ export function createPromptWindowWorkflows({
             }
 
             setHistory([]);
-            writeHistoryForSelection(state.promptHistory, selection, { persistRemote: false });
+            writeHistoryForSelection(state.promptHistory, selection);
             await saveConfig(buildPromptResetSavePayload(state.activePath, layoutPayload), statusEl);
             renderHistory();
             renderContext();
@@ -206,7 +233,7 @@ export function createPromptWindowWorkflows({
             selection?.previewIsFile ?? null,
             selection?.layoutIsFile ?? null,
         ]);
-        const promptTargetIsCurrent = () => {
+        const promptTargetIsCurrent = (afterSave = false) => {
             const currentSelectionState = currentSelection(null);
             const currentConfig = getConfig ? (getConfig() || {}) : {};
             const currentSelectionKey = JSON.stringify([
@@ -219,7 +246,7 @@ export function createPromptWindowWorkflows({
             return state.activePath === targetPath
                 && currentSelectionKey === targetSelectionKey
                 && String(currentConfig.id || '') === targetWorkId
-                && String(currentConfig.updatedAt || '') === targetUpdatedAt;
+                && (afterSave || String(currentConfig.updatedAt || '') === targetUpdatedAt);
         };
         state.isSending = true;
         setGeneratingState(true, 'Generating answer...');
@@ -267,7 +294,7 @@ export function createPromptWindowWorkflows({
             setHistory([...state.promptHistory, { role: 'user', content: userPrompt }].slice(-12));
             setHistory([...state.promptHistory, { role: 'assistant', content: 'Generating answer...' }].slice(-12));
             pendingAssistantIndex = state.promptHistory.length - 1;
-            writeHistoryForSelection(state.promptHistory, selection, { persistRemote: false });
+            writeHistoryForSelection(state.promptHistory, selection);
             renderHistory({ forceScroll: true });
             renderContext();
             promptInputEl.value = '';
@@ -281,7 +308,7 @@ export function createPromptWindowWorkflows({
                 path: targetPath,
                 provider: providerValue,
                 model: modelValue,
-                endpoint: endpointEl ? endpointEl.value.trim() : '',
+                endpoint: providerValue === 'local' && endpointEl ? endpointEl.value.trim() : '',
                 apiKey: providerValue === 'local' ? '' : apiKeyValue,
                 prompt: userPrompt,
                 history: historyForRequest,
@@ -377,10 +404,15 @@ export function createPromptWindowWorkflows({
                 ? nextWork.layout
                 : null;
             const persistedWork = nextWork && typeof nextWork === 'object'
-                ? materializeWorkFields(nextWork)
+                ? { ...materializeWorkFields(nextWork) }
                 : null;
-            if (persistedWork && Object.prototype.hasOwnProperty.call(persistedWork, 'layout')) {
+            if (persistedWork) {
                 delete persistedWork.layout;
+                // An omitted key preserves the latest saved capabilities, even
+                // when another editor has changed them since the prompt began.
+                if (!capabilityReview.changed || !capabilityReview.approved) {
+                    delete persistedWork.capabilities;
+                }
             }
             const templateSnapshot = buildTemplateHistorySnapshot({
                 templateText,
@@ -417,6 +449,9 @@ export function createPromptWindowWorkflows({
             if (response.systemPrompt && systemPromptEl && !systemPromptEl.value.trim()) {
                 systemPromptEl.value = response.systemPrompt;
             }
+            const effectiveLayoutPreset = isLayoutTarget
+                ? forceLayoutPromptToCustom()
+                : getLayoutPreset();
             updatePromptEditorFields({
                 templateText,
                 nextTitle,
@@ -444,9 +479,6 @@ export function createPromptWindowWorkflows({
                     }
                 }
             }
-            const effectiveLayoutPreset = isLayoutTarget
-                ? forceLayoutPromptToCustom()
-                : getLayoutPreset();
             const { layoutPayload } = buildPromptLayoutPayload({
                 selection,
                 currentConfig,
@@ -479,23 +511,29 @@ export function createPromptWindowWorkflows({
                 savePayload.treeVisible = response.treeVisible;
             }
             savePayload.promptHistory = state.promptHistory.slice(-12);
-            await saveConfig(savePayload, statusEl);
+            const saved = await saveConfig(savePayload, statusEl, { previewOnly: promptScript.requiresReview });
+            if (!promptTargetIsCurrent(true)) {
+                return;
+            }
             renderContext();
             const relationshipResult = await confirmAndApplyPromptRelationshipProposals(
                 response?.relationships,
-                selection,
+                { ...selection, destinationWorkId: saved?.id || targetWorkId },
                 requestMcpRoute
             );
+            if (!promptTargetIsCurrent(true)) {
+                return;
+            }
             const providerLabel = response.provider || payload.provider;
             const modelLabel = response.model || payload.model || '';
             const relationshipNotice = relationshipResult.message ? ` · ${relationshipResult.message}` : '';
             const capabilityNotice = capabilityReview.changed
-                ? (capabilityReview.approved
-                    ? ' · capability configuration approved'
-                    : ' · existing capability configuration kept')
+                ? capabilityReview.message || (capabilityReview.approved
+                    ? 'capability configuration approved'
+                    : 'existing capability configuration kept')
                 : '';
             setPromptStatus(
-                `${isLayoutTarget ? 'Layout' : 'Template'} updated via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}${capabilityNotice}${relationshipNotice}`,
+                `${isLayoutTarget ? 'Layout' : 'Template'} updated via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}${capabilityNotice ? ' · ' + capabilityNotice : ''}${relationshipNotice}`,
                 !['failed', 'partial', 'skipped'].includes(relationshipResult.status)
             );
             const extra = [];
@@ -505,24 +543,24 @@ export function createPromptWindowWorkflows({
             if (nextLayoutValue) extra.push('layout');
             if (isLayoutTarget && nextCss !== null) extra.push('css');
             if (promptScript.requiresReview) extra.push('JavaScript pending review');
-            if (capabilityReview.changed) {
-                extra.push(capabilityReview.approved
-                    ? 'capability configuration approved'
-                    : 'existing capability configuration kept');
-            }
+            if (capabilityNotice) extra.push(capabilityNotice);
             if (relationshipResult.message) extra.push(relationshipResult.message);
             const summaryText = `Saved ${templateText.length} ${isLayoutTarget ? 'layout ' : ''}HBS chars via ${providerLabel}${modelLabel ? ` · ${modelLabel}` : ''}${extra.length ? ` · updated ${extra.join('; ')}` : ''}`;
             renderSummary(summaryText);
             clearAttachment();
-            reloadViewer();
             if (promptScript.requiresReview) {
                 focusPromptScriptField();
-                setPromptStatus('Layout saved. AI JavaScript is shown for review but was not saved or activated. Use Save Layout after reviewing it.', true);
+                setPromptStatus('Template saved. Review the JavaScript draft before choosing Save layout and JavaScript.', true);
+            } else {
+                reloadViewer();
             }
         } catch (err) {
             settled = true;
             stopStreaming(stream);
             setGeneratingState(false);
+            if (!promptTargetIsCurrent()) {
+                return;
+            }
             debugPromptLog('error', summarizePromptError(err, requestSummary || (state.activePath ? { path: state.activePath } : null)));
             setPromptStatus('Prompt failed.');
             const errMsg = 'Prompt failed.';
@@ -565,7 +603,23 @@ export function createPromptWindowWorkflows({
             if (!snapshot || typeof snapshot !== 'object') {
                 return false;
             }
-            const isLayoutTarget = snapshot.targetType === 'layout';
+            const selection = currentSelection(null);
+            if (state.isSending || !selection || selection.path !== state.activePath) return false;
+            const isLayoutTarget = !!selection.isLayout;
+            if (snapshot.targetType !== (isLayoutTarget ? 'layout' : 'partial')) {
+                setPromptStatus('Open the matching editor to restore this stage.');
+                return false;
+            }
+            const fields = isLayoutTarget ? ['template', 'css', 'js'] : ['template'];
+            for (const field of fields) {
+                const length = snapshot[field + 'Length'];
+                // Form-encoded history has string lengths. Older entries can
+                // contain shortened previews instead of the original code.
+                if (length != null && Number(length) !== (snapshot[field] ?? '').length) {
+                    setPromptStatus('This stage contains only a preview. Nothing was restored.');
+                    return false;
+                }
+            }
             const templateText = typeof snapshot.template === 'string' ? snapshot.template : '';
             if (!templateText) {
                 return false;
@@ -575,6 +629,7 @@ export function createPromptWindowWorkflows({
                 : {};
             const promptScript = separatePromptGeneratedScript(isLayoutTarget, typeof snapshot.js === 'string' ? snapshot.js : null);
 
+            const layoutPreset = isLayoutTarget ? forceLayoutPromptToCustom() : getLayoutPreset();
             updatePromptEditorFields({
                 templateText,
                 nextTitle: typeof snapshot.title === 'string' ? snapshot.title : null,
@@ -585,7 +640,6 @@ export function createPromptWindowWorkflows({
                 nextJs: promptScript.editorScript,
             });
             renderContext();
-            const selection = currentSelection({ path: state.activePath, previewPath: state.activePath, previewIsFile: false, isLayout: isLayoutTarget });
             const currentConfig = getConfig ? (getConfig() || {}) : {};
             const { layoutPayload } = buildPromptLayoutPayload({
                 selection,
@@ -594,7 +648,7 @@ export function createPromptWindowWorkflows({
                 templateText,
                 nextCss: typeof snapshot.css === 'string' ? snapshot.css : null,
                 nextJs: promptScript.saveScript,
-                layoutPreset: isLayoutTarget ? forceLayoutPromptToCustom() : getLayoutPreset(),
+                layoutPreset,
             });
             const savePayload = {
                 path: state.activePath,
@@ -606,13 +660,19 @@ export function createPromptWindowWorkflows({
             if (typeof snapshot.description === 'string' && snapshot.description.trim() !== '') {
                 savePayload.description = snapshot.description.trim();
             }
-            await saveConfig(savePayload, statusEl);
+            try {
+                await saveConfig(savePayload, statusEl, { previewOnly: promptScript.requiresReview });
+            } catch (error) {
+                setPromptStatus(error?.message || 'Could not restore this stage.');
+                return false;
+            }
+            if (state.activePath !== savePayload.path || currentSelection(null)?.path !== savePayload.path) return false;
             renderSummary(`Restored ${isLayoutTarget ? 'layout' : 'template'} from assistant stage.`);
-            reloadViewer();
             if (promptScript.requiresReview) {
                 focusPromptScriptField();
-                setPromptStatus('Restored layout. AI JavaScript is shown for review but was not saved or activated. Use Save Layout after reviewing it.', true);
+                setPromptStatus('Template restored. Review the JavaScript draft before choosing Save layout and JavaScript.', true);
             } else {
+                reloadViewer();
                 focusPromptTemplateField(isLayoutTarget);
                 setPromptStatus('Restored template from assistant stage.', true);
             }

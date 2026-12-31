@@ -6,6 +6,7 @@
     --menu-left: 14px;
     --menu-bottom: 18px;
     --menu-size: 48px;
+    --sidebar-toggle-inset: 26px;
     --app-shell-surface: linear-gradient(180deg, rgba(250, 252, 255, 0.98), rgba(240, 245, 255, 0.96));
     --app-shell-line: rgba(148, 163, 184, 0.28);
     --app-shell-shadow: 0 24px 48px rgba(15, 23, 42, 0.12);
@@ -20,7 +21,10 @@
 #appSidebar {
     width: var(--app-shell-sidebar-width);
     min-width: var(--app-shell-sidebar-width);
+    box-sizing: border-box;
     padding: 0 var(--poff-space-md) var(--poff-space-xl);
+    // The floating close button overlaps the trailing edge at every scroll position.
+    padding-right: max(var(--poff-space-md, 0px), var(--sidebar-toggle-inset) + 4px);
     border-right: 1px solid var(--app-shell-line);
     background: var(--app-shell-surface);
     box-shadow: var(--app-shell-shadow);
@@ -97,7 +101,7 @@
 
 .sidebar-toggle {
     position: absolute;
-    left: calc(var(--app-shell-sidebar-width) - 26px);
+    left: calc(var(--app-shell-sidebar-width) - var(--sidebar-toggle-inset));
     bottom: var(--menu-bottom);
     z-index: 12;
     width: var(--menu-size);
@@ -528,6 +532,7 @@
 }
 
 #navList.nav-list {
+    grid-template-columns: minmax(0, 1fr);
     list-style: none;
     padding: 0;
     margin: 0;
@@ -821,6 +826,51 @@
     display: none;
 }
 
+// Keep the title and the latest source check readable on narrow screens.
+#appSidebar .nav-row-remote {
+    grid-template-columns: minmax(0, 1fr);
+
+    // The source line already identifies mounted entries.
+    .nav-link-badge-approved { display: none; }
+
+    .nav-link__label {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .nav-reference-source {
+        padding-inline: 0.75rem;
+        font-size: 0.8rem;
+        overflow-wrap: anywhere;
+        color: var(--app-shell-text);
+    }
+
+    .nav-row-actions {
+        display: grid;
+        width: 100%;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        justify-items: center;
+    }
+
+    .nav-row-action-reconnect,
+    .nav-row-action-check-reference {
+        grid-column: span 2;
+        width: 100%;
+        height: auto;
+        padding: 0.35rem;
+        line-height: 1.2;
+        box-sizing: border-box;
+        opacity: 1;
+
+        .nav-row-action__icon { display: none; }
+        .nav-row-action__label { display: block; overflow-wrap: anywhere; }
+    }
+
+    [data-status="available"] { color: #065f46; background: #d1fae5; }
+    [data-status="identity-conflict"],
+    [data-status="unavailable"] { color: #9a3412; background: #ffedd5; }
+}
+
 #appSidebar .nav-link-up {
     color: #0f766e;
     background: linear-gradient(180deg, rgba(16, 185, 129, 0.08), rgba(13, 148, 136, 0.04));
@@ -884,4 +934,31 @@
     .sidebar-toggle {
         position: fixed;
     }
+}
+
+.folder-host {
+    border: 1px solid currentColor;
+    border-radius: 0.75rem;
+    padding: 1rem;
+    overflow-wrap: anywhere;
+    font-size: 0.95rem;
+    line-height: 1.5;
+
+    summary { cursor: pointer; font-weight: 600; }
+    label, output, code, details, h4, [data-review] > div {
+        display: block;
+        margin-top: 0.75rem;
+    }
+    input, select, button {
+        color: #142038;
+        background: #fff;
+        border: 1px solid #94a3b8;
+        border-radius: 0.5rem;
+        padding: 0.5rem;
+    }
+    input, select { display: block; width: 100%; }
+    button { margin: 0.5rem 0.3rem 0 0; cursor: pointer; }
+    button:hover { background: #dbeafe; }
+    [disabled] { opacity: 0.6; }
+    [data-proof] span { display: block; user-select: all; }
 }
