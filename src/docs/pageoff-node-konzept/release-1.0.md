@@ -1,8 +1,10 @@
-# PageOff 1.0.1
+# PageOff 1.0.2
 
 [Start in English](../../mother/README.md) · [Anleitung auf Deutsch](../../mother/README.de.md) · [Mother](https://pageoff.de/)
 
 ## Release notes
+
+1.0.2 shows the remaining login wait in the editor after five failed attempts. Reloading restores the timer. Blocked login requests return HTTP 429 with the remaining seconds in `Retry-After` and `retryAfterSeconds`. Existing passwords and sessions remain valid under their usual expiry rules.
 
 1.0.1 keeps layout links, hidden entries and editing controls out of guest navigation even when the URL requests edit mode. A green menu confirms an authenticated editor session. Folder restrictions still apply. Public Host submissions and Markdown drafts remain available where enabled.
 
@@ -16,7 +18,7 @@ Outside this release are cloud storage, online multiplayer, automatic address up
 
 ## Select a file
 
-Use the [GitHub release](https://github.com/eggermann/poff.index_php/releases/tag/v1.0.1). Download the files you need and check their SHA-256 against the published checksums before use. For example, on macOS run `shasum -a 256 index.php`. A checksum detects a different file. Verify the repository and tag separately.
+Use the [GitHub release](https://github.com/eggermann/poff.index_php/releases/tag/v1.0.2). Download the files you need and check their SHA-256 against the published checksums before use. For example, on macOS run `shasum -a 256 index.php`. A checksum detects a different file. Verify the repository and tag separately.
 
 | File | Use |
 | --- | --- |

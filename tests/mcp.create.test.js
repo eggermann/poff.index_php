@@ -1547,14 +1547,40 @@ describe('MCP create route helper (CLI)', () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const denied = await runEditRequest(tempDir, 'auth', '', { intent: 'login', password: 'wrong-pass' });
       expect(denied.allowed).toBe(false);
+      if (attempt < 4) expect(denied.retryAfterSeconds).toBeUndefined();
+      else {
+        expect(denied.retryAfterSeconds).toBeGreaterThan(890);
+        expect(denied.retryAfterSeconds).toBeLessThanOrEqual(900);
+      }
     }
+
+    // Simulate elapsed time without sleeping or changing the server clock.
+    const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'shared';
+    const rootKey = crypto.createHash('sha1').update(fs.realpathSync(tempDir)).digest('hex');
+    const stateFile = path.join(os.tmpdir(), `pageoff-auth-throttle-${uid}`, `${rootKey}.json`);
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const [entry] = Object.values(state);
+    entry.updatedAt = Math.floor(Date.now() / 1000) - 825;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    const locked = await runEditRequest(tempDir, 'auth', '', { _method: 'GET' });
+    expect(locked.retryAfterSeconds).toBeGreaterThan(65);
+    expect(locked.retryAfterSeconds).toBeLessThanOrEqual(75);
 
     const throttledCorrectPassword = await runEditRequest(tempDir, 'auth', '', {
       intent: 'login',
       password: 'secret-pass',
     });
     expect(throttledCorrectPassword.allowed).toBe(false);
+    expect(throttledCorrectPassword.retryAfterSeconds).toBeGreaterThan(0);
+    expect(throttledCorrectPassword.retryAfterSeconds).toBeLessThanOrEqual(locked.retryAfterSeconds);
+    expect(JSON.parse(fs.readFileSync(stateFile, 'utf8'))).toEqual(state);
 
+    entry.updatedAt -= 100;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    expect((await runEditRequest(tempDir, 'auth', '', { _method: 'GET' })).retryAfterSeconds).toBe(0);
+    const login = await runEditRequest(tempDir, 'auth', '', { intent: 'login', password: 'secret-pass' });
+    expect(login.authenticated).toBe(true);
+    fs.rmSync(stateFile, { force: true });
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 

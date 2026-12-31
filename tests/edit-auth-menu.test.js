@@ -133,6 +133,9 @@ function loadEditController(documentMock = null, overrides = {}) {
   const context = vm.createContext({
     module,
     exports: module.exports,
+    Date,
+    setTimeout,
+    clearTimeout,
     console,
     require,
     window,
@@ -206,6 +209,54 @@ module.exports = {
 }
 
 describe('edit auth disclosure', () => {
+  test.each(['submit', 'reload', 'open'])('login countdown after %s survives toggling and expires without resubmitting', async trigger => {
+    jest.useFakeTimers();
+    try {
+      const elements = Object.fromEntries(['editPanel', 'editAuthDetails', 'editToggle', 'editAuthForm',
+        'editAuthPassword', 'editAuthSubmit', 'editAuthStatus'].map(key => [key, createElementMock()]));
+      const auth = { configured: true, authenticated: false, editModeAllowed: true, canEdit: false };
+      const requestEditAuth = jest.fn(async () => ({ allowed: false, auth, retryAfterSeconds: 65 }));
+      const { createEditController } = loadEditController(null, { requestEditAuth });
+      const hint = createElementMock();
+      elements.editPanel.querySelector = selector => selector === '[data-editor-login-hint]' ? hint : null;
+      const controller = createEditController({ elements, context: { cmsAuth: auth }, editRequested: trigger !== 'open' });
+      controller.bindEditToggle();
+      controller.bindAuthForm();
+      const submit = () => elements.editAuthForm.getListener('submit')({ preventDefault() {} });
+      if (trigger === 'reload') {
+        await controller.initEditMode();
+      } else if (trigger === 'open') {
+        elements.editAuthDetails.open = true;
+        elements.editAuthDetails.getListener('toggle')();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(requestEditAuth).toHaveBeenCalledWith({ method: 'GET', path: '' });
+      } else {
+        submit();
+        submit();
+        await jest.advanceTimersByTimeAsync(0);
+      }
+      expect(elements.editAuthStatus.textContent).toContain('Zu viele Anmeldeversuche');
+      expect(elements.editAuthSubmit.disabled).toBe(true);
+      expect(elements.editAuthSubmit.textContent).toContain('1:05');
+      jest.advanceTimersByTime(6000);
+      for (const open of [false, true]) {
+        elements.editAuthDetails.open = open;
+        elements.editAuthDetails.getListener('toggle')();
+      }
+      expect(elements.editAuthSubmit.textContent).toContain('0:59');
+      expect(hint.textContent).toContain('0:59');
+      submit();
+      jest.advanceTimersByTime(59000);
+      expect(requestEditAuth).toHaveBeenCalledTimes(1);
+      expect(elements.editAuthSubmit.disabled).toBe(false);
+      expect(elements.editAuthStatus.textContent).toContain('jetzt wieder anmelden');
+      expect(hint.textContent).toContain('jetzt wieder anmelden');
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('can be closed after opening when edit mode is unavailable', () => {
     const { createEditController } = loadEditController();
     const editAuthDetails = createElementMock();

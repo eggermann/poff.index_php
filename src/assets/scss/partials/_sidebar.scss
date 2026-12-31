@@ -526,6 +526,14 @@
     transition: opacity 0.18s ease, transform 0.2s ease;
 }
 
+#appSidebar #editAuthSubmit:disabled {
+    background: #334155;
+    color: #fff;
+    cursor: wait;
+    font-variant-numeric: tabular-nums;
+    opacity: 1;
+}
+
 #appSidebar .edit-auth-bubble[hidden] {
     display: none !important;
 }

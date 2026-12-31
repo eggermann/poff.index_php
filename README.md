@@ -2,7 +2,7 @@
 
 [Deutsch · Mit index.php starten](src/mother/README.de.md)
 
-[Download the built index.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php) · [Mother](https://pageoff.de/) · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.1) · [Quick start](src/mother/README.md)
+[Download the built index.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.2/index.php) · [Mother](https://pageoff.de/) · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.2) · [Quick start](src/mother/README.md)
 
 Start with one file. Put `index.php` in an empty directory and run `php -S 127.0.0.1:8080` there for a local preview. Open [your Node](http://127.0.0.1:8080/). Never run this development server on a public interface.
 

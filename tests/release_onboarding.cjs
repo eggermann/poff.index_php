@@ -24,6 +24,50 @@ async function firstWork(page) {
   await el('#editAuthSubmit').click();
   assert.equal((await refused).status(), 403);
   await checkLocked();
+
+  // Only the isolated Apache fixture has this private temp directory.
+  // Seed the first four failures, then exercise the real fifth and expiry.
+  const tmp = path.resolve(root, '../tmp');
+  const store = fs.readdirSync(tmp).find(name => name.startsWith('pageoff-auth-throttle-'));
+  assert(store && new URL(url).hostname === '127.0.0.1');
+  const dir = path.join(tmp, store);
+  const files = fs.readdirSync(dir).filter(name => name.endsWith('.json'));
+  assert.equal(files.length, 1);
+  const file = path.join(dir, files[0]);
+  const attempts = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const [entry] = Object.values(attempts);
+  assert.equal(entry.attempts, 1);
+  entry.attempts = 4;
+  fs.writeFileSync(file, JSON.stringify(attempts));
+  await el('#editAuthPassword').fill('incorrect disposable password');
+  const blocked = page.waitForResponse(r => new URL(r.url()).searchParams.get('edit') === 'auth' && r.request().method() === 'POST');
+  await el('#editAuthSubmit').click();
+  const denial = await blocked;
+  assert.equal(denial.status(), 429);
+  const wait = (await denial.json()).retryAfterSeconds;
+  assert.equal(Number(denial.headers()['retry-after']), wait);
+  assert(wait > 890 && wait <= 900);
+  await el('#editAuthSubmit:disabled').waitFor();
+  assert.match(await el('#editAuthStatus').innerText(), /Zu viele Anmeldeversuche/);
+
+  const locked = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const [client] = Object.values(locked);
+  assert.equal(client.attempts, 5);
+  client.updatedAt = Math.floor(Date.now() / 1000) - 894;
+  fs.writeFileSync(file, JSON.stringify(locked));
+  await page.reload({ waitUntil: 'networkidle' });
+  await checkLocked();
+  const timer = el('#editAuthSubmit:disabled');
+  const initial = await timer.textContent();
+  assert.match(initial, /Anmelden in 0:0[1-6]/);
+  await page.waitForFunction(label => {
+    const btn = document.querySelector('#editAuthSubmit');
+    return btn.disabled && btn.textContent !== label;
+  }, initial);
+  assert.match(await el('[data-editor-login-hint]').textContent(), /0:0[1-5]/);
+  await el('#editAuthSubmit:enabled').waitFor();
+  assert.match(await el('#editAuthStatus').innerText(), /jetzt wieder anmelden/);
+  console.log('HTTP 429, Retry-After, countdown after reload and automatic re-enable passed.');
   await el('#editAuthPassword').fill(password);
   await el('#editAuthSubmit').click();
   await el('#inlineEditForm').waitFor({ state: 'attached' });
@@ -101,7 +145,7 @@ async function layouts(page) {
         assert.equal(await main.locator('h1').innerText(), 'Mother');
         const download = main.locator('a[download="index.php"]:visible');
         assert.equal(await download.getAttribute('href'),
-          'https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php');
+          'https://github.com/eggermann/poff.index_php/releases/download/v1.0.2/index.php');
       }
       if (layout === 'bubbles') {
         await main.locator('canvas').waitFor();

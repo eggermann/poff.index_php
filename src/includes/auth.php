@@ -473,41 +473,52 @@ function cmsAuthLoginThrottleFile(string $rootDir): ?string
     return $directory . DIRECTORY_SEPARATOR . cmsAuthSessionKey($rootDir) . '.json';
 }
 
-function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool $successful): bool
+// Return seconds until the next permitted attempt, zero when allowed, or
+// null on a storage error. Status checks never reserve or renew an attempt.
+function cmsAuthLoginThrottle(string $rootDir, string $clientAddress, string $operation): ?int
 {
+    if (!in_array($operation, ['attempt', 'status', 'reset'], true)) {
+        return null;
+    }
     $maximumStateBytes = 1_048_576;
     $path = cmsAuthLoginThrottleFile($rootDir);
     if (!is_string($path)) {
-        return false;
+        return null;
     }
 
     $existingStat = @lstat($path);
     if (is_array($existingStat) && (($existingStat['mode'] & 0170000) !== 0100000)) {
-        return false;
+        return null;
     }
 
-    $handle = @fopen($path, 'c+');
-    if (!is_resource($handle)) {
-        return false;
+    $readOnly = $operation === 'status';
+    if ($readOnly && $existingStat === false) {
+        return 0;
     }
-    @chmod($path, 0600);
+    $handle = @fopen($path, $readOnly ? 'r' : 'c+');
+    if (!is_resource($handle)) {
+        return null;
+    }
+    if (!$readOnly) {
+        @chmod($path, 0600);
+    }
     $fileStat = @fstat($handle);
     if (!is_array($fileStat) || (($fileStat['mode'] & 0170000) !== 0100000)) {
         fclose($handle);
-        return false;
+        return null;
     }
     if (function_exists('posix_geteuid') && (int) ($fileStat['uid'] ?? -1) !== posix_geteuid()) {
         fclose($handle);
-        return false;
+        return null;
     }
     if ((int) ($fileStat['size'] ?? 0) > $maximumStateBytes) {
         fclose($handle);
-        return false;
+        return null;
     }
 
-    if (!flock($handle, LOCK_EX)) {
+    if (!flock($handle, $readOnly ? LOCK_SH : LOCK_EX)) {
         fclose($handle);
-        return false;
+        return null;
     }
 
     rewind($handle);
@@ -515,7 +526,7 @@ function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool
     if (!is_string($raw) || strlen($raw) > $maximumStateBytes) {
         flock($handle, LOCK_UN);
         fclose($handle);
-        return false;
+        return null;
     }
     $state = [];
     if (is_string($raw) && trim($raw) !== '') {
@@ -523,7 +534,7 @@ function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool
         if (!is_array($decoded)) {
             flock($handle, LOCK_UN);
             fclose($handle);
-            return false;
+            return null;
         }
         $state = $decoded;
     }
@@ -541,21 +552,28 @@ function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool
     $entry = is_array($state[$addressKey] ?? null) ? $state[$addressKey] : ['attempts' => 0];
     $attempts = max(0, (int) ($entry['attempts'] ?? 0));
 
-    if ($successful) {
+    if ($operation === 'reset') {
         unset($state[$addressKey]);
-        $allowed = true;
-    } elseif ($attempts >= 5 || (!isset($state[$addressKey]) && count($state) >= 4096)) {
-        $allowed = false;
     } else {
+        $retryAfter = 0;
+        if ($attempts >= 5) {
+            $retryAfter = (int) $entry['updatedAt'] + $windowSeconds - $now;
+        } elseif (!isset($state[$addressKey]) && count($state) >= 4096) {
+            $retryAfter = (int) min(array_column($state, 'updatedAt')) + $windowSeconds - $now;
+        }
+        if ($readOnly || $retryAfter > 0) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+            return $retryAfter;
+        }
         $state[$addressKey] = ['attempts' => $attempts + 1, 'updatedAt' => $now];
-        $allowed = true;
     }
 
     $encoded = json_encode($state, JSON_UNESCAPED_SLASHES);
     if (!is_string($encoded) || !ftruncate($handle, 0)) {
         flock($handle, LOCK_UN);
         fclose($handle);
-        return false;
+        return null;
     }
     rewind($handle);
     $written = fwrite($handle, $encoded);
@@ -563,7 +581,7 @@ function cmsAuthLoginThrottleUpdate(string $rootDir, string $clientAddress, bool
     flock($handle, LOCK_UN);
     fclose($handle);
 
-    return $allowed && $written === strlen($encoded) && $flushed;
+    return $written === strlen($encoded) && $flushed ? 0 : null;
 }
 
 function cmsEditorLoggedOutInRequest(string $rootDir, ?bool $loggedOut = null): bool
@@ -753,7 +771,7 @@ function cmsAttemptEditorLogin(string $rootDir, string $password, bool $versione
     }
 
     $clientAddress = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
-    if (!cmsAuthLoginThrottleUpdate($rootDir, $clientAddress, false)) {
+    if (cmsAuthLoginThrottle($rootDir, $clientAddress, 'attempt') !== 0) {
         return false;
     }
 
@@ -761,7 +779,7 @@ function cmsAttemptEditorLogin(string $rootDir, string $password, bool $versione
         return false;
     }
 
-    if (!cmsAuthLoginThrottleUpdate($rootDir, $clientAddress, true)) {
+    if (cmsAuthLoginThrottle($rootDir, $clientAddress, 'reset') !== 0) {
         return false;
     }
 

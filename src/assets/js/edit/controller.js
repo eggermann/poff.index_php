@@ -59,6 +59,9 @@ export function createEditController({ elements, context, editRequested }) {
     let uploadLimits = null;
     let drawerOpen = false;
     let authFormVisible = false;
+    let loginPending = false;
+    let loginRetryUntil = 0;
+    let loginTimer = null;
     let unregisterDrawerEscapeClose = null;
     let authState = {
         configured: !!initialAuthState.configured,
@@ -183,6 +186,34 @@ export function createEditController({ elements, context, editRequested }) {
         editAuthStatus.classList.toggle('edit-status-success', !!success);
     }
 
+    function syncLoginButton() {
+        if (!editAuthSubmit) return;
+        if (loginTimer !== null) {
+            clearTimeout(loginTimer);
+            loginTimer = null;
+        }
+        const remaining = Math.ceil((loginRetryUntil - Date.now()) / 1000);
+        const waiting = remaining > 0;
+        const hint = editPanel?.querySelector?.('[data-editor-login-hint]');
+        editAuthSubmit.disabled = loginPending || waiting;
+        if (waiting) {
+            const minutes = Math.floor(remaining / 60);
+            const seconds = String(remaining % 60).padStart(2, '0');
+            const time = minutes + ':' + seconds;
+            editAuthSubmit.textContent = 'Anmelden in ' + time;
+            if (hint) hint.textContent = 'Zu viele Anmeldeversuche. Erneute Anmeldung in ' + time + ' Min.';
+            // Recalculate from the deadline even after a sleeping browser tab.
+            loginTimer = setTimeout(syncLoginButton, 1000);
+        } else {
+            editAuthSubmit.textContent = loginPending ? 'Anmeldung läuft …' : 'Unlock';
+            if (loginRetryUntil) {
+                if (hint) hint.textContent = 'Du kannst dich jetzt wieder anmelden.';
+                loginRetryUntil = 0;
+                setAuthStatus('Du kannst dich jetzt wieder anmelden.', true);
+            }
+        }
+    }
+
     function syncAuthDisclosure(forceVisible = false, status = null) {
         if (!editAuthDetails) {
             return;
@@ -194,7 +225,12 @@ export function createEditController({ elements, context, editRequested }) {
         }
         if (editAuthSubmit) {
             editAuthSubmit.hidden = !!authState.authenticated;
-            editAuthSubmit.textContent = 'Unlock';
+            if (authState.authenticated || !authState.editModeAllowed) {
+                loginRetryUntil = 0;
+            } else if (Number.isInteger(status?.retryAfterSeconds) && status.retryAfterSeconds >= 0) {
+                loginRetryUntil = status.retryAfterSeconds ? Date.now() + status.retryAfterSeconds * 1000 : 0;
+            }
+            syncLoginButton();
         }
         if (editAuthPassword) {
             editAuthPassword.hidden = !!authState.authenticated;
@@ -203,7 +239,10 @@ export function createEditController({ elements, context, editRequested }) {
             setAuthStatus('');
             return;
         }
-        const message = authStatusMessage(status);
+        // Keep the live region stable while the button counts down.
+        const message = loginRetryUntil > Date.now()
+            ? 'Zu viele Anmeldeversuche. Bitte warte, bis der Countdown abgelaufen ist.'
+            : authStatusMessage(status);
         setAuthStatus(message, false);
     }
 
@@ -253,6 +292,13 @@ export function createEditController({ elements, context, editRequested }) {
             syncAuthDisclosure(editAuthDetails.open);
             if (editAuthDetails.open && !authState.authenticated && editAuthPassword) {
                 editAuthPassword.focus();
+                if (!editRequested && authState.configured && !loginRetryUntil) {
+                    requestEditAuth({ method: 'GET', path: getEditTargetPath(getActiveSelection()) }).then(data => {
+                        if (data?.retryAfterSeconds > 0 && !authState.authenticated && !loginPending && editAuthDetails.open) {
+                            syncAuthDisclosure(true, data);
+                        }
+                    });
+                }
             }
         });
         registerEscapeCloseDetails(editAuthDetails, {
@@ -537,12 +583,20 @@ export function createEditController({ elements, context, editRequested }) {
         if (editAuthForm) {
             editAuthForm.addEventListener('submit', async (event) => {
                 event.preventDefault();
-                const selection = getActiveSelection();
-                const data = await requestEditAuth({
-                    path: getEditTargetPath(selection),
-                    intent: 'login',
-                    password: editAuthPassword?.value || '',
-                });
+                if (loginPending || loginRetryUntil > Date.now()) return;
+                loginPending = true;
+                syncLoginButton();
+                let data;
+                try {
+                    data = await requestEditAuth({
+                        path: getEditTargetPath(getActiveSelection()),
+                        intent: 'login',
+                        password: editAuthPassword?.value || '',
+                    });
+                } finally {
+                    loginPending = false;
+                    syncLoginButton();
+                }
                 if (data?.auth) {
                     updateAuthState(data.auth);
                 }

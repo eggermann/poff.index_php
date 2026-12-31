@@ -164,7 +164,7 @@ export function renderEditPanel({
         editPanel.innerHTML = `
             <h3 class="edit-panel-title">Edit mode</h3>
             <div class="edit-status" id="editInlineStatus">${escapeHtml(status?.error || '')}</div>
-            <div class="small-note">Enter the editor password to unlock editing.</div>
+            <div class="small-note" data-editor-login-hint>Enter the editor password to unlock editing.</div>
         `;
         const statusEl = editPanel.querySelector('#editInlineStatus');
         syncPromptDock();

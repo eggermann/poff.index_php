@@ -2,7 +2,7 @@
 
 [Deutsch · Mit index.php starten](README.de.md)
 
-**[Download index.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php)** · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.1)
+**[Download index.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.2/index.php)** · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.2)
 
 Save `index.php` in an
 empty directory, run `php -S 127.0.0.1:8080` there and open
@@ -20,18 +20,20 @@ sidebar use it. **Unmount** removes the local link and it stays removed
 on subsequent starts. Importing content from Mother is a separate action.
 
 The single file starts the browser. The layouts and examples below are
-available separately in [the Mother folder](https://github.com/eggermann/poff.index_php/tree/v1.0.1/src/mother).
+available separately in [the Mother folder](https://github.com/eggermann/poff.index_php/tree/v1.0.2/src/mother).
 Keep the preview on loopback. A public installation also needs web server
 rules to protect private data and a separately configured editor login.
 
 ## Enable editing
 
-1. Download [setup-editor.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/setup-editor.php) outside the web directory. In the directory that contains the helper, run `php setup-editor.php /path/to/your-node`. Replace the last argument with the folder containing `index.php`. The helper prints a random password once. Store it in your password manager. It writes a private hash file and refuses to replace an existing configuration.
+1. Download [setup-editor.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.2/setup-editor.php) outside the web directory. In the directory that contains the helper, run `php setup-editor.php /path/to/your-node`. Replace the last argument with the folder containing `index.php`. The helper prints a random password once. Store it in your password manager. It writes a private hash file and refuses to replace an existing configuration.
 2. Open [the local editor](http://127.0.0.1:8080/?edit=true). On another server append `?edit=true` to your Node URL. Enter your password under **Editor login** and select **Unlock**. The green **Als Editor angemeldet** status confirms you are signed in. Open that menu to upload a Markdown file with **Add work**. The sidebar now includes `.layout`.
 3. Open the file. Under **Converter node**, create a local Converter named `convert-text-editor` if it is missing. Return to your file, select **Local converters** and **Convert Text Editor**. Preview the draft, keep **Convert all** off and choose **same as source** and **replace-source-file**. **Convert** saves the original.
 4. Disable edit mode and reload the file to check the public view. Preview sends draft text to your own Node. For a browser-only copy, use the Markdown playground.
 
-Read the [update, backup and hosting guide](https://github.com/eggermann/poff.index_php/blob/v1.0.1/src/docs/pageoff-node-konzept/release-1.0.md) before connecting a public server.
+**Temporarily locked out?** After five failed attempts, the sign-in button shows the remaining minutes and seconds of a 15-minute wait. Reloading or trying again during the wait does not extend it. When the timer ends, sign in again.
+
+Read the [update, backup and hosting guide](https://github.com/eggermann/poff.index_php/blob/v1.0.2/src/docs/pageoff-node-konzept/release-1.0.md) before connecting a public server.
 
 ## Explore Mother
 

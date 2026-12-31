@@ -1,5 +1,13 @@
 <?php
 
+function cmsEditorLoginWait(string $rootDir, array $auth): ?int
+{
+    if (!$auth['configured'] || !$auth['editModeAllowed'] || $auth['authenticated']) {
+        return 0;
+    }
+    return cmsAuthLoginThrottle($rootDir, (string) ($_SERVER['REMOTE_ADDR'] ?? ''), 'status');
+}
+
 function cmsHandleEditAuthAction(array $ctx): void
 {
     header('Cache-Control: no-store');
@@ -8,9 +16,11 @@ function cmsHandleEditAuthAction(array $ctx): void
     $editModeAllowed = (bool) ($ctx['editModeAllowed'] ?? false);
 
     if ($method === 'GET') {
+        $auth = cmsBuildEditorAuthView($rootDir, $editModeAllowed);
         cmsJsonResponse([
             'allowed' => $editModeAllowed,
-            'auth' => cmsBuildEditorAuthView($rootDir, $editModeAllowed),
+            'auth' => $auth,
+            'retryAfterSeconds' => cmsEditorLoginWait($rootDir, $auth),
             'error' => $editModeAllowed ? null : cmsEditorAuthError($rootDir, false),
         ]);
     }
@@ -45,10 +55,29 @@ function cmsHandleEditAuthAction(array $ctx): void
 
         $password = (string) ($ctx['data']['password'] ?? '');
         if (!cmsAttemptEditorLogin($rootDir, $password, (string) ($ctx['data']['credentialVersion'] ?? '') === '2')) {
+            // Include the fifth failed attempt as soon as it starts the wait.
+            $auth = cmsBuildEditorAuthView($rootDir, true);
+            $wait = cmsEditorLoginWait($rootDir, $auth);
+            if ($wait === null) {
+                cmsJsonResponse([
+                    'allowed' => false,
+                    'error' => 'Anmeldung derzeit nicht verfügbar. Bitte versuche es später erneut.',
+                    'auth' => $auth,
+                ], 503);
+            }
+            if ($wait > 0) {
+                header('Retry-After: ' . $wait);
+                cmsJsonResponse([
+                    'allowed' => false,
+                    'error' => 'Too many login attempts. Please wait before trying again.',
+                    'retryAfterSeconds' => $wait,
+                    'auth' => $auth,
+                ], 429);
+            }
             cmsJsonResponse([
                 'allowed' => false,
-                'error' => cmsEditorAuthError($rootDir, true),
-                'auth' => cmsBuildEditorAuthView($rootDir, true),
+                'error' => $auth['configured'] ? 'Anmeldung fehlgeschlagen. Prüfe dein Passwort.' : cmsEditorAuthError($rootDir, true),
+                'auth' => $auth,
             ], 403);
         }
 
