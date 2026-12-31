@@ -11484,6 +11484,10 @@ describe('Worktype HBS renderer', () => {
           'Mounted Move keeps its journal across a local collision',
           'Mounted Move recovers one edge without changing publisher data',
           'Logout invalidates the selected editor grant only',
+          'TLS protects both host-only editor cookies',
+          'TLS cookies stay off plaintext requests',
+          'TLS cookies restore only the issuing Node',
+          'TLS logout removes the editor cookie and revokes its bearer',
           'Password change invalidates earlier sessions and preserves the new editor',
           'Changing the consumer password leaves publisher access intact',
         ]));

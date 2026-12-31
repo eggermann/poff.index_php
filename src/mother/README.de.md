@@ -2,14 +2,14 @@
 
 **Du brauchst PHP und die fertige `index.php`.** Lege die Datei in einen leeren Ordner. Wenn du diesen Ordner über einen PHP-Server öffnest, zeigt PageOff die Dateien und Unterordner an, die du dort ablegst. Diese eigene PageOff-Installation heisst **Node**.
 
-[**index.php herunterladen**](https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin) · [Quellcode auf GitHub](https://github.com/eggermann/poff.index_php/tree/dev)
+[**index.php herunterladen**](https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/index.php) · [Quellcode auf GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.0)
 
-Für den Download brauchst du den Zugang zum Testserver. Für den lokalen Start brauchst du weder diesen Zugang noch Git, npm oder eine Datenbank. Die Vorschau wurde mit PHP 8.4 getestet.
+Der Download enthält die fertige Programmdatei. Zum lokalen Start genügt PHP. Git, npm und eine Datenbank sind optional. Die Vorschau wurde mit PHP 8.4 getestet.
 
 ## Auf dem Mac mit MAMP starten
 
 1. Starte die Server in MAMP. Lege unter `/Applications/MAMP/htdocs/` einen **neuen** Ordner namens `mein-pageoff` an.
-2. Speichere den Download darin als `index.php`. Prüfe den Dateinamen, falls dein Browser die Endung `.bin` übernommen hat.
+2. Speichere den Download darin als `index.php`. Prüfe, dass der Dateiname wirklich `index.php` lautet.
 3. Öffne [localhost:8888/mein-pageoff/](http://localhost:8888/mein-pageoff/) im Browser. Das Beispiel setzt den MAMP-Standardordner und Port 8888 voraus. Falls du andere Einstellungen verwendest, passe den Pfad und den Port an.
 4. Lege im Finder neben `index.php` eine Datei namens `Hallo.txt` an. Lade die Seite neu und öffne **Hallo.txt**. Jetzt siehst du deinen ersten eigenen Inhalt.
 
@@ -29,19 +29,25 @@ php -S 127.0.0.1:8080
 
 Öffne [127.0.0.1:8080](http://127.0.0.1:8080/). Mit **Ctrl+C** beendest du den Server. Ein Doppelklick auf `index.php` im Finder führt PHP nicht aus.
 
+## Editor-Passwort einrichten
+
+1. Speichere [setup-editor.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/setup-editor.php) ausserhalb des Webordners. Öffne dort ein Terminal. Für das MAMP-Beispiel lautet der Befehl `php setup-editor.php /Applications/MAMP/htdocs/mein-pageoff`. Passe den Ordner an deine Installation an.
+2. Speichere das einmal angezeigte Passwort im Passwortmanager. Der Helfer legt nur den Hash in `.poff-auth.php` ab. Ein vorhandener Zugang bleibt erhalten. Die Datei gehört weder ins Git-Repository noch in den öffentlichen Download.
+3. Öffne [den MAMP-Editor](http://localhost:8888/mein-pageoff/?edit=true) oder hänge `?edit=true` an die Adresse deiner Installation an. Entsperre **Editor tools**. Über **Add work** kannst du deine erste Markdown-Datei hochladen.
+
 ## Markdown schreiben und lesen
 
 Lege eine Datei `Hallo.md` neben `index.php` an. Schreibe `# Hallo` in die erste Zeile und darunter nach einer Leerzeile `Das ist **mein** Text.` Öffne die Datei in PageOff. Die Überschrift und der Fettdruck erscheinen im Layout des Ordners.
 
 **Ohne Editorpasswort** kannst du über **Ausprobieren** eine Kopie im Browser bearbeiten. Daneben siehst du die Vorschau. **Lesen** zeigt wieder das Original. Dein Entwurf bleibt beim Umschalten erhalten, geht aber beim Verlassen der Seite verloren. Sichere ihn vorher mit **Kopie herunterladen**. In dieser Vorschau sind Links und Bilder inaktiv. Die Darstellung kann bei komplexem Markdown abweichen.
 
-**Um das Original zu ändern**, melde dich unter **Editor tools → Enable edit mode** an. Öffne die Datei und wähle unter **Convert file → Converter node** die Option **Local converters**. Wähle **Convert Text Editor**. Für **Live preview** sendet der Editor den Entwurf zur Darstellung an deinen Node.
+**Um das Original zu ändern**, melde dich unter **Editor tools → Enable edit mode** an. Öffne die Datei und wähle unter **Convert file → Converter node** die Option **Local converters**. Fehlt der Editor, erstelle im selben Bereich einen lokalen Converter namens `convert-text-editor`. Öffne danach die Datei erneut und wähle **Local converters** und **Convert Text Editor**. Für **Live preview** sendet der Editor den Entwurf zur Darstellung an deinen Node.
 
 Prüfe vor dem Speichern, dass **Convert all** ausgeschaltet ist. Wähle unter **Output and visibility** das Format **same as source** und den Modus **replace-source-file**. Mit **Convert** ersetzt du das Original.
 
 ## Was bedeutet „Mother“?
 
-[Mother](https://eggman4.uber.space/pages/mother-test/actual/?view=1&path=) ist der Name der PageOff-Beispielseite, von der du die Datei herunterlädst. **Mother läuft selbst mit einer `index.php`.** Deine Kopie läuft in deinem Ordner. Du kannst sie auch dann öffnen, wenn Mother offline ist.
+[Mother](https://pageoff.de/) ist die Hauptseite von PageOff. Die fertige Datei liegt im GitHub-Release. **Mother läuft selbst mit einer `index.php`.** Deine Kopie läuft in deinem Ordner. Du kannst sie auch dann öffnen, wenn Mother offline ist.
 
 | Was du siehst | Was es bedeutet |
 | --- | --- |
@@ -56,7 +62,7 @@ Der Starter legt in einem frischen Stammordner einmalig einen Link vom Typ `pare
 
 ## Woher kommen die drei Layouts?
 
-Die Zeitung, die Dateiliste und das Spiel sind Beispiele auf Mother. Die heruntergeladene `index.php` startet mit dem Standardlayout. Du kannst die Beispiele später aus [src/mother auf GitHub](https://github.com/eggermann/poff.index_php/tree/dev/src/mother) übernehmen.
+Die Zeitung, die Dateiliste und das Spiel sind Beispiele auf Mother. Die heruntergeladene `index.php` startet mit dem Standardlayout. Du kannst die Beispiele später aus [src/mother auf GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.0/src/mother) übernehmen.
 
 | Ansicht | Ordner im Quellcode |
 | --- | --- |
@@ -80,15 +86,19 @@ PHP braucht Schreibrechte für die lokale Konfiguration. Sichere beim Umzug dein
 
 ## Bearbeiten und veröffentlichen
 
-`?edit=true` öffnet die Bearbeitungsansicht. Änderungen erfordern eine Anmeldung auf deiner eigenen Node und die Erlaubnis zum Bearbeiten. Der Testserver-Zugang gilt nur für die Beispielseite und den Download.
+`?edit=true` öffnet die Bearbeitungsansicht. Änderungen erfordern eine Anmeldung auf deiner eigenen Node und die Erlaubnis zum Bearbeiten. Der Download ist unabhängig von deinem Editor-Zugang.
 
-Nutze den Schnellstart für lokale Tests. Vor einer öffentlichen Installation musst du einen eigenen Editor-Zugang einrichten und den Zugriff auf private Dateien im Webserver sperren. Prüfe die Regeln auf deinem Server. Hinweise dazu findest du im [Sicherheitsmodell](https://github.com/eggermann/poff.index_php/blob/dev/src/docs/pageoff-node-konzept/security-architecture.md) und im [Berechtigungsmodell](https://github.com/eggermann/poff.index_php/blob/dev/src/docs/pageoff-node-konzept/permissions-model.md).
+Nutze den Schnellstart für lokale Tests. Vor einer öffentlichen Installation musst du einen eigenen Editor-Zugang einrichten und den Zugriff auf private Dateien im Webserver sperren. Prüfe die Regeln auf deinem Server. Hinweise dazu findest du im [Sicherheitsmodell](https://github.com/eggermann/poff.index_php/blob/v1.0.0/src/docs/pageoff-node-konzept/security-architecture.md) und im [Berechtigungsmodell](https://github.com/eggermann/poff.index_php/blob/v1.0.0/src/docs/pageoff-node-konzept/permissions-model.md).
+
+## Aktualisieren und wiederherstellen
+
+Stoppe Schreibzugriffe. Sichere vor einem Update den ganzen Ordner einschliesslich versteckter Dateien, die Zugangsdaten ausserhalb des Webordners und die bisherige Programmdatei. Vergleiche die SHA-256-Prüfsumme mit dem Release. Ersetze nur `index.php`. Prüfe Anmeldung, Inhalte und Verbindungen. Bewahre bei Problemen den aktuellen Zustand auf. Teste eine Wiederherstellung zuerst in einer isolierten Kopie. Alte Sicherungen können widerrufene Zugänge enthalten. Beachte die [Anleitung für Betreiber](https://github.com/eggermann/poff.index_php/blob/v1.0.0/src/docs/pageoff-node-konzept/release-1.0.md).
 
 ## Wenn du am Programm arbeiten möchtest
 
-Der [Quellcode](https://github.com/eggermann/poff.index_php/tree/dev) liegt in `src/`. Aus PHP, JavaScript, CSS und Handlebars-Vorlagen erstellt der Build die fertige Datei. Änderungen am Programm gehören in die Quelldateien. Für eigene Texte, Bilder und Ordner genügt der Download.
+Der [Quellcode](https://github.com/eggermann/poff.index_php/tree/v1.0.0) liegt in `src/`. Aus PHP, JavaScript, CSS und Handlebars-Vorlagen erstellt der Build die fertige Datei. Änderungen am Programm gehören in die Quelldateien. Für eigene Texte, Bilder und Ordner genügt der Download.
 
 - **Build** · `npm run build:production` erzeugt die Ausgabe in `dist/`. Der lokale Befehl `npm run build` kann zusätzlich konfigurierte MAMP-Ziele aktualisieren.
 - **Herkunft** · Beim Erstellen des Starters werden `POFF_PARENT_NODE_URL` und `POFF_PARENT_NODE_ID` gemeinsam gesetzt. Ohne beide Angaben entsteht eine Version ohne vorbelegten Parent-Link. Verteile eine frisch gebaute Kopie als Download.
 - **Tests** · `npm run test:mcp` prüft die MCP-Funktionen. Die Tests in `tests/build.parent-node.test.js` und `tests/mother-layout.test.js` prüfen den Parent-Link und die Layouts.
-- **Schnittstellen** · Die [technische README auf Englisch](https://github.com/eggermann/poff.index_php/blob/dev/README.md) beschreibt Editor, Prompt-Vorlagen, MCP-Aufrufe und Deployment.
+- **Schnittstellen** · Die [technische README auf Englisch](https://github.com/eggermann/poff.index_php/blob/v1.0.0/README.md) beschreibt Editor, Prompt-Vorlagen, MCP-Aufrufe und Deployment.

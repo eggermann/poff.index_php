@@ -30,7 +30,9 @@
 .mother-press .press-masthead span, .mother-press a:is(:hover, :focus-visible), .mother-press small { color: #a3341b; }
 .mother-press h1 { font: italic 2.3rem Georgia, serif; margin: 1.4rem 0; }
 .mother-press .press-start { display: none; }
-.mother-press .press-start[data-file="README.md"] {
+.mother-press .press-start[data-file="README.md"],
+.mother-press .press-start[data-file="README.de.md"],
+.mother-press .press-start--home {
     display: flex;
     flex-wrap: wrap;
     gap: .75rem 1.5rem;

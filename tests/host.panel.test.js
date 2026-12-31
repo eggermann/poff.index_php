@@ -95,3 +95,14 @@ test('reopening the owner panel requests a fresh queue without revealing a late 
   await ui.reply(queue);
   expect(ui.review.children.some(row => row.textContent === 'Private draft')).toBe(true);
 });
+
+test('refresh removes stale moderation actions until the new queue arrives', async () => {
+  const ui = mount(true);
+  ui.start('inspect');
+  await ui.reply(queue);
+  expect(ui.review.children.some(row => row.textContent === 'Private draft')).toBe(true);
+  ui.start('inspect');
+  expect(ui.review.children).toHaveLength(0);
+  await ui.reply({ ...queue, pending: [{ title: 'New submission' }] });
+  expect(ui.review.children.some(row => row.textContent === 'New submission')).toBe(true);
+});

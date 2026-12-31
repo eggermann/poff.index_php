@@ -2,6 +2,21 @@
 
 Artifact results apply only to the listed SHA-256 values. The dated reports below describe earlier runs and their limitations.
 
+## 31 December 2026 · PageOff 1.0 release preparation
+
+The release worktree starts at `d480ba4` and excludes the separate cloud storage work. See [release notes and operating steps](release-1.0.md). The following results cover different inputs.
+
+| Check | Evidence |
+| --- | --- |
+| Previous binary and restore | `tests/release_recovery.py` used the production entrypoint below and the prior `5c29fb77…` entrypoint on synthetic data. The owner, curator, revoked editor, private queue, Node ID and Work ID behaved as expected through a downgrade and same-path restore. A receipt worked once. No live credentials or files were restored. |
+| First use and Mother layout | On the retained December 30 production binary, `tests/release_onboarding.py` exercised first visit, creating a local editor once, refusal to overwrite, Markdown upload, local Converter installation, preview, save, stable identity, logout and guest view. The updated Mother source passed navigation and horizontal overflow checks at 390 and 1280 CSS pixels including starting Bubble World. The download URL was checked as a link only. |
+| HTTPS cookies | The retained December 30 production binary passed 111 checks in the four-Node runner. Two loopback Apache servers used separate certificates on the same IP and different ports. Both session and editor cookies were host-only, Secure, HttpOnly and SameSite=Strict. The cookie jar omitted both on HTTP. The second TLS Node denied the first Node’s cookies. Logout cleared the editor cookie and revoked the bearer. The public proxy still needs separate verification. |
+| First editor setup | `tests/release.editor-setup.test.js` checked both supported configuration names, dangling links, and missing or linked entrypoints. Of four competing CLI processes, one published a mode 0600 file and received a password. The others exited with status 1 and empty stdout. |
+| PHP 8.2.26 | A tiny peer request exhausted the previous binary's 128 MiB worker. Its four-Node checks passed at 256 MiB, but browser uploads failed. A separate upload fixture reproduced the stale inode after a staged file was replaced. Current source refreshes the file stat when recording its lease and reads input in 64 KiB chunks. A 32 MiB request-reader fixture and the four-Node PHP parity job with source UI passed. |
+| Moderation | Refresh used to leave stale review controls active until the response arrived. A regression test failed before the old rows were cleared. A separate browser run exposed a second issue. Opening a nested Host by hash started the editor twice and could replace the open form. Navigation now starts the editor once. The nested Host test observed two auth requests before the fix and one after it. The PHP 8.2.26 four-Node test passed with the source UI, including independent curator permissions. |
+
+The new source needs its own pinned release binaries. The older entrypoints do not contain these fixes. Recheck the final parent link against the public Mother identity, the actual download and the hosted HTTPS configuration. No public rollout is evidenced by these local runs.
+
 ## 30 December 2026 · Mother test and starter
 
 The private build used `dev` at `74f047a` plus local changes at snapshot time. It excluded the parallel Storage work. Distribution copies were disabled. No MAMP installation was updated.

@@ -83,7 +83,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else {
         navigation.loadCurrentFolderInIframe();
     }
-    editController.initEditMode();
 });
 
 window.addEventListener('hashchange', async () => {
@@ -95,11 +94,10 @@ window.addEventListener('hashchange', async () => {
         return;
     }
 
+    // Navigation initializes the editor once per selection. A second render
+    // here would replace any controls opened while configuration was in flight.
     if (!navigation.consumeHashSync()) {
         await navigation.syncFromLocation();
-    }
-    if (editRequested) {
-        editController.initEditMode();
     }
 });
 
@@ -110,7 +108,4 @@ window.addEventListener('poff:content-updated', async (event) => {
         navigation.writeHashPath(nextPath);
     }
     await navigation.refreshCurrentLocation();
-    if (editRequested) {
-        editController.initEditMode();
-    }
 });

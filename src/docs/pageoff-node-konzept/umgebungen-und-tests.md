@@ -22,7 +22,7 @@ Damit ergeben sich acht eigenständige Kopierziele, ein zusätzliches Kopierziel
 | Umgebung | Beleg und Einordnung |
 | --- | --- |
 | `dominikeggermann.com` | Portfolio auf eggman1, laut früherem Review deployt und damals im Browser geprüft. |
-| `pageoff.de` | Bisherige Adresse für PageOff-Konverter und Node-Anmeldungen im Code. `pageoff` ist ein dokumentiertes Deploy-Ziel auf eggman4. |
+| `pageoff.de` | Öffentliche Mother-Domain auf einem eigenen Hosting-Konto. Das ältere Deploy-Ziel `pageoff` auf eggman4 ist eine separate Installation. Ein Deployment dort aktualisiert die Domain nicht. |
 | `dodi` | Dokumentierter eggman4-Webspace `/dodi/` für den Copy-Baum und frühere Converter-Versuche. `dodi1` bezeichnet laut Doku denselben Webspace. |
 | `dodi2` | Historisch als separate öffentliche Seite dokumentiert. `dodi_2` ist der Deploy-Name für die zweite Profilfamilie. |
 | `customer` | Dokumentiertes öffentliches Deploy-Ziel auf eggman4. |

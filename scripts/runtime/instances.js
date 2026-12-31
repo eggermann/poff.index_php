@@ -79,7 +79,7 @@ async function scan(output=defaultOutput) {
   }
   const remote=[
     {id:'web-dominik',name:'dominikeggermann.com',server:'eggman1',host:'spica.uberspace.de',folder:'/var/www/virtual/eggman1/dominikeggermann.com',url:'https://dominikeggermann.com/',eligible:true},
-    ...['dodi','dodi2','pageoff','customer'].map(name=>({id:'web-'+name,name,server:'eggman4',host:'neso.uberspace.de',folder:`/var/www/virtual/eggman4/html/pages/${name}/actual`,url:name==='pageoff'?'https://pageoff.de/':null,eligible:name!=='customer'}))
+    ...['dodi','dodi2','pageoff','customer'].map(name=>({id:'web-'+name,name,server:'eggman4',host:'neso.uberspace.de',folder:`/var/www/virtual/eggman4/html/pages/${name}/actual`,url:name==='pageoff'?'https://eggman4.uber.space/pages/pageoff/actual/':null,eligible:name!=='customer'}))
   ];
   const discovery=[];
   for(const server of ['eggman1','eggman4']) {

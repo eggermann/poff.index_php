@@ -37,6 +37,9 @@ function cmsUploadTemporaryLeasePath(string $temporaryPath): string
 
 function cmsUploadTemporaryLeaseRecord(string $temporaryPath): ?string
 {
+    // A successful SAPI upload may have replaced the reserved inode. Rebind
+    // the lease and check the published byte count against the current file.
+    clearstatcache(false, $temporaryPath);
     $stat = @lstat($temporaryPath);
     if (!is_array($stat) || (($stat['mode'] ?? 0) & 0170000) !== 0100000) {
         return null;

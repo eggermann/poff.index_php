@@ -540,6 +540,49 @@ def check_move_recovery(consumer, publisher, editor, foreign_editor, check):
           and original == (source.read_bytes(), owner_metadata.read_bytes()))
 
 
+def check_https_editor(provider, consumer, host, password, check):
+    """Inspect real Set-Cookie attributes via a verified loopback TLS connection."""
+    fail_unless(provider.tls and host.tls and not consumer.tls, "expected two TLS Nodes and an HTTP Node")
+    auth = "/index.php?edit=auth"
+    config = "/index.php?edit=config&path="
+    jar = http.cookiejar.CookieJar()
+    login = json_request(provider, auth, {
+        "intent": "login", "credentialVersion": "2", "password": password,
+    }, cookies=jar)
+    bearer = login.get("authToken")
+    fail_unless(isinstance(bearer, str) and bearer, "missing TLS editor grant")
+
+    names = {"PHPSESSID", "poff_editor_auth"}
+    issued = [cookie for cookie in jar if cookie.name in names]
+    check("TLS protects both host-only editor cookies",
+          len(issued) == 2 and {cookie.name for cookie in issued} == names
+          and all(cookie.secure and cookie.path == "/" and not cookie.domain_specified
+                  and cookie.has_nonstandard_attr("HttpOnly")
+                  and cookie.get_nonstandard_attr("SameSite") == "Strict" for cookie in issued))
+    # Cookies are host-scoped, even across different ports. Inspect locally before
+    # sending anything to the HTTP fixture. Keep cookie values out of the report.
+    plain = urllib.request.Request(consumer.origin + config)
+    jar.add_cookie_header(plain)
+    check("TLS cookies stay off plaintext requests", not plain.has_header("Cookie"))
+    # Both loopback TLS servers share a hostname. Confirm the foreign server
+    # actually receives both cookies. Its response must not change the issuer jar.
+    foreign = http.cookiejar.CookieJar()
+    for cookie in issued:
+        foreign.set_cookie(cookie)
+    probe = urllib.request.Request(host.origin + config)
+    foreign.add_cookie_header(probe)
+    sent = {item.strip().split("=", 1)[0] for item in probe.get_header("Cookie", "").split(";")}
+    check("TLS cookies restore only the issuing Node",
+          sent == names and json_request(host, config, cookies=foreign, expected_status=403).get("allowed") is False
+          and json_request(provider, config, cookies=jar).get("allowed") is True
+          and json_request(consumer, config, cookies=jar, expected_status=403).get("allowed") is False)
+    logout = json_request(provider, auth, {"intent": "logout"}, token=bearer, cookies=jar)
+    check("TLS logout removes the editor cookie and revokes its bearer",
+          logout.get("authenticated") is False and all(cookie.name != "poff_editor_auth" for cookie in jar)
+          and json_request(provider, config, token=bearer, expected_status=403).get("allowed") is False
+          and json_request(provider, config, cookies=jar, expected_status=403).get("allowed") is False)
+
+
 def check_editor_lifecycle(consumer, publisher, password, first_token, publisher_token, check):
     auth = "/index.php?edit=auth"
     config = "/index.php?edit=config&path="
@@ -696,6 +739,7 @@ def check_runtime(nodes, password):
         check_host(publisher, host, tokens[3], tokens[2], check)
         check_move_recovery(consumer, publisher, tokens[0], tokens[2], check)
         check_editor_lifecycle(consumer, publisher, password, tokens[0], tokens[2], check)
+        check_https_editor(provider, consumer, host, password, check)
     return checks
 
 
@@ -786,7 +830,7 @@ def start_node(workers, node, env, php_cgi, apache, provider, *, prepend=None):
     await_apache(node, [fastcgi, httpd])
 
 
-def prepare_nodes(workspace, names, inputs, fixture, tls_provider):
+def prepare_nodes(workspace, names, inputs, fixture, tls_provider, *, tls_host=False):
     with contextlib.ExitStack() as reservations:
         ports = []
         for _ in range(2 * len(names)):
@@ -795,7 +839,8 @@ def prepare_nodes(workspace, names, inputs, fixture, tls_provider):
             ports.append(sock.getsockname()[1])
         return [
             prepare_node(workspace, name, fixture(name), inputs, ports[2 * i], ports[2 * i + 1],
-                         provider=name == "provider", tls=tls_provider and name == "provider")
+                         provider=name == "provider",
+                         tls=(tls_provider and name == "provider") or (tls_host and name == "host"))
             for i, name in enumerate(names)
         ]
 
@@ -807,7 +852,8 @@ def run(args, workspace):
         names.extend(["publisher", "host"])
     if args.check_install:
         names.append("install")
-    nodes = prepare_nodes(workspace, names, inputs, lambda _: args.candidate, args.four_nodes)
+    nodes = prepare_nodes(workspace, names, inputs, lambda _: args.candidate, args.four_nodes,
+                          tls_host=args.four_nodes)
 
     digest = verify_copies(nodes, args.sha256)
     fail_unless(len({node.identity for node in nodes}) == len(nodes), "duplicate fixture identity")

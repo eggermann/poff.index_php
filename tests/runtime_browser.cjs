@@ -545,8 +545,10 @@ async function nestedHostReview(browser, parentToken, parentReceipt) {
   }));
   const owner = await login(browser, host);
   const lookups = [];
+  let initializations = 0;
   owner.on('request', request => {
     const url = new URL(request.url());
+    if (url.searchParams.get('edit') === 'auth' && request.method() === 'GET') initializations++;
     if (url.searchParams.get('ajax') === 'resolve') lookups.push(url.searchParams.get('slug'));
   });
   await owner.goto(host.url + '?edit=true#/' + encodeURIComponent(folder), { waitUntil: 'domcontentloaded' });
@@ -554,6 +556,7 @@ async function nestedHostReview(browser, parentToken, parentReceipt) {
   await admin.waitFor({ state: 'attached' });
   assert.deepEqual(lookups, [], 'A known Host folder should not be reinterpreted as a slug');
   assert.equal(await admin.getAttribute('data-path'), folder);
+  assert.equal(initializations, 1, 'Duplicate editor initialization can replace an open Host panel');
   await admin.locator('summary').first().click();
   await admin.locator('select:enabled').selectOption('CURATED');
   await admin.locator('[data-action=configure]').click();

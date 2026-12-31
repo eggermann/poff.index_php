@@ -133,3 +133,10 @@ test('Core and JSON route operations stay independent of direct HTTP transport',
     }
   }
 });
+
+test('tiny requests fit a small PHP heap even with the larger peer body limit', () => {
+  const run = spawnSync('php', ['-n', '-d', 'memory_limit=32M', path.join(__dirname, 'php_request_reader.php')],
+    { cwd: root, encoding: 'utf8' });
+  expect(run.status).toBe(0);
+  expect(run.stdout.trim()).toBe('ok');
+});

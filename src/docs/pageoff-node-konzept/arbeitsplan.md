@@ -1,6 +1,6 @@
 # PageOff: klarer Architekturansatz
 
-Stand vom 30. Dezember 2026 auf `dev` mit lokalen Änderungen. Die [Architektur](architektur.md) beschreibt die Zuständigkeiten. Der [Prüfbericht](compiled-runtime-verification.md) nennt die drei geprüften Builds und den Stand auf Mother-Test. Die parallele Storage-Arbeit ist ausgenommen.
+Stand vom 31. Dezember 2026 auf `release/pageoff-1.0` ab `d480ba4`. Die [Architektur](architektur.md) beschreibt die Zuständigkeiten. Der [Prüfbericht](compiled-runtime-verification.md) nennt die drei geprüften Builds und den Stand auf Mother-Test. Die parallele Storage-Arbeit ist ausgenommen.
 
 | Bereich | Verantwortung | Anknüpfung im Quellstand |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Für jeden Schritt gelten die Akzeptanzkriterien im gemeinsamen MLMS-Zielbaum. B
 
 ## Priorisierter Rest-Backlog
 
-1. **Bei Änderungen neu prüfen** – Alle drei Varianten haben den Erststart, jeweils 107 Vier-Node-Prüfungen und die Chromium-Tests mit ausgelieferten Assets bestanden. Mother-Test und Starter sind aktualisiert. Bei neuen Dateien die Nachweise für deren Prüfsummen wiederholen.
+1. **PageOff 1.0 abschliessen** – Die [Release-Vorbereitung](release-1.0.md) trennt Mother auf `pageoff.de` vom geschützten Mother-Test. Die PHP-8.2- und UI-Korrekturen brauchen neue, geprüfte Builds. Elternlink, öffentliche Node-ID, Download und SHA-256 vor der Freigabe abgleichen.
 2. **Betrieb absichern** – Vor öffentlicher Nutzung private Metadaten, PHP-Zuordnung, TLS, Speichergrenzen, Prozessrechte und Wiederherstellung auf dem Zielsystem nachweisen. Bei einem Konflikt während eines [Move](security-architecture.md#move-ownership-and-recovery) bleibt das Journal zur Klärung erhalten.
 3. **Kompatibilität wahren** – Vor dem Abschalten alter Anmeldewege externe Clients erfassen. Bei einem unabhängigen Klon die Node-ID vor der Vernetzung rotieren. Das vorhandene Werkzeug erhält die Work-IDs. Eine zusätzliche Neunummerierung bei einem Fork bleibt eine eigene Entscheidung.
 4. **Adapter weiter trennen** – Gemeinsame Fachlogik bei belegter Doppelung in den Core verschieben. Routennamen und das Einzeldateiformat bleiben erhalten. Automatische Adressmeldungen sind zurückgestellt. Es gilt der manuelle HTTPS-Reconnect.

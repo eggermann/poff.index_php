@@ -27,6 +27,19 @@ if (($argv[3] ?? '') === 'duplicate-normalized') {
     echo json_encode($result, JSON_UNESCAPED_SLASHES);
     exit($result['stored'] === [] && $result['errors'] !== [] ? 0 : 1);
 }
+if (($argv[3] ?? '') === 'stage-replaced') {
+    // Simulate a SAPI moving a different inode into the reserved location without
+    // notifying the parent PHP process that its cached stat is now stale.
+    $GLOBALS['__poff_upload_copy'] = static function (string $from, string $to): bool {
+        lstat($to);
+        $process = proc_open([PHP_BINARY, '-n', '-r', 'exit(rename($argv[1], $argv[2]) ? 0 : 1);',
+            $from, $to], [], $pipes);
+        return is_resource($process) && proc_close($process) === 0;
+    };
+    $result = cmsStoreUploadEntries($target, [['name' => 'public.txt', 'tmp_name' => $source]]);
+    echo json_encode($result, JSON_THROW_ON_ERROR);
+    exit;
+}
 if (($argv[3] ?? '') === 'short-write') {
     $GLOBALS['__poff_upload_copy'] = static function (string $from, string $to): bool {
         $contents = file_get_contents($from);

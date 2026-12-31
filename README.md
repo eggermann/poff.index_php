@@ -1,10 +1,12 @@
-# Poff File Browser
+# PageOff 1.0
 
 [Deutsch · Mit index.php starten](src/mother/README.de.md)
 
-[Download the built index.php](https://eggman4.uber.space/pages/mother-test/actual/.layout/pageoff-starter.bin) (Mother test login required) · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/dev) · [Quick start](src/mother/README.md)
+[Download the built index.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/index.php) · [Mother](https://pageoff.de/) · [Source on GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.0) · [Quick start](src/mother/README.md)
 
-A single-file PHP file browser built from modular source files in `src/`.
+Start with one file. Put `index.php` in an empty directory and run `php -S 127.0.0.1:8080` there for a local preview. Open [your Node](http://127.0.0.1:8080/). Never run this development server on a public interface.
+
+See [editor setup](src/mother/README.md#enable-editing), [release notes, backup and restore](src/docs/pageoff-node-konzept/release-1.0.md) and [the source tree](src/). The starter links to Mother. It shares no credentials or permissions.
 
 Markdown Works (`.md`, `.markdown`) render inside the current layout. In the locally installed **Convert Text Editor** Work, keep **source** selected to edit Markdown with a live preview. Drafts go to the current Node for rendering and are only saved on explicit conversion. The preview uses bundled Parsedown 1.8.0 in safe mode, escapes raw HTML and loads only relative raster images. Large or complex documents (over 256 KiB or the renderer’s complexity limits) fall back to a source preview in the viewer. Explicit templates take precedence.
 

@@ -509,10 +509,35 @@ function mcpJsonRequestExceedsStructureLimit(
     return PoffJsonRequestLimit::exceedsStructureLimit($json, $maxNodes, $maxDepth);
 }
 
+// PHP 8.2 can reserve the entire requested length for php://input even for tiny bodies.
+// Read at most one byte past the limit so the existing 413 check sees overflow.
+function mcpReadRequestBytes($stream, int $maxBytes): ?string
+{
+    $remaining = min(PHP_INT_MAX - 1, max(0, $maxBytes)) + 1;
+    $raw = '';
+    while ($remaining > 0 && !feof($stream)) {
+        $chunk = fread($stream, min(65536, $remaining));
+        if ($chunk === false || ($chunk === '' && !feof($stream))) {
+            return null;
+        }
+        $raw .= $chunk;
+        $remaining -= strlen($chunk);
+    }
+    return $raw;
+}
+
 function mcpReadRequestData(int $maxBytes = 33554432): array
 {
     $maxBytes = max(0, $maxBytes);
-    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+    $stream = fopen('php://input', 'rb');
+    if (!$stream) {
+        return [];
+    }
+    try {
+        $raw = mcpReadRequestBytes($stream, $maxBytes);
+    } finally {
+        fclose($stream);
+    }
     if (!is_string($raw)) {
         return [];
     }

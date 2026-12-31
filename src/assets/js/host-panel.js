@@ -81,6 +81,9 @@ export function bindHostPanel(panel, editorToken = null) {
 
     async function run(operation, id) {
         if (pending || !panel.open) return;
+        // The old queue may still contain clickable actions during a refresh.
+        // Only show actions for the latest completed review.
+        if (operation === 'inspect') review.replaceChildren();
         pending = operation;
         const started = generation;
         const receipt = operation === 'withdraw' ? field('receipt').value.trim() : '';

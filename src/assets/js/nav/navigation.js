@@ -103,7 +103,8 @@ export function initNavigation({
         }
         if (!nextHash) {
             const nextUrl = window.location.pathname + window.location.search;
-            ignoreNextHashSync = true;
+            // replaceState does not emit hashchange. Keep the next user navigation.
+            ignoreNextHashSync = false;
             window.history.replaceState(null, '', nextUrl);
             return;
         }
@@ -213,7 +214,7 @@ export function initNavigation({
     }
 
     function refreshCurrentLocation() {
-        syncFromLocation({ forceRefresh: true });
+        return syncFromLocation({ forceRefresh: true });
     }
 
     function refreshCurrentPreviewLocation() {

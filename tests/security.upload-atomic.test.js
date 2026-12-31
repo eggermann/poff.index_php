@@ -58,3 +58,17 @@ test('concurrent uploads publish complete files and preserve existing permission
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 10000);
+
+test('publication sees a new inode when the upload replaces an empty stage', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-stage-replaced-'));
+  try {
+    const source = path.join(dir, 'input.txt');
+    fs.writeFileSync(source, 'published bytes');
+    const result = execFileSync('php', [path.join(__dirname, 'php_upload_atomic_writer.php'),
+      dir, source, 'stage-replaced'], { encoding: 'utf8' });
+    expect(JSON.parse(result).errors).toEqual([]);
+    expect(fs.readFileSync(path.join(dir, 'public.txt'), 'utf8')).toBe('published bytes');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

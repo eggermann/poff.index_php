@@ -101,6 +101,19 @@ module.exports = {
 }
 
 describe('navigation', () => {
+  test('returning home via replaceState leaves the next hash navigation active', () => {
+    const { initNavigation, getSidebarNavigate } = loadNavigation();
+    const initEditMode = jest.fn();
+    const navigation = initNavigation({ elements: { navList: {} }, initEditMode });
+    const navigate = getSidebarNavigate();
+    navigate('Gallery Annex');
+    expect(navigation.consumeHashSync()).toBe(true);
+    navigate('');
+    expect(navigation.consumeHashSync()).toBe(false);
+    expect(initEditMode).toHaveBeenCalledTimes(2);
+  });
+
+
   test('ignores stale sidebar completion after a newer navigation starts', async () => {
     const pending = [];
     const syncSidebarSelection = jest.fn();
