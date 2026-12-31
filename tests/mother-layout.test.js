@@ -56,8 +56,8 @@ test('Mother README offers the same starter and source as the repository', () =>
   expect(html).toContain('data-file="README.md"');
   expect(html).toContain('download="index.php"');
   for (const url of [
-    'https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/index.php',
-    'https://github.com/eggermann/poff.index_php/tree/v1.0.0',
+    'https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php',
+    'https://github.com/eggermann/poff.index_php/tree/v1.0.1',
   ]) {
     expect(html).toContain('href="' + url + '"');
     for (const file of ['../README.md', '../src/mother/README.md']) {
@@ -88,8 +88,8 @@ test('German guide is accessible from the README and keeps the same download and
   expect(html).toContain('<strong>Live preview</strong>');
   expect(fs.existsSync(path.join(root, '.layout/README.de.html'))).toBe(false);
   for (const url of [
-    'https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/index.php',
-    'https://github.com/eggermann/poff.index_php/tree/v1.0.0',
+    'https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php',
+    'https://github.com/eggermann/poff.index_php/tree/v1.0.1',
     'http://localhost:8888/mein-pageoff/',
     'http://127.0.0.1:8080/',
   ]) {

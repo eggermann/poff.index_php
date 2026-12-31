@@ -273,6 +273,21 @@
         inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
+#appSidebar .edit-actions-menu.is-authenticated .edit-actions-menu-toggle {
+    background: linear-gradient(120deg, #065f46, #047857);
+    box-shadow: 0 8px 20px rgba(6, 95, 70, 0.2);
+}
+
+#appSidebar .edit-actions-menu.is-authenticated .edit-actions-menu-toggle__label {
+    text-transform: none;
+    letter-spacing: normal;
+    white-space: normal;
+}
+
+#appSidebar .edit-actions-menu__quick-row[hidden] {
+    display: none;
+}
+
 #appSidebar .edit-actions-menu-toggle:hover {
     transform: translateY(-1px);
 }

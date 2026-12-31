@@ -283,6 +283,25 @@ function cmsNavRenderItem(array $item, bool $editMode, bool $isFile, string $bas
         . '</li>';
 }
 
+// The browser also resolves routes from the embedded tree. Give guests the
+// same visible entries there as in the initial and asynchronously loaded menu.
+function cmsPublicNavigationTree(array $items): array
+{
+    $public = [];
+    foreach ($items as $item) {
+        if (!is_array($item) || ($item['visible'] ?? true) === false
+            || trim((string) ($item['approvalStatus'] ?? '')) === 'pending'
+            || in_array($item['name'] ?? '', ['.htaccess', '.layout'], true)) {
+            continue;
+        }
+        if (is_array($item['children'] ?? null)) {
+            $item['children'] = cmsPublicNavigationTree($item['children']);
+        }
+        $public[] = $item;
+    }
+    return $public;
+}
+
 function cmsRenderNavListMarkup(array $context): string
 {
     $baseDir = (string) ($context['baseDir'] ?? '');
@@ -291,8 +310,10 @@ function cmsRenderNavListMarkup(array $context): string
     $currentScript = (string) ($context['currentScript'] ?? '');
     $folderPoffConfig = $context['folderPoffConfig'] ?? null;
     $editQuery = (isset($_GET['edit']) && $_GET['edit'] === 'true') ? '&edit=true' : '';
-    $editMode = isset($_GET['edit']) && $_GET['edit'] === 'true';
-    $navEditorAuthenticated = cmsIsEditorAuthenticated($baseDir);
+    $scopeDir = is_dir($currentAbsolutePath) ? $currentAbsolutePath : dirname($currentAbsolutePath);
+    $navEditorAuthenticated = cmsIsEditorAuthenticated($baseDir)
+        && cmsEditModeAllowedForDirectory($scopeDir, $baseDir);
+    $editMode = $editQuery !== '' && $navEditorAuthenticated;
     $navFolder = $currentRelativePath;
     $folderIcon = '<svg class="item-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"/></svg>';
     $homeIcon = '<svg class="item-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path d="M10 3.2 2.5 9v8.5h5.5V12h4v5.5h5.5V9L10 3.2zm0 2.5 5 4v5.8h-2.5V10.5h-5V15.5H5V9.7l5-4z"/></svg>';
@@ -350,15 +371,12 @@ function cmsRenderNavListMarkup(array $context): string
 
     if (is_array($tree)) {
         $addresses = PoffRemoteNodeAddresses::load($baseDir);
-        foreach ($tree as $item) {
+        foreach ($navEditorAuthenticated ? $tree : cmsPublicNavigationTree($tree) as $item) {
             $isHidden = isset($item['visible']) && $item['visible'] === false;
             $approvalStatus = trim((string) ($item['approvalStatus'] ?? ''));
             $isPendingApproval = $approvalStatus === 'pending';
             $isApprovedExternal = !empty($item['externalWork'])
                 || (!empty($item['externalSubmission']) && $approvalStatus === 'approved');
-            if ($isPendingApproval && !$navEditorAuthenticated) {
-                continue;
-            }
             if ($isHidden && !$editMode && !$isPendingApproval) {
                 continue;
             }
@@ -421,7 +439,7 @@ function cmsRenderNavListMarkup(array $context): string
                         break;
                     }
                     $item = $fileInfo->getFilename();
-                    if (cmsIsHiddenSystemEntry($item) || ($currentRelativePath === '' && $item === $currentScript)) {
+                    if (cmsIsHiddenSystemEntry($item) || (!$editMode && $item === '.htaccess') || ($currentRelativePath === '' && $item === $currentScript)) {
                         continue;
                     }
 
@@ -477,6 +495,7 @@ function cmsRenderNavListMarkup(array $context): string
 /** Keep source and single-file navigation on the same bounded, read-only path. */
 function cmsServeViewerNavigation(string $baseDir, string $currentRelativePath): void
 {
+    header('Cache-Control: private, no-store');
     $navTarget = cmsResolveViewerNavDirectory($baseDir, $currentRelativePath);
     if ($navTarget === null) {
         http_response_code(404);

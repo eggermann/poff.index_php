@@ -2,7 +2,7 @@
 
 **Du brauchst PHP und die fertige `index.php`.** Lege die Datei in einen leeren Ordner. Wenn du diesen Ordner über einen PHP-Server öffnest, zeigt PageOff die Dateien und Unterordner an, die du dort ablegst. Diese eigene PageOff-Installation heisst **Node**.
 
-[**index.php herunterladen**](https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/index.php) · [Quellcode auf GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.0)
+[**index.php herunterladen**](https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php) · [Quellcode auf GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.1)
 
 Der Download enthält die fertige Programmdatei. Zum lokalen Start genügt PHP. Git, npm und eine Datenbank sind optional. Die Vorschau wurde mit PHP 8.4 getestet.
 
@@ -31,9 +31,9 @@ php -S 127.0.0.1:8080
 
 ## Editor-Passwort einrichten
 
-1. Speichere [setup-editor.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/setup-editor.php) ausserhalb des Webordners. Öffne dort ein Terminal. Für das MAMP-Beispiel lautet der Befehl `php setup-editor.php /Applications/MAMP/htdocs/mein-pageoff`. Passe den Ordner an deine Installation an.
+1. Speichere [setup-editor.php](https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/setup-editor.php) ausserhalb des Webordners. Öffne dort ein Terminal. Für das MAMP-Beispiel lautet der Befehl `php setup-editor.php /Applications/MAMP/htdocs/mein-pageoff`. Passe den Ordner an deine Installation an.
 2. Speichere das einmal angezeigte Passwort im Passwortmanager. Der Helfer legt nur den Hash in `.poff-auth.php` ab. Ein vorhandener Zugang bleibt erhalten. Die Datei gehört weder ins Git-Repository noch in den öffentlichen Download.
-3. Öffne [den MAMP-Editor](http://localhost:8888/mein-pageoff/?edit=true) oder hänge `?edit=true` an die Adresse deiner Installation an. Entsperre **Editor tools**. Über **Add work** kannst du deine erste Markdown-Datei hochladen.
+3. Öffne [den MAMP-Editor](http://localhost:8888/mein-pageoff/?edit=true) oder hänge `?edit=true` an die Adresse deiner Installation an. Gib unter **Editor login** dein Passwort ein und wähle **Unlock**. Sobald **Als Editor angemeldet** grün erscheint, kannst du im Menü auf die Werkzeuge und in der Seitenleiste auf `.layout` zugreifen. Über **Add work** kannst du deine erste Markdown-Datei hochladen.
 
 ## Markdown schreiben und lesen
 
@@ -62,7 +62,7 @@ Der Starter legt in einem frischen Stammordner einmalig einen Link vom Typ `pare
 
 ## Woher kommen die drei Layouts?
 
-Die Zeitung, die Dateiliste und das Spiel sind Beispiele auf Mother. Die heruntergeladene `index.php` startet mit dem Standardlayout. Du kannst die Beispiele später aus [src/mother auf GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.0/src/mother) übernehmen.
+Die Zeitung, die Dateiliste und das Spiel sind Beispiele auf Mother. Die heruntergeladene `index.php` startet mit dem Standardlayout. Du kannst die Beispiele später aus [src/mother auf GitHub](https://github.com/eggermann/poff.index_php/tree/v1.0.1/src/mother) übernehmen.
 
 | Ansicht | Ordner im Quellcode |
 | --- | --- |
@@ -88,17 +88,17 @@ PHP braucht Schreibrechte für die lokale Konfiguration. Sichere beim Umzug dein
 
 `?edit=true` öffnet die Bearbeitungsansicht. Änderungen erfordern eine Anmeldung auf deiner eigenen Node und die Erlaubnis zum Bearbeiten. Der Download ist unabhängig von deinem Editor-Zugang.
 
-Nutze den Schnellstart für lokale Tests. Vor einer öffentlichen Installation musst du einen eigenen Editor-Zugang einrichten und den Zugriff auf private Dateien im Webserver sperren. Prüfe die Regeln auf deinem Server. Hinweise dazu findest du im [Sicherheitsmodell](https://github.com/eggermann/poff.index_php/blob/v1.0.0/src/docs/pageoff-node-konzept/security-architecture.md) und im [Berechtigungsmodell](https://github.com/eggermann/poff.index_php/blob/v1.0.0/src/docs/pageoff-node-konzept/permissions-model.md).
+Nutze den Schnellstart für lokale Tests. Vor einer öffentlichen Installation musst du einen eigenen Editor-Zugang einrichten und den Zugriff auf private Dateien im Webserver sperren. Prüfe die Regeln auf deinem Server. Hinweise dazu findest du im [Sicherheitsmodell](https://github.com/eggermann/poff.index_php/blob/v1.0.1/src/docs/pageoff-node-konzept/security-architecture.md) und im [Berechtigungsmodell](https://github.com/eggermann/poff.index_php/blob/v1.0.1/src/docs/pageoff-node-konzept/permissions-model.md).
 
 ## Aktualisieren und wiederherstellen
 
-Stoppe Schreibzugriffe. Sichere vor einem Update den ganzen Ordner einschliesslich versteckter Dateien, die Zugangsdaten ausserhalb des Webordners und die bisherige Programmdatei. Vergleiche die SHA-256-Prüfsumme mit dem Release. Ersetze nur `index.php`. Prüfe Anmeldung, Inhalte und Verbindungen. Bewahre bei Problemen den aktuellen Zustand auf. Teste eine Wiederherstellung zuerst in einer isolierten Kopie. Alte Sicherungen können widerrufene Zugänge enthalten. Beachte die [Anleitung für Betreiber](https://github.com/eggermann/poff.index_php/blob/v1.0.0/src/docs/pageoff-node-konzept/release-1.0.md).
+Stoppe Schreibzugriffe. Sichere vor einem Update den ganzen Ordner einschliesslich versteckter Dateien, die Zugangsdaten ausserhalb des Webordners und die bisherige Programmdatei. Vergleiche die SHA-256-Prüfsumme mit dem Release. Ersetze nur `index.php`. Prüfe Anmeldung, Inhalte und Verbindungen. Bewahre bei Problemen den aktuellen Zustand auf. Teste eine Wiederherstellung zuerst in einer isolierten Kopie. Alte Sicherungen können widerrufene Zugänge enthalten. Beachte die [Anleitung für Betreiber](https://github.com/eggermann/poff.index_php/blob/v1.0.1/src/docs/pageoff-node-konzept/release-1.0.md).
 
 ## Wenn du am Programm arbeiten möchtest
 
-Der [Quellcode](https://github.com/eggermann/poff.index_php/tree/v1.0.0) liegt in `src/`. Aus PHP, JavaScript, CSS und Handlebars-Vorlagen erstellt der Build die fertige Datei. Änderungen am Programm gehören in die Quelldateien. Für eigene Texte, Bilder und Ordner genügt der Download.
+Der [Quellcode](https://github.com/eggermann/poff.index_php/tree/v1.0.1) liegt in `src/`. Aus PHP, JavaScript, CSS und Handlebars-Vorlagen erstellt der Build die fertige Datei. Änderungen am Programm gehören in die Quelldateien. Für eigene Texte, Bilder und Ordner genügt der Download.
 
 - **Build** · `npm run build:production` erzeugt die Ausgabe in `dist/`. Der lokale Befehl `npm run build` kann zusätzlich konfigurierte MAMP-Ziele aktualisieren.
 - **Herkunft** · Beim Erstellen des Starters werden `POFF_PARENT_NODE_URL` und `POFF_PARENT_NODE_ID` gemeinsam gesetzt. Ohne beide Angaben entsteht eine Version ohne vorbelegten Parent-Link. Verteile eine frisch gebaute Kopie als Download.
 - **Tests** · `npm run test:mcp` prüft die MCP-Funktionen. Die Tests in `tests/build.parent-node.test.js` und `tests/mother-layout.test.js` prüfen den Parent-Link und die Layouts.
-- **Schnittstellen** · Die [technische README auf Englisch](https://github.com/eggermann/poff.index_php/blob/v1.0.0/README.md) beschreibt Editor, Prompt-Vorlagen, MCP-Aufrufe und Deployment.
+- **Schnittstellen** · Die [technische README auf Englisch](https://github.com/eggermann/poff.index_php/blob/v1.0.1/README.md) beschreibt Editor, Prompt-Vorlagen, MCP-Aufrufe und Deployment.

@@ -1,8 +1,10 @@
-# PageOff 1.0.0
+# PageOff 1.0.1
 
 [Start in English](../../mother/README.md) · [Anleitung auf Deutsch](../../mother/README.de.md) · [Mother](https://pageoff.de/)
 
 ## Release notes
+
+1.0.1 keeps layout links, hidden entries and editing controls out of guest navigation even when the URL requests edit mode. A green menu confirms an authenticated editor session. Folder restrictions still apply. Public Host submissions and Markdown drafts remain available where enabled.
 
 - Publish files and folders with a single PHP entrypoint. The distribution starter adds one removable Mother link on a fresh Node. A connection does not grant access or synchronise data.
 - Preview Markdown, edit it with a local Converter and save explicitly. The browser playground keeps edits separate from the public file.
@@ -14,7 +16,7 @@ Outside this release are cloud storage, online multiplayer, automatic address up
 
 ## Select a file
 
-Use the [GitHub release](https://github.com/eggermann/poff.index_php/releases/tag/v1.0.0). Download the files you need and check their SHA-256 against the published checksums before use. For example, on macOS run `shasum -a 256 index.php`. A checksum detects a different file. Verify the repository and tag separately.
+Use the [GitHub release](https://github.com/eggermann/poff.index_php/releases/tag/v1.0.1). Download the files you need and check their SHA-256 against the published checksums before use. For example, on macOS run `shasum -a 256 index.php`. A checksum detects a different file. Verify the repository and tag separately.
 
 | File | Use |
 | --- | --- |

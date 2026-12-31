@@ -160,7 +160,7 @@ export function renderEditPanel({
         syncPromptDock();
         return { statusEl, promptRoot: null };
     }
-    if (!status?.auth?.canEdit && status?.auth?.editModeAllowed !== false && status?.target !== 'file') {
+    if (!status?.auth?.canEdit && status?.auth?.editModeAllowed !== false) {
         editPanel.innerHTML = `
             <h3 class="edit-panel-title">Edit mode</h3>
             <div class="edit-status" id="editInlineStatus">${escapeHtml(status?.error || '')}</div>

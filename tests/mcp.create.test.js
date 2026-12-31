@@ -473,7 +473,7 @@ function runNav(relativePath, baseDir = POFF_DIR, editMode = false) {
     }
     const proc = spawn('php', args, {
       cwd: ROOT,
-      env: { ...process.env },
+      env: { ...process.env, POFF_TEST_AUTH_BYPASS: editMode ? '1' : '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';

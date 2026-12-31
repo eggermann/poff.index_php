@@ -35,6 +35,8 @@ export function createEditController({ elements, context, editRequested }) {
         editPanel,
         editDrawer,
         editActionsMenu,
+        editSessionStatus,
+        editQuickActions,
         editAuthDetails,
         editToggle,
         editAddWork,
@@ -154,6 +156,7 @@ export function createEditController({ elements, context, editRequested }) {
         if (window.POFF_CONTEXT && typeof window.POFF_CONTEXT === 'object') {
             window.POFF_CONTEXT.cmsAuth = authState;
         }
+        syncEditToggle();
     }
 
     function authStatusMessage(status) {
@@ -224,7 +227,16 @@ export function createEditController({ elements, context, editRequested }) {
         if (!editToggle) {
             return;
         }
-        const editActive = editRequested && authState.canEdit;
+        const signedIn = authState.authenticated;
+        const canEdit = signedIn && authState.canEdit && authState.editModeAllowed;
+        const editActive = editRequested && canEdit;
+        if (editQuickActions) editQuickActions.hidden = !canEdit;
+        if (editSessionStatus) {
+            const label = signedIn ? 'Als Editor angemeldet' : 'Editor login';
+            if (editSessionStatus.textContent !== label) editSessionStatus.textContent = label;
+            editSessionStatus.closest('summary')?.setAttribute('aria-label', label);
+        }
+        editActionsMenu?.classList.toggle('is-authenticated', signedIn);
         editAuthDetails?.classList.toggle('edit-auth-details-authenticated', !!authState.authenticated);
         editToggle.textContent = authState.authenticated ? 'Disable edit mode' : 'Enable edit mode';
         editToggle.classList.toggle('edit-toggle-on', editActive);
@@ -375,7 +387,7 @@ export function createEditController({ elements, context, editRequested }) {
     }
 
     function bindSidebarFileDrop(sidebarEl) {
-        if (!sidebarEl || !editRequested) {
+        if (!sidebarEl || !editRequested || !authState.authenticated) {
             return null;
         }
 
@@ -428,7 +440,7 @@ export function createEditController({ elements, context, editRequested }) {
         };
 
         const onDragEnter = (event) => {
-            if (uploading || !hasDraggedFiles(event)) {
+            if (uploading || !authState.canEdit || !hasDraggedFiles(event)) {
                 return;
             }
             event.preventDefault();
@@ -437,7 +449,7 @@ export function createEditController({ elements, context, editRequested }) {
         };
 
         const onDragOver = (event) => {
-            if (uploading || !hasDraggedFiles(event)) {
+            if (uploading || !authState.canEdit || !hasDraggedFiles(event)) {
                 return;
             }
             event.preventDefault();
@@ -547,7 +559,9 @@ export function createEditController({ elements, context, editRequested }) {
                 syncAuthDisclosure(false, data);
                 const url = new URL(window.location.href);
                 url.searchParams.set('edit', 'true');
-                window.location.href = url.toString();
+                // A fragment-only navigation would leave the guest menu in place.
+                if (url.hash && url.href === window.location.href) window.location.reload();
+                else window.location.href = url.toString();
             });
         }
 
@@ -936,8 +950,9 @@ export function createEditController({ elements, context, editRequested }) {
                 target: editTarget,
                 auth: authResponse?.auth || authState,
             });
-            authFormVisible = true;
-            syncAuthDisclosure(true, authResponse);
+            if (!authState.authenticated && editActionsMenu) editActionsMenu.open = true;
+            authFormVisible = !authState.authenticated;
+            syncAuthDisclosure(authFormVisible, authResponse);
             return;
         }
         const data = await requestEditConfig('config', { path: getEditTargetPath(selection) });

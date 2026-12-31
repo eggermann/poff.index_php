@@ -8,11 +8,29 @@ async function firstWork(page) {
   const editor = url + '?edit=true';
   await page.goto(editor, { waitUntil: 'networkidle' });
   const el = selector => page.locator(selector);
-  if (!await el('#editToggle').isVisible()) await el('#editActionsMenuToggle').click();
-  if (!await el('#editAuthPassword').isVisible()) await el('#editToggle').click();
+  async function checkLocked() {
+    await el('#editAuthPassword').waitFor();
+    assert.equal(await el('#editSessionStatus').textContent(), 'Editor login');
+    assert.equal(await el('#navList [data-layout-path], #navList [data-nav-action], #navList [data-hidden="true"], #inlineEditForm').count(), 0);
+    assert(!await el('#editAddWork').isVisible());
+    assert(!await el('#editJumpToSection').isVisible());
+    const nav = await page.request.get(url + '?ajax=nav&path=&edit=true');
+    assert.equal(nav.status(), 200);
+    assert.doesNotMatch(await nav.text(), /data-layout-path|data-nav-action|data-hidden="true"/);
+  }
+  await checkLocked();
+  await el('#editAuthPassword').fill('incorrect disposable password');
+  const refused = page.waitForResponse(r => new URL(r.url()).searchParams.get('edit') === 'auth' && r.request().method() === 'POST');
+  await el('#editAuthSubmit').click();
+  assert.equal((await refused).status(), 403);
+  await checkLocked();
   await el('#editAuthPassword').fill(password);
   await el('#editAuthSubmit').click();
   await el('#inlineEditForm').waitFor({ state: 'attached' });
+  assert.equal(await el('#editSessionStatus').textContent(), 'Als Editor angemeldet');
+  assert(await el('#editActionsMenu.is-authenticated').isVisible());
+  await el('#navList [data-layout-path=".layout"]').waitFor();
+  assert(await el('#editActionsMenuToggle').evaluate(el => getComputedStyle(el).backgroundImage.includes('rgb(6, 95, 70)')));
   if (!await el('#editAddWork').isVisible()) await el('#editActionsMenuToggle').click();
   await el('#editAddWork').click();
   await el('#edit-upload-files').setInputFiles({
@@ -60,6 +78,9 @@ async function firstWork(page) {
   if (!await el('#editToggle').isVisible()) await el('#editActionsMenuToggle').click();
   await Promise.all([page.waitForURL(u => !u.searchParams.has('edit')), el('#editToggle').click()]);
   assert.equal((await page.request.get(url + '?edit=config&path=')).status(), 403);
+  await page.goto(editor, { waitUntil: 'networkidle' });
+  await checkLocked();
+  console.log('Guest, failed login, green authenticated menu and logout passed.');
   await page.goto(url + '?view=1&file=Hello.md', { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Published' }).first().waitFor();
   console.log('Local Converter installed, preview, Save and stable Work ID passed.');
@@ -80,7 +101,7 @@ async function layouts(page) {
         assert.equal(await main.locator('h1').innerText(), 'Mother');
         const download = main.locator('a[download="index.php"]:visible');
         assert.equal(await download.getAttribute('href'),
-          'https://github.com/eggermann/poff.index_php/releases/download/v1.0.0/index.php');
+          'https://github.com/eggermann/poff.index_php/releases/download/v1.0.1/index.php');
       }
       if (layout === 'bubbles') {
         await main.locator('canvas').waitFor();

@@ -6,6 +6,8 @@ export const APP_ELEMENT_IDS = {
     editPanel: 'editPanel',
     editDrawer: 'editDrawer',
     editActionsMenu: 'editActionsMenu',
+    editSessionStatus: 'editSessionStatus',
+    editQuickActions: 'editQuickActions',
     editAuthDetails: 'editAuthDetails',
     editToggle: 'editToggle',
     editAddWork: 'editAddWork',

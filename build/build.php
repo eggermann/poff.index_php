@@ -573,6 +573,14 @@ if (is_dir($currentAbsolutePath)) {
     }
 }
 
+// Resolve permissions before sending the shell or any editor-specific markup.
+header('Cache-Control: private, no-store');
+$poffAuthScopeDir = is_dir($currentAbsolutePath) ? $currentAbsolutePath : dirname($currentAbsolutePath);
+$poffShellAuth = cmsBuildEditorAuthView($baseDir, cmsEditModeAllowedForDirectory($poffAuthScopeDir, $baseDir));
+if (!$poffShellAuth['canEdit'] && is_array($folderPoffConfig['tree'] ?? null)) {
+    $folderPoffConfig['tree'] = cmsPublicNavigationTree($folderPoffConfig['tree']);
+}
+
 PHP;
 
     // Close PHP tag for HTML content
@@ -611,7 +619,7 @@ PHP;
     );
     $content = str_replace(
         'window.POFF_CONTEXT = { currentPoffConfig, currentPathForIframe };',
-        'const cmsAuth = <?php $poffAuthScopeDir = is_dir($currentAbsolutePath) ? $currentAbsolutePath : dirname($currentAbsolutePath); echo json_encode(cmsBuildEditorAuthView($baseDir, cmsEditModeAllowedForDirectory($poffAuthScopeDir, $baseDir))); ?>;' . "\n" . 'window.POFF_CONTEXT = { currentPoffConfig, currentPathForIframe, cmsAuth };',
+        'const cmsAuth = <?php echo json_encode($poffShellAuth); ?>;' . "\n" . 'window.POFF_CONTEXT = { currentPoffConfig, currentPathForIframe, cmsAuth };',
         $content
     );
     $buildContent .= trim($content);

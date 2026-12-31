@@ -77,7 +77,7 @@ test('a fresh starter has one persistent, removable parent and no implicit trust
   expect(run('PoffRemoteNodeAddresses::load($root)')).toEqual([]);
   expect(run('PoffNodeIdentity::read($root)')).toBeNull();
   expect(run('cmsResolveConfiguredRemoteTreeReference($root, "Mother")["hasStableNodeReference"]')).toBe(true);
-  const nav = execFileSync('php', [path.join(__dirname, 'php_render_nav.php'), root, '', 'edit'], { encoding: 'utf8' });
+  const nav = execFileSync('php', [path.join(__dirname, 'php_render_nav.php'), root, '', 'edit'], { encoding: 'utf8', env: { ...process.env, POFF_TEST_AUTH_BYPASS: '1' } });
   expect(nav).toContain('data-external-folder-url="' + parent + '"');
   expect(nav).toContain('data-nav-unmount="1"');
   expect(run('cmsDeleteTarget($root, "Mother", true)')).toMatchObject({ unmounted: true, errors: [] });
@@ -92,7 +92,10 @@ test('confirmed addresses supersede the download URL, without rewriting the sour
 });
 
 function renderRoot(helper, ...args) {
-  return execFileSync('php', [path.join(__dirname, helper), root, '', ...args], { encoding: 'utf8', cwd: root });
+  return execFileSync('php', [path.join(__dirname, helper), root, '', ...args], {
+    encoding: 'utf8', cwd: root,
+    env: { ...process.env, POFF_TEST_AUTH_BYPASS: args.includes('edit') ? '1' : '0' },
+  });
 }
 
 test('a mounted Node and parent link reconnect together but unmount independently', () => {

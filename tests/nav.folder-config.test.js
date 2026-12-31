@@ -97,10 +97,44 @@ test('nav ajax rendering tolerates missing directories without undefined variabl
   expect(result.stdout).not.toContain('Undefined variable $folderPoffConfig');
 });
 
+test('edit=true keeps the public menu until login and respects inherited edit denial', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poff-login-nav-'));
+  const child = path.join(root, 'Section');
+  const render = authenticated => {
+    const result = spawnSync('php', [path.join(__dirname, 'php_render_nav.php'), root, 'Section', 'edit'], {
+      encoding: 'utf8', env: { ...process.env, POFF_TEST_AUTH_BYPASS: authenticated ? '1' : '0' },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    return result.stdout;
+  };
+  try {
+    fs.mkdirSync(child);
+    for (const file of ['Public.txt', 'Draft.txt', '.htaccess']) fs.writeFileSync(path.join(child, file), 'fixture');
+    fs.writeFileSync(path.join(child, 'poff.config.json'), JSON.stringify({
+      tree: ['Public.txt', 'Draft.txt', '.htaccess'].map(name => ({
+        type: 'file', path: name, name, visible: name === 'Public.txt',
+      })),
+    }));
+    const actions = /data-nav-action=|nav-row-actions|data-layout-path=|Draft\.txt|\.htaccess/;
+    const guest = render(false);
+    expect(guest).toContain('Public.txt');
+    expect(guest).not.toMatch(actions);
+    const editor = render(true);
+    expect(editor).toContain('data-layout-path="Section/.layout"');
+    expect(editor).toContain('Draft.txt');
+    expect(editor).toContain('data-nav-action="delete-target"');
+    fs.writeFileSync(path.join(root, 'edit.not-allow'), '');
+    expect(render(true)).not.toMatch(actions);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('nav edit rendering includes fast hide actions for tree items', () => {
   const baseDir = path.join(ROOT, 'tests', 'poff-tests');
   const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav.php'), baseDir, 'viewer-folder', 'edit'], {
-    cwd: ROOT,
+    cwd: ROOT, env: { ...process.env, POFF_TEST_AUTH_BYPASS: '1' },
     encoding: 'utf8',
   });
 
@@ -137,7 +171,7 @@ test('hidden tree items render an unhide toggle', () => {
     }, null, 2), 'utf8');
 
     const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav.php'), tempRoot, '', 'edit'], {
-      cwd: ROOT,
+      cwd: ROOT, env: { ...process.env, POFF_TEST_AUTH_BYPASS: '1' },
       encoding: 'utf8',
     });
 
@@ -173,7 +207,7 @@ test('renders .htaccess as a hidden normal file entry in edit mode', () => {
     }, null, 2), 'utf8');
 
     const result = spawnSync('php', [path.join(ROOT, 'tests/php_render_nav.php'), tempRoot, '', 'edit'], {
-      cwd: ROOT,
+      cwd: ROOT, env: { ...process.env, POFF_TEST_AUTH_BYPASS: '1' },
       encoding: 'utf8',
     });
 

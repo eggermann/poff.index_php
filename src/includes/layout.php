@@ -51,7 +51,7 @@
                         <span></span>
                         <span></span>
                     </span>
-                    <span class="edit-actions-menu-toggle__label">Editor tools</span>
+                    <span id="editSessionStatus" class="edit-actions-menu-toggle__label" role="status">Editor login</span>
                     <span class="edit-actions-menu-toggle__chevron" aria-hidden="true"></span>
                 </summary>
                 <div class="edit-actions-menu__panel">
@@ -65,7 +65,7 @@
                             <div id="editAuthStatus" class="edit-status" aria-live="polite"></div>
                         </form>
                     </details>
-                    <div class="edit-actions-menu__quick-row">
+                    <div id="editQuickActions" class="edit-actions-menu__quick-row" hidden>
                         <button id="editAddWork" class="edit-toggle edit-toggle-secondary" type="button">Add work</button>
                         <button
                             id="editJumpToSection"
